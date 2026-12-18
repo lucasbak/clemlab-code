@@ -14,9 +14,9 @@
 	"publisher": "clemlab",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/cline/cline"
+		"url": "https://github.com/lucasbak/clemlab-code"
 	},
-	"homepage": "https://cline.bot",
+	"homepage": "https://github.com/lucasbak/clemlab-code",
 	"categories": [
 		"AI",
 		"Chat",
@@ -127,6 +127,34 @@
 			]
 		},
 		"commands": [
+			{
+				"command": "clemlab-code.remote.start",
+				"title": "Remote: Arm Remote Control",
+				"category": "Clemlab Code",
+				"icon": "$(broadcast)"
+			},
+			{
+				"command": "clemlab-code.remote.stop",
+				"title": "Remote: Disarm Remote Control",
+				"category": "Clemlab Code",
+				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "clemlab-code.remote.pair",
+				"title": "Remote: Pair a Device",
+				"category": "Clemlab Code",
+				"icon": "$(device-mobile)"
+			},
+			{
+				"command": "clemlab-code.remote.revoke",
+				"title": "Remote: Revoke a Device",
+				"category": "Clemlab Code"
+			},
+			{
+				"command": "clemlab-code.remote.status",
+				"title": "Remote: Show Status",
+				"category": "Clemlab Code"
+			},
 			{
 				"command": "clemlab-code.plusButtonClicked",
 				"title": "New Task",
@@ -297,12 +325,12 @@
 				{
 					"command": "clemlab-code.generateGitCommitMessage",
 					"group": "navigation",
-					"when": "config.git.enabled && scmProvider == git && !cline.isGeneratingCommit"
+					"when": "config.git.enabled && scmProvider == git && !clemlab-code.isGeneratingCommit"
 				},
 				{
 					"command": "clemlab-code.abortGitCommitMessage",
 					"group": "navigation",
-					"when": "config.git.enabled && scmProvider == git && cline.isGeneratingCommit"
+					"when": "config.git.enabled && scmProvider == git && clemlab-code.isGeneratingCommit"
 				}
 			],
 			"notebook/toolbar": [
@@ -327,17 +355,40 @@
 			"commandPalette": [
 				{
 					"command": "clemlab-code.generateGitCommitMessage",
-					"when": "config.git.enabled && !cline.isGeneratingCommit"
+					"when": "config.git.enabled && !clemlab-code.isGeneratingCommit"
 				},
 				{
 					"command": "clemlab-code.abortGitCommitMessage",
-					"when": "config.git.enabled && cline.isGeneratingCommit"
+					"when": "config.git.enabled && clemlab-code.isGeneratingCommit"
 				}
 			]
 		},
 		"configuration": {
 			"title": "Clemlab Code",
-			"properties": {}
+			"properties": {
+				"clemlab-code.remote.host": {
+					"type": "string",
+					"default": "0.0.0.0",
+					"description": "Address the remote bridge listens on. Use a host firewall rule to allow the port only from your VPN/LAN subnet."
+				},
+				"clemlab-code.remote.port": {
+					"type": "number",
+					"default": 8899,
+					"minimum": 1024,
+					"maximum": 65535,
+					"description": "TCP port for the HTTPS/WSS remote bridge."
+				},
+				"clemlab-code.remote.certPath": {
+					"type": "string",
+					"default": "",
+					"description": "Path to the TLS certificate (PEM) for the remote bridge. The bridge refuses to start without TLS."
+				},
+				"clemlab-code.remote.keyPath": {
+					"type": "string",
+					"default": "",
+					"description": "Path to the TLS private key (PEM) for the remote bridge."
+				}
+			}
 		}
 	},
 	"scripts": {
@@ -431,7 +482,7 @@
 		"@types/sinon": "^21.0.0",
 		"@types/turndown": "^5.0.5",
 		"@types/vscode": "1.101.0",
-		"@types/ws": "^8.18.1",
+		"@types/ws": "^8.18.2",
 		"@vscode/test-cli": "^0.0.12",
 		"@vscode/test-electron": "^3.1.0",
 		"@vscode/vsce": "^3.6.0",
@@ -457,11 +508,11 @@
 		"ts-proto": "^2.6.1",
 		"tsconfig-paths": "^4.2.0",
 		"typescript": "^5.4.5",
-		"vitest": "^4.0.17",
-		"ws": "^8.20.0"
+		"vitest": "^4.0.17"
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^0.37.0",
+		"ws": "^8.23.3",
 		"@bufbuild/protobuf": "^2.2.5",
 		"@cline/agents": "workspace:*",
 		"@cline/core": "workspace:*",
