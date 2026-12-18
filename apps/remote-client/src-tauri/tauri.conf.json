@@ -1,0 +1,41 @@
+{
+	"$schema": "https://schema.tauri.app/config/2",
+	"productName": "Clemlab Code Remote",
+	"version": "0.1.0",
+	"identifier": "com.clemlab.code.remote",
+	"build": {
+		"frontendDist": "../../vscode/remote-ui/dist",
+		"devUrl": "http://127.0.0.1:25464",
+		"beforeDevCommand": "cd ../vscode/remote-ui && bun run dev",
+		"beforeBuildCommand": "cd ../vscode/remote-ui && bun run build"
+	},
+	"app": {
+		"windows": [
+			{
+				"label": "main",
+				"title": "Clemlab Code Remote",
+				"width": 460,
+				"height": 820,
+				"minWidth": 380,
+				"minHeight": 560,
+				"resizable": true
+			}
+		],
+		"security": {
+			"csp": null
+		}
+	},
+	"bundle": {
+		"active": true,
+		"targets": ["app", "dmg"],
+		"category": "DeveloperTool",
+		"shortDescription": "Drive Clemlab Code from macOS and iOS",
+		"icon": [
+			"icons/32x32.png",
+			"icons/128x128.png",
+			"icons/128x128@2x.png",
+			"icons/icon.icns",
+			"icons/icon.ico"
+		]
+	}
+}
