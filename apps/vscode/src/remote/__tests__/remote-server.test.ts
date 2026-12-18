@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { cpSync, mkdtempSync, rmSync } from "node:fs"
 import https from "node:https"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import tls from "node:tls"
 import type { SecretStorage } from "vscode"
 import { WebSocket } from "ws"
 import { RemoteAuditLog } from "../audit"
@@ -79,6 +80,18 @@ function httpsJson(port: number, method: string, pathname: string, body?: unknow
 			req.write(payload)
 		}
 		req.end()
+	})
+}
+
+/** SHA-256 fingerprint of the certificate the bridge currently presents. */
+function peerFingerprint(port: number): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const socket = tls.connect({ host: "127.0.0.1", port, rejectUnauthorized: false }, () => {
+			const fingerprint = socket.getPeerCertificate().fingerprint256
+			socket.end()
+			resolve(fingerprint)
+		})
+		socket.on("error", reject)
 	})
 }
 
@@ -163,7 +176,7 @@ function createDispatcher() {
 	return { dispatch, calls, cancelled }
 }
 
-async function setup() {
+async function setup(certWatchOptions?: { intervalMs?: number; debounceMs?: number }) {
 	const dir = mkdtempSync(path.join(tmpdir(), "clemlab-remote-"))
 	const { certPath, keyPath } = makeSelfSignedCert(dir)
 	const raw = new Map<string, string>()
@@ -189,6 +202,7 @@ async function setup() {
 		pairing,
 		audit,
 		serverVersion: "test",
+		certWatchOptions,
 	})
 	await bridge.start({ host: "127.0.0.1", port, certPath, keyPath })
 	const pairDevice = async (): Promise<string> => {
@@ -199,6 +213,8 @@ async function setup() {
 	return {
 		bridge,
 		port,
+		certPath,
+		keyPath,
 		devices,
 		pairing,
 		calls,
@@ -352,6 +368,32 @@ describe("RemoteBridge", () => {
 			await new Promise((resolve) => setTimeout(resolve, 300))
 			expect(ctx.cancelled).toContain("s1")
 		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	// In-place TLS reload relies on `https.Server.setSecureContext`, which Node (the
+	// VS Code extension host) provides but Bun's `node:https` does not implement.
+	const supportsHotReloadTls = typeof (https.Server.prototype as { setSecureContext?: unknown }).setSecureContext === "function"
+
+	it.skipIf(!supportsHotReloadTls)("hot-reloads a renewed certificate without dropping the listener", async () => {
+		const ctx = await setup({ intervalMs: 50, debounceMs: 50 })
+		const renewalDir = mkdtempSync(path.join(tmpdir(), "clemlab-remote-renew-"))
+		try {
+			const before = await peerFingerprint(ctx.port)
+			const renewed = makeSelfSignedCert(renewalDir)
+			cpSync(renewed.certPath, ctx.certPath, { force: true })
+			cpSync(renewed.keyPath, ctx.keyPath, { force: true })
+
+			// wait past the poll + debounce window
+			await new Promise((resolve) => setTimeout(resolve, 700))
+
+			const after = await peerFingerprint(ctx.port)
+			expect(after).not.toBe(before)
+			const health = await httpsJson(ctx.port, "GET", "/health")
+			expect(health.status).toBe(200)
+		} finally {
+			rmSync(renewalDir, { recursive: true, force: true })
 			await ctx.cleanup()
 		}
 	})

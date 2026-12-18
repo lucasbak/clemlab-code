@@ -10,6 +10,7 @@ import type { GrpcCancel, GrpcRequest } from "@/shared/WebviewMessage"
 import { isRpcAllowed } from "./allowlist"
 import { excerpt, type RemoteAuditLog } from "./audit"
 import type { DeviceStore, PairingManager } from "./auth"
+import { type CertWatcher, watchCertificateFiles } from "./cert-watcher"
 import {
 	type PairResponse,
 	parseClientMessage,
@@ -54,6 +55,8 @@ export interface RemoteBridgeDeps {
 	audit: RemoteAuditLog
 	serverVersion: string
 	onStatusChanged?: () => void
+	/** Certificate hot-reload tuning; tests use a short interval instead of the 15 s default. */
+	certWatchOptions?: { intervalMs?: number; debounceMs?: number }
 }
 
 export interface RemoteBridgeStatus {
@@ -131,6 +134,7 @@ export class RemoteBridge {
 	private sockets = new Map<WebSocket, SocketState>()
 	private heartbeat?: NodeJS.Timeout
 	private config?: RemoteBridgeConfig
+	private certWatcher?: CertWatcher
 
 	constructor(private readonly deps: RemoteBridgeDeps) {}
 
@@ -190,6 +194,13 @@ export class RemoteBridge {
 		this.config = config
 		this.heartbeat = setInterval(() => this.runHeartbeat(), HEARTBEAT_INTERVAL_MS)
 		this.heartbeat.unref?.()
+		this.certWatcher = watchCertificateFiles(
+			[config.certPath, config.keyPath],
+			() => {
+				void this.reloadCertificate(server, config)
+			},
+			this.deps.certWatchOptions,
+		)
 		Logger.info(`[Remote] Bridge armed on https://${config.host}:${config.port}`)
 		this.deps.onStatusChanged?.()
 	}
@@ -198,6 +209,10 @@ export class RemoteBridge {
 		if (this.heartbeat) {
 			clearInterval(this.heartbeat)
 			this.heartbeat = undefined
+		}
+		if (this.certWatcher) {
+			this.certWatcher.close()
+			this.certWatcher = undefined
 		}
 		for (const ws of this.sockets.keys()) {
 			try {
@@ -226,6 +241,28 @@ export class RemoteBridge {
 
 		Logger.info("[Remote] Bridge disarmed")
 		this.deps.onStatusChanged?.()
+	}
+
+	/**
+	 * Re-reads the PEM pair from disk and swaps it into the running server so
+	 * renewed certificates take effect without dropping the listener.
+	 */
+	private async reloadCertificate(server: https.Server, config: RemoteBridgeConfig): Promise<void> {
+		// `setSecureContext` is a Node (Electron) API; some alternate runtimes (e.g. Bun) lack it.
+		if (typeof server.setSecureContext !== "function") {
+			Logger.warn(
+				"[Remote] This runtime cannot hot-reload TLS certificates; re-arm the bridge to pick up the renewed certificate.",
+			)
+			return
+		}
+		try {
+			const [cert, key] = await Promise.all([readFile(config.certPath), readFile(config.keyPath)])
+			server.setSecureContext({ cert, key })
+			Logger.info(`[Remote] Reloaded TLS certificate from ${config.certPath}`)
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error)
+			Logger.error(`[Remote] Failed to reload TLS certificate (keeping the previous one): ${message}`)
+		}
 	}
 
 	private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
