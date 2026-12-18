@@ -5,6 +5,7 @@
         "sdk/packages/*",
         "apps/*",
         "apps/vscode/webview-ui",
+        "apps/vscode/remote-ui",
         "apps/vscode/testing-platform",
         "apps/cline-hub/src/webview",
         "apps/examples/*",

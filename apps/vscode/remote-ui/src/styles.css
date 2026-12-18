@@ -1,0 +1,299 @@
+:root {
+	color-scheme: dark;
+	--bg: #0b0f14;
+	--panel: #131a23;
+	--panel-2: #1a2330;
+	--border: #26303d;
+	--text: #e6edf3;
+	--muted: #8b98a5;
+	--accent: #4c9aff;
+	--danger: #ff6b6b;
+	--ok: #46c07a;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+	height: 100%;
+	margin: 0;
+}
+
+body {
+	background: var(--bg);
+	color: var(--text);
+	font:
+		15px / 1.5 -apple-system,
+		BlinkMacSystemFont,
+		"Segoe UI",
+		Roboto,
+		sans-serif;
+	-webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+button {
+	cursor: pointer;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	background: var(--panel-2);
+	padding: 9px 14px;
+}
+
+button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+button.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #04101f;
+	font-weight: 600;
+}
+
+button.danger {
+	background: transparent;
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+button.ghost {
+	background: transparent;
+}
+
+input,
+textarea {
+	width: 100%;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 10px 12px;
+	outline: none;
+}
+
+input:focus,
+textarea:focus {
+	border-color: var(--accent);
+}
+
+.screen {
+	min-height: 100%;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	padding: 24px;
+}
+
+.center {
+	align-items: center;
+	gap: 14px;
+}
+
+.card {
+	width: 100%;
+	max-width: 420px;
+	margin: 0 auto;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	padding: 22px;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+
+.card h1 {
+	font-size: 20px;
+	margin: 0;
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.field label {
+	font-size: 13px;
+	color: var(--muted);
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.small {
+	font-size: 12px;
+}
+
+.error {
+	color: var(--danger);
+	font-size: 13px;
+	white-space: pre-wrap;
+}
+
+.app {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.topbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 16px;
+	border-bottom: 1px solid var(--border);
+	background: var(--panel);
+	padding-top: max(12px, env(safe-area-inset-top));
+}
+
+.topbar-text {
+	min-width: 0;
+}
+
+.brand {
+	font-weight: 700;
+	letter-spacing: 0.2px;
+}
+
+.toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 16px;
+	border-bottom: 1px solid var(--border);
+	flex-wrap: wrap;
+}
+
+.pill {
+	border-radius: 999px;
+	padding: 4px 12px;
+	font-size: 12px;
+	border: 1px solid var(--border);
+	background: transparent;
+}
+
+.pill.plan {
+	border-color: #b085f5;
+	color: #b085f5;
+}
+
+.pill.act {
+	border-color: var(--ok);
+	color: var(--ok);
+}
+
+.messages {
+	flex: 1;
+	overflow-y: auto;
+	padding: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	-webkit-overflow-scrolling: touch;
+}
+
+.bubble {
+	max-width: 92%;
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.bubble.user {
+	align-self: flex-end;
+	background: #17304d;
+	border-color: #24486f;
+}
+
+.bubble.ask {
+	border-color: #5b4a1f;
+	background: #1e1a10;
+}
+
+.bubble .meta {
+	font-size: 11px;
+	color: var(--muted);
+	margin-bottom: 4px;
+	text-transform: uppercase;
+	letter-spacing: 0.4px;
+}
+
+.composer {
+	border-top: 1px solid var(--border);
+	background: var(--panel);
+	padding: 12px 16px;
+	padding-bottom: max(12px, env(safe-area-inset-bottom));
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.composer textarea {
+	resize: none;
+	min-height: 56px;
+	max-height: 180px;
+}
+
+.row {
+	display: flex;
+	gap: 8px;
+}
+
+.row > button {
+	flex: 1;
+}
+
+.history {
+	border-bottom: 1px solid var(--border);
+	background: var(--panel-2);
+	max-height: 45vh;
+	overflow-y: auto;
+}
+
+.history-item {
+	display: block;
+	width: 100%;
+	text-align: left;
+	border: 0;
+	border-bottom: 1px solid var(--border);
+	border-radius: 0;
+	background: transparent;
+	padding: 10px 16px;
+}
+
+.history-item .title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.spinner {
+	width: 26px;
+	height: 26px;
+	border-radius: 50%;
+	border: 3px solid var(--border);
+	border-top-color: var(--accent);
+	animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}

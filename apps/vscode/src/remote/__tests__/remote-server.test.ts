@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdtempSync, rmSync } from "node:fs"
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import https from "node:https"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -176,7 +176,13 @@ function createDispatcher() {
 	return { dispatch, calls, cancelled }
 }
 
-async function setup(certWatchOptions?: { intervalMs?: number; debounceMs?: number }) {
+interface SetupOptions {
+	certWatchOptions?: { intervalMs?: number; debounceMs?: number }
+	uiDir?: string
+}
+
+async function setup(options: SetupOptions = {}) {
+	const { certWatchOptions, uiDir } = options
 	const dir = mkdtempSync(path.join(tmpdir(), "clemlab-remote-"))
 	const { certPath, keyPath } = makeSelfSignedCert(dir)
 	const raw = new Map<string, string>()
@@ -204,7 +210,7 @@ async function setup(certWatchOptions?: { intervalMs?: number; debounceMs?: numb
 		serverVersion: "test",
 		certWatchOptions,
 	})
-	await bridge.start({ host: "127.0.0.1", port, certPath, keyPath })
+	await bridge.start({ host: "127.0.0.1", port, certPath, keyPath, uiDir })
 	const pairDevice = async (): Promise<string> => {
 		const { code } = pairing.start()
 		const res = await httpsJson(port, "POST", "/pair", { code, deviceName: "iPhone" })
@@ -372,12 +378,41 @@ describe("RemoteBridge", () => {
 		}
 	})
 
+	it("serves the built remote UI when uiDir is configured", async () => {
+		const uiDir = mkdtempSync(path.join(tmpdir(), "clemlab-ui-"))
+		writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><title>Clemlab Code Remote</title>")
+		const ctx = await setup({ uiDir })
+		try {
+			const page = await new Promise<{ status: number; contentType: string; body: string }>((resolve, reject) => {
+				https
+					.get({ host: "127.0.0.1", port: ctx.port, path: "/", rejectUnauthorized: false }, (res) => {
+						const chunks: Buffer[] = []
+						res.on("data", (chunk: Buffer) => chunks.push(chunk))
+						res.on("end", () =>
+							resolve({
+								status: res.statusCode ?? 0,
+								contentType: String(res.headers["content-type"] ?? ""),
+								body: Buffer.concat(chunks).toString("utf8"),
+							}),
+						)
+					})
+					.on("error", reject)
+			})
+			expect(page.status).toBe(200)
+			expect(page.contentType).toContain("text/html")
+			expect(page.body).toContain("Clemlab Code Remote")
+		} finally {
+			await ctx.cleanup()
+			rmSync(uiDir, { recursive: true, force: true })
+		}
+	})
+
 	// In-place TLS reload relies on `https.Server.setSecureContext`, which Node (the
 	// VS Code extension host) provides but Bun's `node:https` does not implement.
 	const supportsHotReloadTls = typeof (https.Server.prototype as { setSecureContext?: unknown }).setSecureContext === "function"
 
 	it.skipIf(!supportsHotReloadTls)("hot-reloads a renewed certificate without dropping the listener", async () => {
-		const ctx = await setup({ intervalMs: 50, debounceMs: 50 })
+		const ctx = await setup({ certWatchOptions: { intervalMs: 50, debounceMs: 50 } })
 		const renewalDir = mkdtempSync(path.join(tmpdir(), "clemlab-remote-renew-"))
 		try {
 			const before = await peerFingerprint(ctx.port)

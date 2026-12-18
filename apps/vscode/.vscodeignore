@@ -15,6 +15,11 @@ node_modules/
 # Scoped to the sub-package dirs so it doesn't shadow the top-level
 # node_modules/@vscode/codicons re-include below.
 webview-ui/node_modules/**
+remote-ui/node_modules/**
+remote-ui/src/**
+remote-ui/index.html
+remote-ui/package.json
+remote-ui/tsconfig.json
 testing-platform/node_modules/**
 standalone/**/node_modules/**
 src/**

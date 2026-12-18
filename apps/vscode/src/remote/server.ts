@@ -20,6 +20,7 @@ import {
 	REMOTE_PROTOCOL_VERSION,
 	type RemoteServerMessage,
 } from "./protocol"
+import { readStaticUiFile } from "./static-ui"
 
 const HELLO_TIMEOUT_MS = 10_000
 const HEARTBEAT_INTERVAL_MS = 30_000
@@ -31,6 +32,8 @@ export interface RemoteBridgeConfig {
 	port: number
 	certPath: string
 	keyPath: string
+	/** Directory with the built remote UI (`remote-ui/dist`); optional. */
+	uiDir?: string
 }
 
 /** Mirrors the webview postMessage callback used by the ProtoBus handler. */
@@ -325,6 +328,28 @@ export class RemoteBridge {
 			}
 			sendJson(200, response)
 			return
+		}
+
+		// Static remote UI (built bundle). Same origin as /pair and /rpc, so the
+		// browser client needs no CORS handling and can derive its URLs.
+		if (req.method === "GET" && this.config?.uiDir) {
+			const file = await readStaticUiFile(this.config.uiDir, pathname)
+			if (file) {
+				res.writeHead(200, {
+					"Content-Type": file.contentType,
+					"Content-Length": file.body.length,
+					"Cache-Control": pathname.startsWith("/assets/") ? "public, max-age=3600" : "no-store",
+				})
+				res.end(file.body)
+				return
+			}
+			if (pathname === "/") {
+				sendJson(404, {
+					error: "ui_not_built",
+					message: "The remote UI bundle is missing. Build apps/vscode/remote-ui and reinstall the extension.",
+				})
+				return
+			}
 		}
 
 		sendJson(404, { error: "not_found" })

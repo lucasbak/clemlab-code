@@ -34,13 +34,14 @@ function expandHome(input: string): string {
 	return trimmed
 }
 
-function readConfig(): RemoteBridgeConfig {
+function readConfig(extensionPath: string): RemoteBridgeConfig {
 	const config = vscode.workspace.getConfiguration(CONFIG_SECTION)
 	return {
 		host: config.get<string>("host", "0.0.0.0"),
 		port: config.get<number>("port", 8899),
 		certPath: expandHome(config.get<string>("certPath", "")),
 		keyPath: expandHome(config.get<string>("keyPath", "")),
+		uiDir: path.join(extensionPath, "remote-ui", "dist"),
 	}
 }
 
@@ -90,7 +91,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	disposables.push(
 		vscode.commands.registerCommand(RemoteCommandIds.Start, async () => {
 			try {
-				const config = readConfig()
+				const config = readConfig(context.extensionUri.fsPath)
 				await bridge.start(config)
 				updateStatusBar()
 				void vscode.window.showInformationMessage(
