@@ -1,0 +1,16 @@
+Clemlab Code
+Copyright 2026 Clemlab
+
+This product is a modified fork of Cline (https://github.com/cline/cline),
+Copyright 2026 Cline Bot Inc., licensed under the Apache License, Version 2.0.
+The original LICENSE file is retained unmodified in this repository.
+
+Modifications made by Clemlab:
+  - Rebranded the product as "Clemlab Code" (publisher `clemlab`, extension id
+    `clemlab.clemlab-code`, display name "Clemlab Code"), including extension
+    manifest identifiers, command/view ids, icons and user-visible strings.
+  - Added a remote-control bridge and companion macOS/iOS client
+    (apps/vscode/src/remote, apps/vscode/remote-ui, apps/remote-app).
+
+"Clemlab Code" and its icons are not trademarks of Cline Bot Inc. and are not
+endorsed by or affiliated with Cline Bot Inc.
