@@ -6,8 +6,8 @@
 	"build": {
 		"frontendDist": "../../vscode/remote-ui/dist",
 		"devUrl": "http://127.0.0.1:25464",
-		"beforeDevCommand": "cd ../vscode/remote-ui && bun run dev",
-		"beforeBuildCommand": "cd ../vscode/remote-ui && bun run build"
+		"beforeDevCommand": "sh -c 'cd \"$(git rev-parse --show-toplevel)/apps/vscode/remote-ui\" && exec bun run dev'",
+		"beforeBuildCommand": "sh -c 'cd \"$(git rev-parse --show-toplevel)/apps/vscode/remote-ui\" && exec bun run build'"
 	},
 	"app": {
 		"windows": [
