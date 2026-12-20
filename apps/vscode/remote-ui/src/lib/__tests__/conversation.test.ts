@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import {
+	attachmentCountLabel,
 	type ClineMessage,
 	type ExtensionState,
 	findPendingAsk,
+	formatRelativeTime,
 	isTurnRunning,
 	mergeFetchedMessages,
 	mergeMessages,
+	type QueuedPrompt,
+	queuedSummary,
 } from "../conversation"
 
 const say = (ts: number, kind: string, text?: string, extra: Partial<ClineMessage> = {}): ClineMessage => ({
@@ -129,5 +133,50 @@ describe("mergeFetchedMessages (delta over the local transcript)", () => {
 		const current = [say(1, "task", "start"), say(1_797_760_754_137, "user_feedback", "prompt")]
 		const merged = mergeFetchedMessages(current, [say(2, "text", "answer"), say(3, "text", "tail")])
 		expect(merged.map((m) => m.text)).toEqual(["start", "prompt", "answer", "tail"])
+	})
+})
+
+describe("formatRelativeTime", () => {
+	const now = Date.UTC(2026, 0, 10, 12, 0, 0)
+
+	test("buckets seconds, minutes, hours and days", () => {
+		expect(formatRelativeTime(now - 10_000, now)).toBe("just now")
+		expect(formatRelativeTime(now - 60_000, now)).toBe("1 minute ago")
+		expect(formatRelativeTime(now - 5 * 60_000, now)).toBe("5 minutes ago")
+		expect(formatRelativeTime(now - 60 * 60_000, now)).toBe("1 hour ago")
+		expect(formatRelativeTime(now - 3 * 60 * 60_000, now)).toBe("3 hours ago")
+		expect(formatRelativeTime(now - 2 * 24 * 60 * 60_000, now)).toBe("2 days ago")
+	})
+
+	test("handles missing timestamps and clocks that run ahead", () => {
+		expect(formatRelativeTime(undefined, now)).toBe("")
+		expect(formatRelativeTime(0, now)).toBe("")
+		expect(formatRelativeTime(now + 5_000, now)).toBe("just now")
+	})
+})
+
+describe("queuedSummary", () => {
+	const prompt = (delivery: "queue" | "steer"): QueuedPrompt => ({
+		id: delivery,
+		prompt: "follow up",
+		delivery,
+		attachmentCount: 0,
+	})
+
+	test("labels queued and steering prompts", () => {
+		expect(queuedSummary([prompt("queue")])).toBe("Queued message")
+		expect(queuedSummary([prompt("queue"), prompt("queue")])).toBe("2 queued messages")
+		expect(queuedSummary([prompt("steer")])).toBe("Steering message")
+		expect(queuedSummary([prompt("steer"), prompt("steer")])).toBe("2 steering messages")
+		expect(queuedSummary([prompt("queue"), prompt("steer")])).toBe("1 queued, 1 steering")
+	})
+})
+
+describe("attachmentCountLabel", () => {
+	test("is undefined for none, singular for one and plural beyond", () => {
+		expect(attachmentCountLabel(0)).toBeUndefined()
+		expect(attachmentCountLabel(undefined)).toBeUndefined()
+		expect(attachmentCountLabel(1)).toBe("1 attachment")
+		expect(attachmentCountLabel(3)).toBe("3 attachments")
 	})
 })

@@ -21,6 +21,7 @@ import { normalizeClineMessage, normalizeClineMessages } from "../lib/wire"
 import { AgentMap } from "./AgentMap"
 import { Composer } from "./Composer"
 import { EnvironmentPanel } from "./EnvironmentPanel"
+import { QueuedPrompts } from "./QueuedPrompts"
 import type { RowActions } from "./rows/actions"
 import { TaskHistory } from "./TaskHistory"
 import { Transcript } from "./Transcript"
@@ -65,7 +66,16 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const [envOpen, setEnvOpen] = useState(false)
 	const [agentsOpen, setAgentsOpen] = useState(false)
 	const [historyQuery, setHistoryQuery] = useState("")
+	const [searchOpen, setSearchOpen] = useState(false)
 	const [incomplete, setIncomplete] = useState<{ have: number; want: number } | null>(null)
+	const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+	// The search row expands in place; move focus into the input it reveals.
+	useEffect(() => {
+		if (searchOpen) {
+			searchInputRef.current?.focus()
+		}
+	}, [searchOpen])
 
 	// Transcript sync. The bridge never sends the transcript inline (see
 	// src/remote/state-frame.ts): every State snapshot omits it and the transcript
@@ -371,6 +381,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		void run(() => client.request("cline.TaskService", "cancelTask", {}))
 	}, [client, run])
 
+	const cancelQueued = useCallback(
+		(id: string) => {
+			void run(() => client.request("cline.TaskService", "cancelQueuedPrompt", { value: id }))
+		},
+		[client, run],
+	)
+
 	const openTask = useCallback(
 		(id: string) => {
 			setSidebarOpen(false)
@@ -398,21 +415,42 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 			<aside className={`nav${sidebarOpen ? " open" : ""}`}>
 				<div className="nav-top">
 					<div className="brand-row">
-						<span className="brand-mark">▚</span>
+						<span className="brand-mark">✳</span>
 						<span className="brand">Clemlab Code</span>
 					</div>
-					<button className="new-task-btn" onClick={startNewTask} type="button">
-						<span className="plus-mark">+</span> New task
+					<button className="nav-item" onClick={startNewTask} type="button">
+						<span className="nav-icon">+</span> New task
 					</button>
-					<label className="nav-search">
-						<span className="search-icon">⌕</span>
-						<input
-							aria-label="Search tasks"
-							onChange={(event) => setHistoryQuery(event.target.value)}
-							placeholder="Search tasks"
-							value={historyQuery}
-						/>
-					</label>
+					{searchOpen ? (
+						<label className="nav-search">
+							<span className="nav-icon">⌕</span>
+							<input
+								aria-label="Search tasks"
+								onBlur={() => {
+									if (!historyQuery.trim()) {
+										setSearchOpen(false)
+									}
+								}}
+								onChange={(event) => setHistoryQuery(event.target.value)}
+								onKeyDown={(event) => {
+									if (event.key === "Escape") {
+										setHistoryQuery("")
+										setSearchOpen(false)
+									}
+								}}
+								placeholder="Search tasks"
+								ref={searchInputRef}
+								value={historyQuery}
+							/>
+						</label>
+					) : (
+						<button className="nav-item" onClick={() => setSearchOpen(true)} type="button">
+							<span className="nav-icon">⌕</span> Search
+						</button>
+					)}
+					<div className="recents-head">
+						<span>Recents</span>
+					</div>
 				</div>
 				<div className="nav-scroll">
 					<TaskHistory
@@ -424,9 +462,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					/>
 				</div>
 				<div className="nav-foot">
-					<span className={`conn-dot ${connection === "online" ? "online" : "offline"}`} />
-					<span className="nav-foot-text">
-						{welcome.deviceName} · {baseUrl.replace(/^https?:\/\//, "")}
+					<span className="nav-avatar">{(welcome.deviceName || "?").slice(0, 1).toUpperCase()}</span>
+					<span className="nav-foot-id">
+						<span className="nav-foot-name">{welcome.deviceName}</span>
+						<span className="nav-foot-sub">
+							<span className={`conn-dot ${connection === "online" ? "online" : "offline"}`} />
+							{baseUrl.replace(/^https?:\/\//, "")}
+						</span>
 					</span>
 					<button className="link" onClick={onDisconnect} type="button">
 						Disconnect
@@ -493,6 +535,8 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 				<Transcript actions={actions} messages={messages} pendingAskTs={pendingAsk?.ts} running={taskRunning} />
 
+				<QueuedPrompts busy={busy} items={state?.queuedPrompts ?? []} onCancel={cancelQueued} />
+
 				<Composer
 					autoApprove={approvalChips.length > 0}
 					busy={busy}
@@ -505,6 +549,8 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					onToggleMode={toggleMode}
 					onUploadFile={uploadAttachment}
 					plan={plan}
+					project={project}
+					reconnecting={connection === "reconnecting"}
 					running={taskRunning}
 				/>
 			</main>

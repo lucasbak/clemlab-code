@@ -1,4 +1,4 @@
-import { type HistoryItem, projectName } from "../lib/conversation"
+import type { HistoryItem } from "../lib/conversation"
 
 interface TaskHistoryProps {
 	items: HistoryItem[]
@@ -38,38 +38,18 @@ function relativeTime(ts: number): string {
 	}
 }
 
-interface HistoryGroup {
-	project: string
-	items: HistoryItem[]
-}
-
-/** Tasks grouped under the project they were started in, newest first. */
-function groupByProject(items: HistoryItem[], query: string): HistoryGroup[] {
+/** Newest first, filtered by the search query (matches the task title). */
+function recentItems(items: HistoryItem[], query: string): HistoryItem[] {
 	const needle = query.trim().toLowerCase()
-	const groups = new Map<string, HistoryItem[]>()
-	for (const item of items) {
-		if (needle && !(item.task ?? "").toLowerCase().includes(needle)) {
-			continue
-		}
-		const project = projectName(item.cwdOnTaskInitialization) || "Other tasks"
-		const bucket = groups.get(project)
-		if (bucket) {
-			bucket.push(item)
-		} else {
-			groups.set(project, [item])
-		}
-	}
-	return [...groups.entries()]
-		.map(([project, groupItems]) => ({
-			project,
-			items: groupItems.sort((a, b) => b.ts - a.ts),
-		}))
-		.sort((a, b) => (b.items[0]?.ts ?? 0) - (a.items[0]?.ts ?? 0))
+	return items
+		.filter((item) => !needle || (item.task ?? "").toLowerCase().includes(needle))
+		.slice()
+		.sort((a, b) => b.ts - a.ts)
 }
 
 export function TaskHistory({ items, currentTaskId, onSelect, query = "", running }: TaskHistoryProps) {
-	const groups = groupByProject(items, query)
-	if (groups.length === 0) {
+	const rows = recentItems(items, query)
+	if (rows.length === 0) {
 		return (
 			<div className="history">
 				<div className="history-empty muted small">
@@ -80,30 +60,23 @@ export function TaskHistory({ items, currentTaskId, onSelect, query = "", runnin
 	}
 	return (
 		<div className="history">
-			{groups.map((group) => (
-				<div className="history-group" key={group.project}>
-					<div className="history-group-head">
-						<span className="history-group-name">{group.project}</span>
-						<span className="history-group-count">{group.items.length}</span>
-					</div>
-					{group.items.map((item) => {
-						const active = item.id === currentTaskId
-						return (
-							<button
-								className={`history-item${active ? " active" : ""}`}
-								key={item.id}
-								onClick={() => onSelect(item.id)}
-								type="button">
-								<span className="history-item-title">{item.task || "(no prompt)"}</span>
-								<span className="history-item-meta">
-									{active && running ? <span className="pulse-dot" /> : null}
-									{relativeTime(item.ts)}
-								</span>
-							</button>
-						)
-					})}
-				</div>
-			))}
+			{rows.map((item) => {
+				const active = item.id === currentTaskId
+				return (
+					<button
+						className={`history-item${active ? " active" : ""}`}
+						key={item.id}
+						onClick={() => onSelect(item.id)}
+						title={item.task || undefined}
+						type="button">
+						<span className="history-item-title">{item.task || "(no prompt)"}</span>
+						<span className="history-item-meta">
+							{active && running ? <span className="pulse-dot" /> : null}
+							{relativeTime(item.ts)}
+						</span>
+					</button>
+				)
+			})}
 		</div>
 	)
 }

@@ -10,6 +10,10 @@ interface ComposerProps {
 	mode?: "plan" | "act"
 	model?: string
 	autoApprove: boolean
+	/** Working directory name of the task, shown as a footer chip. */
+	project?: string
+	/** True while the socket is down and the app is retrying. */
+	reconnecting?: boolean
 	onToggleMode: () => void
 	onStop: () => void
 	/** Uploads one picked/dropped file to the host; rejects with a readable message. */
@@ -28,6 +32,8 @@ export function Composer({
 	mode,
 	model,
 	autoApprove,
+	project,
+	reconnecting,
 	onToggleMode,
 	onStop,
 	onUploadFile,
@@ -263,10 +269,19 @@ export function Composer({
 			</div>
 
 			<div className="composer-meta">
-				{model ? <span className="meta-model mono">{model}</span> : null}
-				<span className={`chip ${autoApprove ? "auto" : "manual"}`} title="Auto-approval">
-					{autoApprove ? "auto-approve" : "manual approval"}
+				{project ? (
+					<span className="meta-chip optional" title={project}>
+						{project}
+					</span>
+				) : null}
+				<span className="meta-chip" title="Remote Control">
+					<span className={`meta-dot${reconnecting ? " offline" : ""}`} />
+					Remote Control
 				</span>
+				<span className={`meta-chip optional ${autoApprove ? "auto" : "manual"}`} title="Auto-approval">
+					{autoApprove ? "Auto" : "Manual"}
+				</span>
+				{model ? <span className="meta-model mono">{model}</span> : null}
 			</div>
 		</div>
 	)

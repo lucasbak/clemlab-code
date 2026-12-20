@@ -16,6 +16,7 @@ import { DividerRow } from "./DividerRow"
 import { ErrorRow } from "./ErrorRow"
 import { FallbackRow } from "./FallbackRow"
 import { Markdown } from "./Markdown"
+import { MessageMeta } from "./MessageMeta"
 import { ReasoningRow } from "./ReasoningRow"
 import { SubagentPromptsRow, SubagentStatusRow, SubagentUsageRow } from "./SubagentRow"
 import { ToolRow } from "./ToolRow"
@@ -67,6 +68,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 			return (
 				<div className="row text-row">
 					<Markdown text={text ?? ""} />
+					{partial ? null : <MessageMeta text={text ?? ""} ts={message.ts} />}
 				</div>
 			)
 		case "task":
@@ -124,6 +126,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 				<div className="row text-row completion">
 					<div className="completion-badge">Task completed</div>
 					<Markdown text={text ?? ""} />
+					{partial ? null : <MessageMeta text={text ?? ""} ts={message.ts} />}
 				</div>
 			)
 		case "error":

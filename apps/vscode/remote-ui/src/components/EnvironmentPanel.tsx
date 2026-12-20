@@ -1,4 +1,5 @@
 import type { ReactNode } from "react"
+import { useState } from "react"
 import {
 	aggregateApiReqs,
 	autoApprovalChips,
@@ -44,7 +45,11 @@ function basename(path: string): string {
 	return index === -1 ? path : path.slice(index + 1)
 }
 
+/** How many created files the Outputs section shows before "Show earlier files". */
+const OUTPUT_PREVIEW_COUNT = 6
+
 export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOpenAgents, onClose }: EnvironmentPanelProps) {
+	const [showAllOutputs, setShowAllOutputs] = useState(false)
 	const task = state?.currentTaskItem
 	const totals = aggregateApiReqs(messages)
 	const files = filesTouched(messages)
@@ -57,6 +62,8 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 	// "Outputs" are the files the task created; "Changes" are the edits it made.
 	const created = files.filter((file) => file.tool === "newFileCreated")
 	const edited = files.filter((file) => file.tool !== "newFileCreated")
+	const visibleCreated = showAllOutputs ? created : created.slice(-OUTPUT_PREVIEW_COUNT)
+	const hiddenCreated = created.length - visibleCreated.length
 	const adds = edited.reduce((sum, file) => sum + file.adds, 0)
 	const removes = edited.reduce((sum, file) => sum + file.removes, 0)
 
@@ -78,8 +85,8 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 						title={`${welcome.deviceName} · bridge ${welcome.serverVersion}`}
 						value={welcome.deviceName}
 					/>
-					<Row icon="▤" title={task?.cwdOnTaskInitialization ?? project} value={project} />
-					<Row icon="⑂" title={provider ?? undefined} value={model ?? "Unknown model"} />
+					<Row icon="▤" label="Project" title={task?.cwdOnTaskInitialization ?? project} value={project} />
+					<Row icon="⑂" label="Model" title={provider ?? undefined} value={model ?? "Unknown model"} />
 				</Card>
 
 				<section className="rail-section">
@@ -87,14 +94,26 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 					{created.length === 0 ? (
 						<div className="muted small">No files created yet.</div>
 					) : (
-						<ul className="file-list">
-							{created.map((file) => (
-								<li key={file.path} title={file.path}>
-									<span className="file-icon">{"</>"}</span>
-									<span className="file-name">{basename(file.path)}</span>
-								</li>
-							))}
-						</ul>
+						<>
+							<ul className="file-list">
+								{visibleCreated.map((file) => (
+									<li key={file.path} title={file.path}>
+										<span className="file-icon">{"</>"}</span>
+										<span className="file-name">{basename(file.path)}</span>
+									</li>
+								))}
+							</ul>
+							{hiddenCreated > 0 ? (
+								<button className="rail-link" onClick={() => setShowAllOutputs(true)} type="button">
+									Show earlier files ({hiddenCreated})
+								</button>
+							) : null}
+							{showAllOutputs && created.length > OUTPUT_PREVIEW_COUNT ? (
+								<button className="rail-link" onClick={() => setShowAllOutputs(false)} type="button">
+									Show fewer
+								</button>
+							) : null}
+						</>
 					)}
 				</section>
 
@@ -170,9 +189,6 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 							<span className="chip">manual</span>
 						)}
 						{state?.backgroundCommandRunning ? <span className="chip warn">background command</span> : null}
-						{(state?.queuedPrompts?.length ?? 0) > 0 ? (
-							<span className="chip">{state?.queuedPrompts?.length} queued</span>
-						) : null}
 					</div>
 				</section>
 

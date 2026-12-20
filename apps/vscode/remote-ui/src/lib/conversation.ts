@@ -75,13 +75,22 @@ export interface ExtensionState {
 	turnState?: TurnStateLike
 	currentTaskItem?: HistoryItem
 	taskHistory?: HistoryItem[]
-	queuedPrompts?: unknown[]
+	queuedPrompts?: QueuedPrompt[]
 	backgroundCommandRunning?: boolean
 	foregroundCommandRunning?: boolean
 	apiConfiguration?: ApiConfigurationLike
 	autoApprovalSettings?: { actions?: AutoApprovalActionsLike }
 	/** Live subagent runs published by the extension. */
 	subagentRuns?: SubagentRunSummary[]
+}
+
+/** A follow-up prompt the SDK is holding for the active session (`ExtensionState.queuedPrompts`). */
+export interface QueuedPrompt {
+	id: string
+	prompt: string
+	/** `queue` runs after the current turn; `steer` is injected mid-turn. */
+	delivery: "queue" | "steer"
+	attachmentCount: number
 }
 
 /** A subagent run as published in `ExtensionState.subagentRuns`. */
@@ -777,4 +786,57 @@ export function isTurnRunning(
 
 export function isAgentRunning(status: SubagentRunSummary["status"]): boolean {
 	return status === "pending" || status === "running"
+}
+
+/**
+ * "just now", "5 minutes ago", "1 hour ago", "3 days ago" — the transcript's
+ * per-message timestamp, in the same voice as the desktop client. `now` is
+ * injectable so tests do not depend on the clock.
+ */
+export function formatRelativeTime(ts: number | undefined, now: number = Date.now()): string {
+	if (!ts || !Number.isFinite(ts)) {
+		return ""
+	}
+	const seconds = Math.max(0, Math.round((now - ts) / 1000))
+	if (seconds < 45) {
+		return "just now"
+	}
+	const minutes = Math.max(1, Math.round(seconds / 60))
+	if (minutes < 60) {
+		return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`
+	}
+	const hours = Math.round(minutes / 60)
+	if (hours < 24) {
+		return hours === 1 ? "1 hour ago" : `${hours} hours ago`
+	}
+	const days = Math.round(hours / 24)
+	if (days < 30) {
+		return days === 1 ? "1 day ago" : `${days} days ago`
+	}
+	try {
+		return new Date(ts).toLocaleDateString()
+	} catch {
+		return ""
+	}
+}
+
+/** The queued-prompt summary line: "Queued message", "2 steering messages", … */
+export function queuedSummary(items: QueuedPrompt[]): string {
+	const steer = items.filter((item) => item.delivery === "steer").length
+	const queue = items.length - steer
+	if (steer === 0) {
+		return items.length === 1 ? "Queued message" : `${items.length} queued messages`
+	}
+	if (queue === 0) {
+		return items.length === 1 ? "Steering message" : `${items.length} steering messages`
+	}
+	return `${queue} queued, ${steer} steering`
+}
+
+/** Attachment count as a short label, or undefined when there are none. */
+export function attachmentCountLabel(count: number | undefined): string | undefined {
+	if (!count || count <= 0) {
+		return undefined
+	}
+	return count === 1 ? "1 attachment" : `${count} attachments`
 }
