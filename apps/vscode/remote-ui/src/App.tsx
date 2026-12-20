@@ -4,7 +4,14 @@ import { TaskPanel } from "./components/TaskPanel"
 import { RemoteClient, UnauthorizedError, type WelcomeInfo } from "./lib/remote-client"
 import { clearSession, loadSession, type StoredSession, saveSession } from "./lib/storage"
 
-type Phase = "booting" | "pairing" | "connecting" | "connected"
+type Phase = "booting" | "pairing" | "connecting" | "connected" | "reconnecting"
+
+const MAX_RETRY_DELAY_MS = 30_000
+
+/** Exponential backoff: 1s, 2s, 4s, … capped at 30s. */
+function retryDelay(attempt: number): number {
+	return Math.min(MAX_RETRY_DELAY_MS, 1000 * 2 ** attempt)
+}
 
 /** When the bundle is served by the bridge itself, pair against the same origin. */
 function defaultBaseUrl(): string {
@@ -17,113 +24,192 @@ function defaultBaseUrl(): string {
 
 export function App() {
 	const [phase, setPhase] = useState<Phase>("booting")
+	const [session, setSession] = useState<StoredSession | null>(null)
 	const [client, setClient] = useState<RemoteClient | null>(null)
 	const [welcome, setWelcome] = useState<WelcomeInfo | null>(null)
-	const [session, setSession] = useState<StoredSession | null>(null)
 	const [error, setError] = useState<string | null>(null)
-	const clientRef = useRef<RemoteClient | null>(null)
+	const [generation, setGeneration] = useState(0)
+	const phaseRef = useRef<Phase>("booting")
+	const retryNowRef = useRef<() => void>(() => {})
+	phaseRef.current = phase
 
-	const forget = useCallback((message: string | null) => {
-		clientRef.current?.close()
-		clientRef.current = null
-		clearSession()
-		setClient(null)
-		setWelcome(null)
-		setSession(null)
-		setError(message)
-		setPhase("pairing")
-	}, [])
-
-	const connect = useCallback(async (next: StoredSession) => {
-		setPhase("connecting")
-		setError(null)
-		const nextClient = new RemoteClient(next.baseUrl, next.token)
-		clientRef.current = nextClient
-		nextClient.onClose = ({ code, reason }) => {
-			if (clientRef.current !== nextClient) {
-				return
-			}
-			clientRef.current = null
-			clearSession()
-			setClient(null)
-			setWelcome(null)
-			setError(
-				code === 4401
-					? reason || "This device was revoked. Pair again."
-					: "The bridge closed the connection. Re-arm it in VS Code, then pair again.",
-			)
-			setPhase("pairing")
-		}
-		try {
-			const info = await nextClient.connect()
-			setWelcome(info)
-			setSession(next)
-			setClient(nextClient)
-			saveSession(next)
-			setPhase("connected")
-		} catch (err) {
-			if (clientRef.current === nextClient) {
-				clientRef.current = null
-			}
-			nextClient.close()
-			clearSession()
-			setError(
-				err instanceof UnauthorizedError
-					? "Pairing expired or this device was revoked. Pair again."
-					: err instanceof Error
-						? err.message
-						: String(err),
-			)
-			setPhase("pairing")
-		}
-	}, [])
-
+	// Restore the paired session once.
 	useEffect(() => {
 		const stored = loadSession()
 		if (stored) {
 			setSession(stored)
-			void connect(stored)
 		} else {
 			setPhase("pairing")
 		}
-	}, [connect])
+	}, [])
 
-	if (phase === "booting" || phase === "connecting") {
-		return (
-			<div className="screen center">
-				<div className="spinner" />
-				<p className="muted">{phase === "booting" ? "Loading…" : `Connecting to ${session?.baseUrl ?? "the bridge"}…`}</p>
-			</div>
-		)
-	}
+	/** Drops the device token and returns to the pairing screen. */
+	const forget = useCallback((message: string | null) => {
+		clearSession()
+		setSession(null)
+		setClient(null)
+		setWelcome(null)
+		setError(message)
+		setPhase("pairing")
+	}, [])
 
-	if (phase !== "connected" || !client || !welcome || !session) {
+	// Connection lifecycle: one effect per (session, generation). The device token
+	// survives transient drops — the client retries with exponential backoff and
+	// only returns to pairing when the bridge explicitly rejects it (4401 / 4403
+	// close or an unauthorized handshake).
+	useEffect(() => {
+		if (!session) {
+			return
+		}
+		let cancelled = false
+		let attempt = 0
+		let connectedOnce = false
+		let timer: ReturnType<typeof setTimeout> | undefined
+		let active: RemoteClient | null = null
+
+		const retryLater = (reason: string) => {
+			if (cancelled) {
+				return
+			}
+			const delay = retryDelay(attempt)
+			attempt += 1
+			setPhase("reconnecting")
+			setError(reason)
+			timer = setTimeout(() => {
+				timer = undefined
+				void start()
+			}, delay)
+		}
+
+		const start = async () => {
+			if (cancelled) {
+				return
+			}
+			if (!connectedOnce) {
+				setPhase("connecting")
+			}
+			const next = new RemoteClient(session.baseUrl, session.token)
+			active = next
+			next.onClose = ({ code, reason }) => {
+				if (cancelled || active !== next) {
+					return
+				}
+				active = null
+				if (code === 4401 || code === 4403) {
+					forget(reason || "This device was revoked. Pair again.")
+					return
+				}
+				retryLater(reason || `Connection closed (${code})`)
+			}
+			next.onError = (err) => {
+				if (!cancelled) {
+					setError(err.message)
+				}
+			}
+			try {
+				const info = await next.connect()
+				if (cancelled) {
+					next.close()
+					return
+				}
+				connectedOnce = true
+				attempt = 0
+				saveSession(session)
+				setWelcome(info)
+				setClient(next)
+				setError(null)
+				setPhase("connected")
+			} catch (err) {
+				if (cancelled) {
+					return
+				}
+				active = null
+				next.close()
+				if (err instanceof UnauthorizedError) {
+					forget("Pairing expired or this device was revoked. Pair again.")
+					return
+				}
+				retryLater(err instanceof Error ? err.message : String(err))
+			}
+		}
+
+		retryNowRef.current = () => {
+			if (timer) {
+				clearTimeout(timer)
+				timer = undefined
+			}
+			void start()
+		}
+		void start()
+
+		return () => {
+			cancelled = true
+			if (timer) {
+				clearTimeout(timer)
+			}
+			retryNowRef.current = () => {}
+			active?.close()
+		}
+	}, [session, generation, forget])
+
+	// Coming back to the tab (iOS suspends sockets) or regaining network retries
+	// immediately instead of waiting out the backoff.
+	useEffect(() => {
+		const maybeRetry = () => {
+			if (phaseRef.current === "reconnecting") {
+				retryNowRef.current()
+			}
+		}
+		const onVisibility = () => {
+			if (document.visibilityState === "visible") {
+				maybeRetry()
+			}
+		}
+		document.addEventListener("visibilitychange", onVisibility)
+		window.addEventListener("online", maybeRetry)
+		return () => {
+			document.removeEventListener("visibilitychange", onVisibility)
+			window.removeEventListener("online", maybeRetry)
+		}
+	}, [])
+
+	if (!session || phase === "pairing") {
 		return (
 			<PairScreen
 				defaultBaseUrl={session?.baseUrl ?? defaultBaseUrl()}
 				error={error}
 				onPaired={(next) => {
 					saveSession(next)
-					void connect(next)
+					setError(null)
+					setGeneration((value) => value + 1)
+					setSession(next)
 				}}
 			/>
 		)
 	}
 
+	if (!client || !welcome) {
+		return (
+			<div className="screen center">
+				<div className="spinner" />
+				<p className="muted">
+					{phase === "reconnecting"
+						? `Reconnecting to ${session.baseUrl.replace(/^https?:\/\//, "")}…`
+						: `Connecting to ${session.baseUrl.replace(/^https?:\/\//, "")}…`}
+				</p>
+				{error ? <p className="error small">{error}</p> : null}
+			</div>
+		)
+	}
+
 	return (
-		<div className="app">
-			<header className="topbar">
-				<div className="topbar-text">
-					<div className="brand">Clemlab Code</div>
-					<div className="muted small">
-						{welcome.deviceName} · bridge {welcome.serverVersion} · {session.baseUrl.replace(/^https?:\/\//, "")}
-					</div>
-				</div>
-				<button className="ghost" onClick={() => forget(null)} type="button">
-					Disconnect
-				</button>
-			</header>
-			<TaskPanel client={client} />
-		</div>
+		<TaskPanel
+			baseUrl={session.baseUrl}
+			client={client}
+			connection={phase === "connected" ? "online" : "reconnecting"}
+			onDisconnect={() => forget(null)}
+			token={session.token}
+			welcome={welcome}
+		/>
 	)
 }

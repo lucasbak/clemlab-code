@@ -18,6 +18,29 @@ import { ClineMessageModelInfo } from "./messages"
 import { Mode } from "./storage/types"
 import { TelemetrySetting } from "./TelemetrySetting"
 import { UserInfo } from "./UserInfo"
+
+/** Summary of one subagent run (published in `ExtensionState.subagentRuns`). */
+export interface SubagentRunSummary {
+	id: string
+	toolCallId?: string
+	toolName: string
+	/** Display name: configured agent name, or "subagent" for `spawn_agent`. */
+	name: string
+	modelId?: string
+	prompt: string
+	status: "pending" | "running" | "completed" | "failed" | "cancelled"
+	startedAt: number
+	endedAt?: number
+	iterations: number
+	toolCalls: number
+	inputTokens: number
+	outputTokens: number
+	cost: number
+	latestToolCall?: string
+	resultPreview?: string
+	error?: string
+}
+
 // webview will hold state
 export interface ExtensionMessage {
 	type: "grpc_response" // New type for gRPC responses
@@ -80,6 +103,25 @@ export interface ExtensionState {
 	 * Optional for classic/legacy.
 	 */
 	epoch?: number
+	/**
+	 * True when `clineMessages` was deliberately left out of this snapshot because the
+	 * serialized state would be too large to push (see state-envelope.ts). Clients must
+	 * then fetch the transcript with StateService.getTaskMessages. Optional / absent means
+	 * the transcript is inline (the legacy behaviour).
+	 */
+	messagesOmitted?: boolean
+	/**
+	 * Number of messages in the current task's transcript when `messagesOmitted` is set
+	 * (the inline `clineMessages` array is empty in that case). Also carried on the State
+	 * envelope; optional for legacy snapshots.
+	 */
+	messageCount?: number
+	/**
+	 * Live per-subagent runs for the current task (Agent map + drill-down via
+	 * StateService.getSubagentRun). Summaries only — the full transcript of a run
+	 * is fetched on demand. Optional: absent when no subagent has run.
+	 */
+	subagentRuns?: SubagentRunSummary[]
 	currentTaskItem?: HistoryItem
 	mcpMarketplaceEnabled?: boolean
 	mcpDisplayMode: McpDisplayMode

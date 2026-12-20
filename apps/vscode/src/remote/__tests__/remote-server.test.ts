@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import https from "node:https"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -51,9 +51,16 @@ function makeSelfSignedCert(dir: string): { certPath: string; keyPath: string } 
 	return { certPath, keyPath }
 }
 
-function httpsJson(port: number, method: string, pathname: string, body?: unknown): Promise<{ status: number; body: any }> {
+function httpsJson(
+	port: number,
+	method: string,
+	pathname: string,
+	body?: unknown,
+	headers: Record<string, string> = {},
+): Promise<{ status: number; body: any }> {
 	return new Promise((resolve, reject) => {
-		const payload = body === undefined ? undefined : JSON.stringify(body)
+		const payload =
+			body === undefined ? undefined : typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body)
 		const req = https.request(
 			{
 				host: "127.0.0.1",
@@ -61,7 +68,13 @@ function httpsJson(port: number, method: string, pathname: string, body?: unknow
 				path: pathname,
 				method,
 				rejectUnauthorized: false,
-				headers: payload ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) } : {},
+				headers: {
+					...(body !== undefined && !headers["Content-Type"] && typeof body !== "string" && !Buffer.isBuffer(body)
+						? { "Content-Type": "application/json" }
+						: {}),
+					...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
+					...headers,
+				},
 			},
 			(res) => {
 				const chunks: Buffer[] = []
@@ -201,15 +214,17 @@ async function setup(options: SetupOptions = {}) {
 	const audit = new RemoteAuditLog(path.join(dir, "audit.jsonl"))
 	const { dispatch, calls, cancelled } = createDispatcher()
 	const port = await getFreePort()
-	const bridge = new RemoteBridge({
+	const deps = {
 		getController: () => ({}) as any,
 		dispatch,
 		devices,
 		pairing,
 		audit,
 		serverVersion: "test",
+		uploadsDir: path.join(dir, "uploads"),
 		certWatchOptions,
-	})
+	}
+	const bridge = new RemoteBridge(deps)
 	await bridge.start({ host: "127.0.0.1", port, certPath, keyPath, uiDir })
 	const pairDevice = async (): Promise<string> => {
 		const { code } = pairing.start()
@@ -221,11 +236,15 @@ async function setup(options: SetupOptions = {}) {
 		port,
 		certPath,
 		keyPath,
+		uiDir,
+		uploadsDir: path.join(dir, "uploads"),
 		devices,
 		pairing,
 		calls,
 		cancelled,
 		pairDevice,
+		/** A second bridge sharing the same deps, to exercise port contention. */
+		createBridge: () => new RemoteBridge(deps),
 		cleanup: async () => {
 			await bridge.stop()
 			rmSync(dir, { recursive: true, force: true })
@@ -298,6 +317,58 @@ describe("RemoteBridge", () => {
 			expect(welcome.protocolVersion).toBe(1)
 			expect(welcome.deviceName).toBe("iPhone")
 			good.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("stores uploaded files on the host for paired devices only", async () => {
+		const ctx = await setup()
+		try {
+			const anonymous = await httpsJson(ctx.port, "POST", "/upload", "hello", {
+				"Content-Type": "text/plain",
+				"X-File-Name": encodeURIComponent("notes.txt"),
+			})
+			expect(anonymous.status).toBe(401)
+			expect(existsSync(ctx.uploadsDir)).toBe(false)
+
+			const token = await ctx.pairDevice()
+			const auth = { Authorization: `Bearer ${token}` }
+
+			const text = await httpsJson(ctx.port, "POST", "/upload", "hello world", {
+				...auth,
+				"Content-Type": "text/plain",
+				"X-File-Name": encodeURIComponent("notes.txt"),
+			})
+			expect(text.status).toBe(200)
+			expect(text.body.kind).toBe("file")
+			expect(text.body.name).toBe("notes.txt")
+			expect(text.body.size).toBe(11)
+			expect(text.body.dataUrl).toBeUndefined()
+			// The path the UI hands to the SDK must exist on the host and hold the bytes.
+			expect(path.dirname(text.body.path)).toBe(ctx.uploadsDir)
+			expect(readFileSync(text.body.path, "utf8")).toBe("hello world")
+
+			// A traversal attempt is neutralized: the file still lands inside uploadsDir.
+			const sneaky = await httpsJson(ctx.port, "POST", "/upload", "x", {
+				...auth,
+				"Content-Type": "text/plain",
+				"X-File-Name": encodeURIComponent("../../etc/passwd"),
+			})
+			expect(sneaky.status).toBe(200)
+			expect(sneaky.body.name).toBe("passwd")
+			expect(path.dirname(sneaky.body.path)).toBe(ctx.uploadsDir)
+
+			// Images come back with an inline data URL the UI can preview and send.
+			const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+			const image = await httpsJson(ctx.port, "POST", "/upload", png, {
+				...auth,
+				"Content-Type": "image/png",
+				"X-File-Name": encodeURIComponent("shot.png"),
+			})
+			expect(image.status).toBe(200)
+			expect(image.body.kind).toBe("image")
+			expect(image.body.dataUrl).toBe(`data:image/png;base64,${png.toString("base64")}`)
 		} finally {
 			await ctx.cleanup()
 		}
@@ -404,6 +475,117 @@ describe("RemoteBridge", () => {
 		} finally {
 			await ctx.cleanup()
 			rmSync(uiDir, { recursive: true, force: true })
+		}
+	})
+
+	it("releases the port immediately on stop even while a client is still connected", async () => {
+		const ctx = await setup()
+		try {
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			await client.next()
+
+			// Regression: `stop()` used to await `wss.close()` (which waits for the
+			// client's close handshake, 30 s in `ws`) before closing the listener, so a
+			// window reload kept the port bound for half a minute.
+			const startedAt = Date.now()
+			await ctx.bridge.stop()
+			expect(Date.now() - startedAt).toBeLessThan(2000)
+			expect(ctx.bridge.getStatus().running).toBe(false)
+
+			// The port is free again: a fresh bridge binds it right away.
+			const restarted = ctx.createBridge()
+			await restarted.start({ host: "127.0.0.1", port: ctx.port, certPath: ctx.certPath, keyPath: ctx.keyPath })
+			const health = await httpsJson(ctx.port, "GET", "/health")
+			expect(health.status).toBe(200)
+			await restarted.stop()
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("retries while the port is still bound and arms once the previous host releases it", async () => {
+		const ctx = await setup()
+		try {
+			const second = ctx.createBridge()
+			const attempts: number[] = []
+			const startPromise = second.start(
+				{ host: "127.0.0.1", port: ctx.port, certPath: ctx.certPath, keyPath: ctx.keyPath },
+				{
+					portRetryMs: 5000,
+					portRetryIntervalMs: 50,
+					onWaitingForPort: ({ attempt }) => attempts.push(attempt),
+				},
+			)
+			// Let a few retries fail while the first bridge still holds the port.
+			await new Promise((resolve) => setTimeout(resolve, 200))
+			await ctx.bridge.stop()
+			await startPromise
+
+			expect(attempts.length).toBeGreaterThan(0)
+			expect(second.getStatus().running).toBe(true)
+			const health = await httpsJson(ctx.port, "GET", "/health")
+			expect(health.status).toBe(200)
+			await second.stop()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("fails with a clear message when the port stays bound, and can still arm once it is free", async () => {
+		const ctx = await setup()
+		try {
+			const second = ctx.createBridge()
+			const config = { host: "127.0.0.1", port: ctx.port, certPath: ctx.certPath, keyPath: ctx.keyPath }
+			await expect(second.start(config, { portRetryMs: 150, portRetryIntervalMs: 50 })).rejects.toThrow("still in use")
+			expect(second.getStatus().running).toBe(false)
+
+			await ctx.bridge.stop()
+			await second.start(config)
+			expect(second.getStatus().running).toBe(true)
+			const health = await httpsJson(ctx.port, "GET", "/health")
+			expect(health.status).toBe(200)
+			await second.stop()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("treats re-arming with the same settings as a no-op", async () => {
+		const ctx = await setup()
+		try {
+			// Same config the bridge was started with: keeps the listener and clients.
+			await ctx.bridge.start({
+				host: "127.0.0.1",
+				port: ctx.port,
+				certPath: ctx.certPath,
+				keyPath: ctx.keyPath,
+				uiDir: ctx.uiDir,
+			})
+			expect(ctx.bridge.getStatus().running).toBe(true)
+			const health = await httpsJson(ctx.port, "GET", "/health")
+			expect(health.status).toBe(200)
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("serializes concurrent arm attempts", async () => {
+		const ctx = await setup()
+		try {
+			const second = ctx.createBridge()
+			const config = { host: "127.0.0.1", port: ctx.port, certPath: ctx.certPath, keyPath: ctx.keyPath }
+			await ctx.bridge.stop()
+			await Promise.all([second.start(config), second.start(config)])
+			expect(second.getStatus().running).toBe(true)
+			const health = await httpsJson(ctx.port, "GET", "/health")
+			expect(health.status).toBe(200)
+			await second.stop()
+		} finally {
+			await ctx.cleanup()
 		}
 	})
 

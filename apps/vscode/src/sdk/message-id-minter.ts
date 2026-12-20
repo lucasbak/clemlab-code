@@ -27,15 +27,21 @@
 export class MessageIdMinter {
 	private idCounter: number
 	private seqCounter = 0
-	private epochCounter = 0
+	private epochCounter: number
 
 	/**
 	 * @param seed Starting value for the id counter. Defaults to 0. A seed is only useful to
-	 * keep ids increasing across constructions in tests; production uses a single long-lived
-	 * instance, so the default is fine. Never derived from the clock per message.
+	 * keep ids increasing across constructions in tests; production seeds it from the clock
+	 * (see SdkController) so a restarted extension host never re-mints ids a client has
+	 * already seen as a *different* message.
+	 * @param epochSeed Starting value for the epoch fence. Defaults to 0. Production seeds it
+	 * from the clock (seconds) so a restarted host never reuses an epoch a client already
+	 * holds: an equal epoch means "same replica, merge by ts/seq", which after a restart
+	 * would merge a brand-new transcript into the stale one and drop the new rows.
 	 */
-	constructor(seed = 0) {
+	constructor(seed = 0, epochSeed = 0) {
 		this.idCounter = seed
+		this.epochCounter = epochSeed
 	}
 
 	/** Mint a NEW unique message id (identity). Called once per new logical message. */

@@ -3,6 +3,7 @@ import type { SecretStorage } from "vscode"
 import { allowedRpcs, isRpcAllowed } from "../allowlist"
 import { DeviceStore, PairingManager } from "../auth"
 import { parseClientMessage, parsePairRequest } from "../protocol"
+import { sanitizeStateFrame } from "../state-frame"
 
 function createFakeSecrets(): { secrets: SecretStorage; raw: Map<string, string> } {
 	const raw = new Map<string, string>()
@@ -25,6 +26,8 @@ describe("remote allowlist", () => {
 		expect(isRpcAllowed("cline.TaskService", "askResponse")).toBe(true)
 		expect(isRpcAllowed("cline.TaskService", "cancelTask")).toBe(true)
 		expect(isRpcAllowed("cline.StateService", "subscribeToState")).toBe(true)
+		expect(isRpcAllowed("cline.StateService", "getTaskMessages")).toBe(true)
+		expect(isRpcAllowed("cline.StateService", "getSubagentRun")).toBe(true)
 		expect(isRpcAllowed("cline.UiService", "subscribeToPartialMessage")).toBe(true)
 	})
 
@@ -43,6 +46,68 @@ describe("remote allowlist", () => {
 		expect(isRpcAllowed("cline.TaskService", "notAMethod")).toBe(false)
 		expect(isRpcAllowed("", "")).toBe(false)
 		expect(Object.keys(allowedRpcs()).length).toBe(3)
+	})
+})
+
+describe("state frame sanitizer", () => {
+	it("strips an inline transcript and sets the envelope flags", () => {
+		const response = {
+			request_id: "r1",
+			is_streaming: true,
+			message: {
+				stateJson: JSON.stringify({ epoch: 4, version: "1.0.0", clineMessages: [{ ts: 1 }, { ts: 2 }] }),
+			},
+		}
+
+		const sanitized = sanitizeStateFrame(response)
+
+		const parsed = JSON.parse(sanitized.message.stateJson)
+		expect(parsed.clineMessages).toEqual([])
+		expect(parsed.messagesOmitted).toBe(true)
+		expect(parsed.messageCount).toBe(2)
+		expect(parsed.version).toBe("1.0.0")
+		expect(sanitized.message.messagesOmitted).toBe(true)
+		expect(sanitized.message.messageCount).toBe(2)
+		expect(sanitized.message.messagesEpoch).toBe(4)
+		expect(sanitized.request_id).toBe("r1")
+		// The input frame is not mutated.
+		expect(JSON.parse(response.message.stateJson).clineMessages).toHaveLength(2)
+	})
+
+	it("leaves an already-omitted State frame untouched", () => {
+		const response = {
+			request_id: "r1",
+			message: {
+				stateJson: JSON.stringify({ clineMessages: [], messagesOmitted: true, messageCount: 5 }),
+				messagesOmitted: true,
+				messageCount: 5,
+				messagesEpoch: 2,
+			},
+		}
+		expect(sanitizeStateFrame(response)).toBe(response)
+	})
+
+	it("adds envelope flags when only the JSON marks the transcript omitted", () => {
+		const response = {
+			request_id: "r1",
+			message: { stateJson: JSON.stringify({ clineMessages: [], messagesOmitted: true, messageCount: 9, epoch: 3 }) },
+		}
+
+		const sanitized = sanitizeStateFrame(response)
+
+		expect(sanitized.message.messagesOmitted).toBe(true)
+		expect(sanitized.message.messageCount).toBe(9)
+		expect(sanitized.message.messagesEpoch).toBe(3)
+	})
+
+	it("leaves non-State frames untouched", () => {
+		const response = { request_id: "r1", message: { value: "task-1" } }
+		expect(sanitizeStateFrame(response)).toBe(response)
+	})
+
+	it("leaves a malformed stateJson untouched", () => {
+		const response = { request_id: "r1", message: { stateJson: "{not json" } }
+		expect(sanitizeStateFrame(response)).toBe(response)
 	})
 })
 

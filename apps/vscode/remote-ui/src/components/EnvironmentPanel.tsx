@@ -1,0 +1,189 @@
+import type { ReactNode } from "react"
+import {
+	aggregateApiReqs,
+	autoApprovalChips,
+	type ClineMessage,
+	type ExtensionState,
+	filesTouched,
+	formatCost,
+	formatTokens,
+	isAgentRunning,
+	modelLabel,
+	projectName,
+	providerLabel,
+	type SubagentRunSummary,
+} from "../lib/conversation"
+import type { WelcomeInfo } from "../lib/remote-client"
+
+interface EnvironmentPanelProps {
+	state: ExtensionState | null
+	messages: ClineMessage[]
+	runs: SubagentRunSummary[]
+	welcome: WelcomeInfo
+	baseUrl: string
+	onOpenAgents: () => void
+	onClose?: () => void
+}
+
+function Card({ children }: { children: ReactNode }) {
+	return <section className="card">{children}</section>
+}
+
+function Row({ icon, label, value, title }: { icon: string; label?: string; value: string; title?: string }) {
+	return (
+		<div className="card-row" title={title ?? value}>
+			<span className="card-icon">{icon}</span>
+			<span className="card-label">{label}</span>
+			<span className="card-value">{value}</span>
+		</div>
+	)
+}
+
+function basename(path: string): string {
+	const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
+	return index === -1 ? path : path.slice(index + 1)
+}
+
+export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOpenAgents, onClose }: EnvironmentPanelProps) {
+	const task = state?.currentTaskItem
+	const totals = aggregateApiReqs(messages)
+	const files = filesTouched(messages)
+	const chips = autoApprovalChips(state)
+	const running = runs.filter((run) => isAgentRunning(run.status)).length
+	const model = modelLabel(state)
+	const provider = providerLabel(state)
+	const project = projectName(task?.cwdOnTaskInitialization) || "—"
+
+	// "Outputs" are the files the task created; "Changes" are the edits it made.
+	const created = files.filter((file) => file.tool === "newFileCreated")
+	const edited = files.filter((file) => file.tool !== "newFileCreated")
+	const adds = edited.reduce((sum, file) => sum + file.adds, 0)
+	const removes = edited.reduce((sum, file) => sum + file.removes, 0)
+
+	return (
+		<div className="rail-panel">
+			<div className="rail-head">
+				<div className="rail-title">Environment</div>
+				{onClose ? (
+					<button aria-label="Close details" className="icon-btn rail-close" onClick={onClose} type="button">
+						×
+					</button>
+				) : null}
+			</div>
+			<div className="rail-body">
+				<Card>
+					<Row
+						icon="▣"
+						label="Remote Control"
+						title={`${welcome.deviceName} · bridge ${welcome.serverVersion}`}
+						value={welcome.deviceName}
+					/>
+					<Row icon="▤" title={task?.cwdOnTaskInitialization ?? project} value={project} />
+					<Row icon="⑂" title={provider ?? undefined} value={model ?? "Unknown model"} />
+				</Card>
+
+				<section className="rail-section">
+					<h3>Outputs</h3>
+					{created.length === 0 ? (
+						<div className="muted small">No files created yet.</div>
+					) : (
+						<ul className="file-list">
+							{created.map((file) => (
+								<li key={file.path} title={file.path}>
+									<span className="file-icon">{"</>"}</span>
+									<span className="file-name">{basename(file.path)}</span>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+
+				<section className="rail-section">
+					<h3>Changes</h3>
+					{edited.length === 0 ? (
+						<div className="muted small">No edits yet.</div>
+					) : (
+						<>
+							<div className="changes-summary mono">
+								<span className="plus">+{adds}</span>
+								<span className="minus">−{removes}</span>
+								<span className="muted small">
+									{edited.length} file{edited.length === 1 ? "" : "s"}
+								</span>
+							</div>
+							<ul className="file-list">
+								{edited.map((file) => (
+									<li key={file.path} title={file.path}>
+										<span className="file-icon">±</span>
+										<span className="file-name">{basename(file.path)}</span>
+										<span className="file-stats mono">
+											{file.adds > 0 ? <span className="plus">+{file.adds}</span> : null}
+											{file.removes > 0 ? <span className="minus">−{file.removes}</span> : null}
+										</span>
+									</li>
+								))}
+							</ul>
+						</>
+					)}
+				</section>
+
+				<section className="rail-section">
+					<h3>Agents</h3>
+					<button className="rail-link" onClick={onOpenAgents} type="button">
+						{running > 0 ? `Open agent map · ${running} running` : "Open agent map"}
+						{runs.length > 0 ? <span className="muted small"> · {runs.length}</span> : null}
+					</button>
+				</section>
+
+				<section className="rail-section">
+					<h3>Usage</h3>
+					<div className="stat-grid">
+						<div>
+							<div className="stat-value">{totals.calls}</div>
+							<div className="muted small">model calls</div>
+						</div>
+						<div>
+							<div className="stat-value">{formatTokens(totals.tokensIn)}</div>
+							<div className="muted small">tokens in</div>
+						</div>
+						<div>
+							<div className="stat-value">{formatTokens(totals.tokensOut)}</div>
+							<div className="muted small">tokens out</div>
+						</div>
+						<div>
+							<div className="stat-value">{formatCost(totals.cost)}</div>
+							<div className="muted small">cost</div>
+						</div>
+					</div>
+				</section>
+
+				<section className="rail-section">
+					<h3>Task</h3>
+					<div className="rail-task-title">{task?.task || "No active task"}</div>
+					<div className="chips">
+						<span className={`chip ${state?.mode === "plan" ? "plan" : "act"}`}>
+							{state?.mode === "plan" ? "Plan" : "Act"} mode
+						</span>
+						{chips.length > 0 ? (
+							<span className="chip">{chips.length} auto-approved</span>
+						) : (
+							<span className="chip">manual</span>
+						)}
+						{state?.backgroundCommandRunning ? <span className="chip warn">background command</span> : null}
+						{(state?.queuedPrompts?.length ?? 0) > 0 ? (
+							<span className="chip">{state?.queuedPrompts?.length} queued</span>
+						) : null}
+					</div>
+				</section>
+
+				<section className="rail-section">
+					<h3>Bridge</h3>
+					<div className="muted small mono">{baseUrl.replace(/^https?:\/\//, "")}</div>
+					<div className="muted small">
+						{welcome.deviceName} · v{welcome.serverVersion}
+					</div>
+				</section>
+			</div>
+		</div>
+	)
+}

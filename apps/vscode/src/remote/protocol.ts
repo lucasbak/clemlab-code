@@ -10,6 +10,28 @@ export const REMOTE_MAX_FRAME_BYTES = 8 * 1024 * 1024
 /** Maximum size of a pairing HTTP request body (bytes). */
 export const REMOTE_MAX_PAIR_BODY_BYTES = 4 * 1024
 
+/**
+ * Maximum size of a file uploaded from a remote device (bytes). Uploads land on
+ * the host's disk (they are handed to the SDK as `files` / `images`, which reads
+ * them from there), so this is a disk/bandwidth guard, not a memory one — the
+ * body is streamed to a temp buffer with this cap.
+ */
+export const REMOTE_MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+
+/** What the host did with an uploaded file. */
+export interface UploadResponse {
+	/** Absolute path of the stored file ON THE HOST (pass as `files` to the SDK). */
+	path: string
+	/** Original file name (sanitized). */
+	name: string
+	size: number
+	/** `image` when the host also inlined a data URL the UI can preview/send. */
+	kind: "image" | "file"
+	mime?: string
+	/** `data:<mime>;base64,…` for images small enough to inline. */
+	dataUrl?: string
+}
+
 export type RemoteErrorCode = "unauthorized" | "forbidden" | "bad_request" | "internal_error"
 
 /** Messages sent by the remote client to the extension host. */

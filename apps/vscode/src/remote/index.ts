@@ -3,6 +3,7 @@ import path from "node:path"
 import * as vscode from "vscode"
 import { getRequestRegistry, handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
 import type { Controller } from "@/core/controller/index"
+import { StateManager } from "@/core/storage/StateManager"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
 import { RemoteAuditLog } from "./audit"
@@ -19,6 +20,28 @@ export const RemoteCommandIds = {
 	Revoke: `${ExtensionRegistryInfo.name}.remote.revoke`,
 	Status: `${ExtensionRegistryInfo.name}.remote.status`,
 } as const
+
+/** The bridge registered in this extension host, if any (used by `deactivate`). */
+let activeBridge: RemoteBridge | undefined
+
+/**
+ * Stops the bridge so its listening socket is released before the extension host
+ * exits. Awaited from `deactivate()`: on a window reload VS Code starts the new
+ * host while the old one is still shutting down, and a lingering listener is what
+ * made "Arm Remote Control" fail with EADDRINUSE until the old host was gone.
+ */
+export async function shutdownRemoteControl(): Promise<void> {
+	await activeBridge?.stop()
+}
+
+/** True when the user armed the bridge and expects it to come back after a reload. */
+function isArmed(): boolean {
+	return StateManager.get().getGlobalStateKey("remoteBridgeArmed")
+}
+
+function setArmed(armed: boolean): void {
+	StateManager.get().setGlobalState("remoteBridgeArmed", armed)
+}
 
 function expandHome(input: string): string {
 	const trimmed = input.trim()
@@ -70,7 +93,13 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 		audit,
 		serverVersion: ExtensionRegistryInfo.version,
 		onStatusChanged: () => updateStatusBar(),
+		// Uploaded files live next to the extension's other state so they survive
+		// temp-dir cleanup and are easy to find from the host machine.
+		uploadsDir: path.join(context.globalStorageUri.fsPath, "remote-uploads"),
 	})
+
+	let arming = false
+	let lastArmError: string | undefined
 
 	function updateStatusBar(): void {
 		const status = bridge.getStatus()
@@ -78,37 +107,98 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 			statusBar.text = `$(broadcast) Remote: ARMED :${status.port}`
 			statusBar.tooltip = `Clemlab Code remote control is ARMED on ${status.host}:${status.port} (${status.connectedDevices} device(s) connected). Click for status.`
 			statusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground")
+		} else if (arming) {
+			const config = readConfig(context.extensionUri.fsPath)
+			statusBar.text = `$(sync~spin) Remote: arming :${config.port}…`
+			statusBar.tooltip = `Waiting for port ${config.port} to be released by the previous window…`
+			statusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground")
 		} else {
 			statusBar.text = "$(circle-slash) Remote: off"
-			statusBar.tooltip = "Clemlab Code remote control is disarmed. Click for status."
+			statusBar.tooltip = lastArmError
+				? `Clemlab Code remote control is disarmed. Last arming failed: ${lastArmError}`
+				: "Clemlab Code remote control is disarmed. Click for status."
 			statusBar.backgroundColor = undefined
 		}
 		statusBar.show()
 	}
 
+	/**
+	 * Arms the bridge. Retries for a while when the port is still bound (the previous
+	 * extension host can take a few seconds to exit after a window reload) instead of
+	 * failing immediately.
+	 */
+	async function armBridge(
+		config: RemoteBridgeConfig,
+		options: { interactive: boolean; onProgress?: (message: string) => void },
+	): Promise<boolean> {
+		try {
+			await bridge.start(config, {
+				onWaitingForPort: ({ port, attempt }) => {
+					const message = `Waiting for port ${port} to be released (attempt ${attempt})…`
+					Logger.info(`[Remote] ${message}`)
+					options.onProgress?.(message)
+				},
+			})
+			lastArmError = undefined
+			setArmed(true)
+			updateStatusBar()
+			if (options.interactive) {
+				void vscode.window.showInformationMessage(
+					`Clemlab Code remote control ARMED on https://${config.host}:${config.port}. Use "Clemlab Code: Remote: Pair a Device" to pair a device.`,
+				)
+			}
+			return true
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error)
+			lastArmError = message
+			Logger.error(`[Remote] Failed to arm remote control: ${message}`)
+			updateStatusBar()
+			if (options.interactive) {
+				void vscode.window.showErrorMessage(`Could not arm remote control: ${message}`)
+			}
+			return false
+		}
+	}
+
+	updateStatusBar()
 	const disposables: vscode.Disposable[] = [statusBar]
 
 	disposables.push(
 		vscode.commands.registerCommand(RemoteCommandIds.Start, async () => {
-			try {
-				const config = readConfig(context.extensionUri.fsPath)
-				await bridge.start(config)
-				updateStatusBar()
+			const config = readConfig(context.extensionUri.fsPath)
+			const status = bridge.getStatus()
+			if (status.running && status.host === config.host && status.port === config.port) {
+				setArmed(true)
 				void vscode.window.showInformationMessage(
-					`Clemlab Code remote control ARMED on https://${config.host}:${config.port}. Use "Clemlab Code: Remote: Pair a Device" to pair a device.`,
+					`Clemlab Code remote control is already ARMED on https://${config.host}:${config.port}.`,
 				)
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error)
-				Logger.error(`[Remote] Failed to arm remote control: ${message}`)
-				void vscode.window.showErrorMessage(`Could not arm remote control: ${message}`)
+				return
+			}
+			arming = true
+			updateStatusBar()
+			try {
+				await vscode.window.withProgress(
+					{ location: vscode.ProgressLocation.Notification, title: "Arming remote control…" },
+					async (progress) => {
+						await armBridge(config, {
+							interactive: true,
+							onProgress: (message) => progress.report({ message }),
+						})
+					},
+				)
+			} finally {
+				arming = false
+				updateStatusBar()
 			}
 		}),
 	)
 
 	disposables.push(
 		vscode.commands.registerCommand(RemoteCommandIds.Stop, async () => {
+			setArmed(false)
 			await bridge.stop()
 			pairing.cancel()
+			lastArmError = undefined
 			updateStatusBar()
 			void vscode.window.showInformationMessage("Clemlab Code remote control disarmed.")
 		}),
@@ -126,7 +216,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 			await audit.write("pair_code_issued", { expiresAt: new Date(expiresAt).toISOString() })
 			const minutes = Math.max(1, Math.round((expiresAt - Date.now()) / 60000))
 			void vscode.window.showInformationMessage(
-				`Pairing code ${code} (copied to clipboard, single use, valid ${minutes} min). Pairing endpoint: https://${status.host}:${status.port}/pair`,
+				`Pairing code ${code} (copied to clipboard, single use, valid ${minutes} min). On your phone, open https://${status.host}:${status.port}/ in the browser and enter the code.`,
 			)
 		}),
 	)
@@ -161,8 +251,13 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 		vscode.commands.registerCommand(RemoteCommandIds.Status, async () => {
 			const status = bridge.getStatus()
 			const list = await devices.list()
+			const bridgeState = status.running
+				? `ARMED on https://${status.host}:${status.port}`
+				: arming
+					? "arming (waiting for the port to be released)"
+					: "disarmed"
 			const lines = [
-				`Remote bridge: ${status.running ? `ARMED on https://${status.host}:${status.port}` : "disarmed"}`,
+				`Remote bridge: ${bridgeState}`,
 				`Connected devices: ${status.connectedDevices}`,
 				`Paired devices: ${list.length > 0 ? list.map((device) => device.name).join(", ") : "none"}`,
 				`Audit log: ${audit.filePath}`,
@@ -172,11 +267,27 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	)
 
 	// Never leave a listener behind when the extension host shuts down.
+	activeBridge = bridge
 	disposables.push({
 		dispose: () => {
+			if (activeBridge === bridge) {
+				activeBridge = undefined
+			}
 			void bridge.stop()
 		},
 	})
+
+	// Re-arm automatically after a window reload / extension host restart if the user
+	// had it armed. `start()` retries while the previous host is still releasing the
+	// port, so the bridge comes back on its own instead of needing a manual re-arm.
+	if (isArmed()) {
+		arming = true
+		updateStatusBar()
+		void armBridge(readConfig(context.extensionUri.fsPath), { interactive: false }).finally(() => {
+			arming = false
+			updateStatusBar()
+		})
+	}
 
 	updateStatusBar()
 	return disposables

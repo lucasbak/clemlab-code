@@ -4,6 +4,7 @@ package cline;
 import "cline/browser.proto";
 import "cline/common.proto";
 import "cline/models.proto";
+import "cline/ui.proto";
 
 option go_package = "github.com/cline/grpc-go/cline";
 option java_multiple_files = true;
@@ -15,6 +16,14 @@ service StateService {
   rpc updateTerminalReuseEnabled(BooleanRequest) returns (Empty);
   rpc getAvailableTerminalProfiles(EmptyRequest) returns (TerminalProfiles);
   rpc subscribeToState(EmptyRequest) returns (stream State);
+  // Incremental transcript sync: returns the current task's messages with
+  // seq > from_seq. Used when a State snapshot omits the transcript
+  // (messages_omitted) because it was too large to inline.
+  rpc getTaskMessages(GetTaskMessagesRequest) returns (GetTaskMessagesResponse);
+  // Per-subagent run detail for the Agent map drill-down. The list of runs is
+  // published in ExtensionState.subagentRuns (state_json); this returns the
+  // full record (blocks + tool call details) of one run of the current task.
+  rpc getSubagentRun(GetSubagentRunRequest) returns (GetSubagentRunResponse);
   rpc toggleFavoriteModel(StringRequest) returns (Empty);
   rpc resetState(ResetStateRequest) returns (Empty);
   rpc togglePlanActModeProto(TogglePlanActModeRequest) returns (Boolean);
@@ -294,6 +303,84 @@ message Settings {
 
 message State {
   string state_json = 1;
+  // Incremental transcript sync. When the serialized ExtensionState would be
+  // too large to push (see state-envelope.ts), `state_json` carries an empty
+  // `clineMessages` array and these fields describe the transcript the client
+  // must fetch with getTaskMessages instead:
+  //   messages_omitted = true
+  //   messages_epoch   = the epoch the transcript belongs to (0 if unstamped)
+  //   message_count    = number of messages in the current task's transcript
+  uint32 messages_epoch = 2;
+  uint32 message_count = 3;
+  bool messages_omitted = 4;
+}
+
+message GetTaskMessagesRequest {
+  // Task the messages belong to. Must match the controller's current task
+  // (open it with TaskService.showTaskWithId first); empty means "current".
+  string task_id = 1;
+  // Return only messages whose `seq` is greater than this (0 = all messages).
+  int64 from_seq = 2;
+  // Maximum number of messages to return (0 = server default, capped).
+  int32 limit = 3;
+  // Skip this many messages of the (from_seq-filtered) list. Used for paging:
+  // `seq` is a per-update freshness counter, not a transcript cursor, so pages
+  // advance with `offset` while `from_seq` stays fixed.
+  int32 offset = 4;
+}
+
+message GetTaskMessagesResponse {
+  // Epoch the returned messages belong to (see ClineMessage.epoch).
+  uint32 epoch = 1;
+  // Total number of messages in the current task's transcript.
+  uint32 message_count = 2;
+  repeated ClineMessage messages = 3;
+  bool has_more = 4;
+}
+
+message GetSubagentRunRequest {
+  // Run id from ExtensionState.subagentRuns (e.g. "run-3").
+  string run_id = 1;
+  // Task the run belongs to. Must match the controller's current task; empty means "current".
+  string task_id = 2;
+}
+
+message SubagentRunBlock {
+  // "text" or "reasoning"
+  string kind = 1;
+  string text = 2;
+}
+
+message SubagentRunToolCall {
+  string id = 1;
+  string name = 2;
+  optional string input_summary = 3;
+  optional string output_summary = 4;
+  optional string error = 5;
+  optional int32 duration_ms = 6;
+}
+
+message GetSubagentRunResponse {
+  string id = 1;
+  optional string tool_call_id = 2;
+  string tool_name = 3;
+  string name = 4;
+  optional string model_id = 5;
+  string prompt = 6;
+  // pending | running | completed | failed | cancelled
+  string status = 7;
+  int64 started_at = 8;
+  optional int64 ended_at = 9;
+  int32 iterations = 10;
+  int32 tool_calls = 11;
+  int64 input_tokens = 12;
+  int64 output_tokens = 13;
+  double cost = 14;
+  optional string latest_tool_call = 15;
+  optional string result = 16;
+  optional string error = 17;
+  repeated SubagentRunBlock blocks = 18;
+  repeated SubagentRunToolCall tool_call_details = 19;
 }
 
 message TerminalProfiles {

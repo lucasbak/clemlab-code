@@ -2,7 +2,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
@@ -97,7 +97,7 @@ export class SdkMcpCoordinator {
 			Logger.error("[SdkController] Failed to restart session for MCP tools:", error)
 
 			const errorMessage: ClineMessage = {
-				ts: Date.now(),
+				ts: nextTranscriptTs(this.options.messages),
 				type: "say",
 				say: "error",
 				text: `Failed to reload MCP tools: ${error instanceof Error ? error.message : String(error)}. MCP tools may be outdated.`,

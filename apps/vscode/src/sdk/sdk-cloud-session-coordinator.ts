@@ -46,7 +46,7 @@ import { Logger } from "@/shared/services/Logger"
 import { PendingStartJournal, type PendingStartRecord } from "./cloud-pending-starts"
 import { CloudSessionHost } from "./cloud-session-host"
 import type { MessageIdMinter } from "./message-id-minter"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { sdkMessagesToDisplayClineMessages, sessionHistoryRecordToHistoryItem } from "./sdk-task-history"
@@ -1151,8 +1151,8 @@ export class SdkCloudSessionCoordinator {
 				this.disposed || isSuperseded() || generation !== this.scopeGeneration || startGeneration !== this.startGeneration
 			return abandoned
 		}
-		const startedAt = Date.now()
-		const provisionalId = `${CLOUD_PROVISIONING_ID_PREFIX}${startedAt}`
+		const startedAt = nextTranscriptTs(this.options.messages)
+		const provisionalId = `${CLOUD_PROVISIONING_ID_PREFIX}${Date.now()}`
 		const task = this.installTask(provisionalId)
 		this.pendingStartTask = task
 		this.renewPendingStartView = () => {
@@ -1161,7 +1161,9 @@ export class SdkCloudSessionCoordinator {
 			return true
 		}
 		const title = input.prompt.trim().split("\n")[0]?.trim().slice(0, 120) || input.prompt.trim()
-		const provisioningRow = (phase: ClineCloudProvisioningInfo["phase"]) => cloudProvisioningRow(startedAt + 1, phase, input)
+		// One row updated in place across phases: mint its ts once.
+		const provisioningTs = nextTranscriptTs(this.options.messages)
+		const provisioningRow = (phase: ClineCloudProvisioningInfo["phase"]) => cloudProvisioningRow(provisioningTs, phase, input)
 		const provisioningEvent = { type: "status", payload: { sessionId: provisionalId, status: "running" } } as const
 
 		this.options.messages.appendAndEmit(
@@ -1243,11 +1245,11 @@ export class SdkCloudSessionCoordinator {
 			const text = unconfirmed
 				? `Cloud session creation could not be confirmed. Check History or the cloud dashboard (${this.options.cloudSessions.appBaseUrl}/agents) before starting another task; the first session may already exist.`
 				: `Failed to start the cloud session: ${error instanceof Error ? error.message : String(error)}`
-			const failedAt = Math.max(Date.now(), startedAt + 2)
+			const failedAt = nextTranscriptTs(this.options.messages)
 			const messages: ClineMessage[] = [{ ts: failedAt, type: "say", say: "error", text, partial: false }]
 			if (unconfirmed) {
 				messages.push({
-					ts: failedAt + 1,
+					ts: nextTranscriptTs(this.options.messages),
 					type: "ask",
 					ask: "api_req_failed",
 					text: new ClineError({ message: text, code: CLOUD_CREATION_UNCONFIRMED_ERROR_CODE }).serialize(),
@@ -1258,7 +1260,7 @@ export class SdkCloudSessionCoordinator {
 				type: "status",
 				payload: { sessionId: sessionId ?? provisionalId, status: "error" },
 			})
-			if (unconfirmed) this.options.setTurnPhase("error", failedAt + 1)
+			if (unconfirmed) this.options.setTurnPhase("error", messages[1]?.ts ?? failedAt)
 			else {
 				this.options.onStartFailed(task, input)
 				this.options.setTurnPhase("error")
@@ -1326,7 +1328,7 @@ export class SdkCloudSessionCoordinator {
 			// selection still loading since is rejected instead of replacing it.
 			return {
 				id: sessionId,
-				ts: Date.now(),
+				ts: nextTranscriptTs(this.options.messages),
 				task: "",
 				tokensIn: 0,
 				tokensOut: 0,
@@ -1384,7 +1386,7 @@ export class SdkCloudSessionCoordinator {
 				// Only the control plane's record says the sandbox failed; a remembered
 				// "failed" is the last agent turn's outcome, and that conversation can continue.
 				messages.push({
-					ts: Date.now(),
+					ts: nextTranscriptTs(this.options.messages),
 					type: "say",
 					say: "error",
 					text: `The cloud sandbox failed to start${entry.record.metadata.statusReason ? `: ${entry.record.metadata.statusReason}` : "."}`,
@@ -1423,7 +1425,7 @@ export class SdkCloudSessionCoordinator {
 			const finalized = this.options.messages.finalizeMessagesForSave(messages)
 			if (!attachedRunning && observedStatus !== "expired" && observedStatus !== "failed" && finalized.length > 0) {
 				finalized.push({
-					ts: Date.now(),
+					ts: nextTranscriptTs(this.options.messages),
 					type: "ask",
 					ask: observedStatus === "completed" ? "resume_completed_task" : "resume_task",
 					text: "",
@@ -1492,10 +1494,10 @@ export class SdkCloudSessionCoordinator {
 		const suspended = entry.record
 		const resuming = { ...suspended, status: "provisioning" }
 		entry.record = resuming
-		const startedAt = Date.now()
+		const startedAt = nextTranscriptTs(this.options.messages)
 		this.installTask(suspended.id).messageStateHandler.addMessages([
 			{ ts: startedAt, type: "say", say: "task", text: title, partial: false },
-			cloudProvisioningRow(startedAt + 1, "resuming", suspended.repoContext),
+			cloudProvisioningRow(nextTranscriptTs(this.options.messages), "resuming", suspended.repoContext),
 		])
 		await this.options.postStateToWebview()
 		// Opened from History, the chat view (and this notice) stays covered until
@@ -1536,7 +1538,7 @@ export class SdkCloudSessionCoordinator {
 		// final response stays a plain text row rather than a completion box.
 		const messages = archived ? this.renderTranscript(archived, false) : []
 		messages.push({
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "say",
 			say: "info",
 			text: describeExpiredCloudSession(entry.record, archived, archiveError),
@@ -1565,7 +1567,7 @@ export class SdkCloudSessionCoordinator {
 			return { messages: await this.renderExpired(entry), deleted: false }
 		}
 		const notice = (say: "info" | "error", text: string): ClineMessage[] => [
-			{ ts: Date.now(), type: "say", say, text, partial: false },
+			{ ts: nextTranscriptTs(this.options.messages), type: "say", say, text, partial: false },
 		]
 		if (probe === "session_not_found") {
 			return {

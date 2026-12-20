@@ -67,6 +67,7 @@ import { AuthService, LogoutReason } from "./auth-service"
 import { BUILTIN_SLASH_COMMANDS } from "./builtin-slash-commands"
 import { assertClineProviderAvailable } from "./cline-provider-gate"
 import { buildStartSessionInput, createHistoryItemFromSession } from "./cline-session-factory"
+import { MessageIdMinter } from "./message-id-minter"
 import { MessageTranslatorState, reshapeErrorForWebview } from "./message-translator"
 import { createProviderCatalog } from "./model-catalog/catalog"
 import type { Disposable, ProviderCatalog, ProviderConfigChange, ProviderConfigStore } from "./model-catalog/contracts"
@@ -92,7 +93,7 @@ import { SdkFollowupCoordinator } from "./sdk-followup-coordinator"
 import { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
 import { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import { SdkMcpCoordinator } from "./sdk-mcp-coordinator"
-import { SdkMessageCoordinator, type SessionEventListener } from "./sdk-message-coordinator"
+import { nextTranscriptTs, SdkMessageCoordinator, type SessionEventListener } from "./sdk-message-coordinator"
 import { SdkModeCoordinator } from "./sdk-mode-coordinator"
 import { SdkProviderChangeCoordinator } from "./sdk-provider-change-coordinator"
 import { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
@@ -116,6 +117,7 @@ import {
 import { readCurrentMessages } from "./session-host"
 import { buildDisabledWorkflowNames, expandSlashCommands } from "./slash-command-expansion"
 import { StatePostDebouncer } from "./state-post-debouncer"
+import { SubagentRegistry } from "./subagent-registry"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
 import { syncTelemetrySettingFromSharedGlobalSettings } from "./telemetry-settings-sync"
 import { TurnStateTracker } from "./turn-state-tracker"
@@ -357,8 +359,17 @@ export class Controller {
 
 		// Initialize message translator state. The mode getter styles the inferred turn-final
 		// completion row (plan → yellow plan box, act → green completion box).
+		//
+		// The minter is seeded from the clock so a NEW extension host process (window reload,
+		// crash restart) never reuses the ids/epoch of the previous one. Clients keep a
+		// replica keyed by message id (`ts`) and fenced by `epoch`: with both counters
+		// restarting at 0, a fresh host would re-mint ts values that collide with rows the
+		// client already holds (so new rows silently merge into stale ones) and reuse an
+		// epoch the client treats as "same conversation, merge by ts/seq" — which is exactly
+		// how a transcript ends up missing its newest messages after a reload.
+		const bootMs = Date.now()
 		this.messageTranslatorState = new MessageTranslatorState(
-			undefined,
+			new MessageIdMinter(bootMs, Math.floor(bootMs / 1000)),
 			// Provider backing the active turn — error reshaping branches on it
 			// (BYOK credential guidance vs the cline sign-in card). Prefer the
 			// active session's start metadata over the current settings
@@ -513,7 +524,7 @@ export class Controller {
 					this.messages.emitSessionEvents(
 						[
 							{
-								ts: Date.now(),
+								ts: nextTranscriptTs(this.messages),
 								type: "say",
 								say: "error",
 								text: `Agent error: ${errorMessage}`,
@@ -1644,6 +1655,7 @@ export class Controller {
 		// Fence first: mark resumable and invalidate provisioning before any abort await,
 		// so straggler work cannot restore the cancelled turn's streaming state.
 		this.turnStateTracker.set("resumable")
+		this.messageTranslatorState.subagentRegistry.cancelRunning()
 		if (this.cloud.cancelPendingStartFor(this.task)) {
 			// The sandbox never started and its record is being deleted, so there is
 			// nothing to resume: return to the home view instead of offering Resume Task.
@@ -1974,7 +1986,7 @@ export class Controller {
 			}
 			task.messageStateHandler.addMessages([
 				{
-					ts: Date.now(),
+					ts: nextTranscriptTs(this.messages),
 					type: "say",
 					say: userOrdinal === 1 ? "task" : "user_feedback",
 					text: editedText,
@@ -2645,7 +2657,25 @@ export class Controller {
 	 */
 	resetMessageTranslatorAndFence(): void {
 		this.messageTranslatorState.reset()
+		this.messageTranslatorState.subagentRegistry.clear()
 		this.messageTranslatorState.getMinter().bumpEpoch()
+	}
+
+	/**
+	 * Per-subagent run registry (Agent map + `StateService.getSubagentRun`).
+	 * Exposed so gRPC handlers can read individual runs.
+	 */
+	get subagentRegistry(): SubagentRegistry {
+		return this.messageTranslatorState.subagentRegistry
+	}
+
+	/**
+	 * Conversation/replica fence stamped on the current transcript (see
+	 * MessageIdMinter.epoch). Exposed so gRPC handlers such as getTaskMessages
+	 * can report which epoch the messages they return belong to.
+	 */
+	get currentMessageEpoch(): number {
+		return this.messageTranslatorState.getMinter().epoch
 	}
 
 	async getStateToPostToWebview(snapshotAttempt = 0): Promise<ExtensionState> {
@@ -2657,6 +2687,7 @@ export class Controller {
 			const snapshotEpoch = this.messageTranslatorState.getMinter().epoch
 			syncTelemetrySettingFromSharedGlobalSettings(this.stateManager)
 			const { getStateToPostToWebview: buildBaseState } = await import("@core/controller/state/getStateToPostToWebview")
+			const { STATE_INLINE_LIMIT_BYTES } = await import("@core/controller/state/state-envelope")
 			const state = await buildBaseState({
 				task: snapshotTask,
 				stateManager: this.stateManager,
@@ -2671,6 +2702,10 @@ export class Controller {
 				// SdkController builds one lazily). The task-header working-directory
 				// badge and anything else keyed on workspaceRoots depend on it.
 				workspaceManager: await this.ensureWorkspaceManager(),
+				// Keep the pushed snapshot small: when the transcript would push the
+				// serialized state past the inline budget it is omitted and the webview
+				// fetches it with getTaskMessages (see state-envelope.ts).
+				inlineMessageBudgetBytes: STATE_INLINE_LIMIT_BYTES,
 			})
 			const sdkTaskHistory = (await this.taskHistory.listHistory({ limit: 100, hydrate: false }))
 				.map(sessionHistoryRecordToHistoryItem)
@@ -2776,6 +2811,7 @@ export class Controller {
 				clinePassSubscribed: isCloudSessionsFeatureEnabled() ? this.cloud.clinePassSubscribed() : undefined,
 				stateVersion: minter.nextSeq(),
 				epoch: minter.epoch,
+				subagentRuns: this.messageTranslatorState.subagentRegistry.summaries(),
 			}
 		} catch (error) {
 			Logger.error("[SdkController] Failed to get state for webview:", error)

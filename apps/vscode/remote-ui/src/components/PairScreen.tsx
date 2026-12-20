@@ -78,7 +78,7 @@ export function PairScreen({ defaultBaseUrl, error, onPaired }: PairScreenProps)
 
 	return (
 		<div className="screen">
-			<form className="card" onSubmit={submit}>
+			<form className="pair-card" onSubmit={submit}>
 				<h1>Pair this device</h1>
 				<p className="muted small" style={{ margin: 0 }}>
 					In VS Code run <strong>Clemlab Code: Remote: Pair a Device</strong> and type the 6-digit code it copies to

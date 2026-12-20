@@ -6,7 +6,7 @@ import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
@@ -334,7 +334,7 @@ export class SdkModeCoordinator {
 				const prompt = userPrompt ? await this.options.resolveContextMentions(userPrompt) : ACT_MODE_CONTINUATION_PROMPT
 				if (userPrompt || userImages?.length || userFiles?.length) {
 					const userMessage: ClineMessage = {
-						ts: Date.now(),
+						ts: nextTranscriptTs(this.options.messages),
 						type: "say",
 						say: "user_feedback",
 						text: userPrompt ?? "",
@@ -385,7 +385,7 @@ export class SdkModeCoordinator {
 				this.options.onAutoContinueFailed()
 			}
 			const errorMessage: ClineMessage = {
-				ts: Date.now(),
+				ts: nextTranscriptTs(this.options.messages),
 				type: "say",
 				say: "error",
 				text: `Failed to switch mode: ${error instanceof Error ? error.message : String(error)}`,
@@ -428,7 +428,7 @@ export class SdkModeCoordinator {
 		// rebuild auto-continues, onAutoContinueStarting flips the phase back to
 		// streaming before anything is sent.
 		const resumeMessage: ClineMessage = {
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "ask",
 			ask: "resume_task",
 			text: "",

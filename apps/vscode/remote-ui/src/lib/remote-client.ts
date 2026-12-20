@@ -30,8 +30,18 @@ export interface SocketLike {
 
 export type SocketCtor = new (url: string) => SocketLike
 
+export interface RemoteClientTiming {
+	/** Interval between client `ping` frames (default 20s). */
+	pingIntervalMs?: number
+	/** How long a socket may go without a `pong` before it is declared dead (default 45s). */
+	pongTimeoutMs?: number
+}
+
 const SOCKET_OPEN = 1
 const PING_INTERVAL_MS = 20_000
+const PONG_TIMEOUT_MS = 45_000
+/** Custom close code reported when the heartbeat expires (not a protocol code). */
+export const HEARTBEAT_TIMEOUT_CODE = 4001
 
 /**
  * WebSocket client for the Clemlab Code remote bridge.
@@ -47,6 +57,9 @@ export class RemoteClient {
 	private streams = new Map<string, StreamHandlers>()
 	private pingTimer?: ReturnType<typeof setInterval>
 	private closedByUs = false
+	private lastPongAt = 0
+	private readonly pingIntervalMs: number
+	private readonly pongTimeoutMs: number
 
 	/** Fired when the socket closes after a successful connect (revocation, network loss, disarm). */
 	onClose?: (info: { code: number; reason: string }) => void
@@ -57,7 +70,11 @@ export class RemoteClient {
 		private readonly baseUrl: string,
 		private readonly token: string,
 		private readonly SocketImpl: SocketCtor = (globalThis as any).WebSocket,
-	) {}
+		timing: RemoteClientTiming = {},
+	) {
+		this.pingIntervalMs = timing.pingIntervalMs ?? PING_INTERVAL_MS
+		this.pongTimeoutMs = timing.pongTimeoutMs ?? PONG_TIMEOUT_MS
+	}
 
 	get rpcUrl(): string {
 		return `${this.baseUrl.replace(/^http/i, "ws").replace(/\/+$/, "")}/rpc`
@@ -93,6 +110,7 @@ export class RemoteClient {
 					return
 				}
 				if (message.type === "welcome") {
+					this.lastPongAt = Date.now()
 					this.startPing(socket)
 					finish(() =>
 						resolve({
@@ -102,6 +120,10 @@ export class RemoteClient {
 							serverVersion: message.serverVersion,
 						}),
 					)
+					return
+				}
+				if (message.type === "pong") {
+					this.lastPongAt = Date.now()
 					return
 				}
 				if (message.type === "error") {
@@ -151,6 +173,10 @@ export class RemoteClient {
 	request(service: string, method: string, message: unknown): Promise<any> {
 		const request_id = this.allocateRequestId()
 		return new Promise((resolve, reject) => {
+			if (!this.isOpen()) {
+				reject(new Error("Not connected to the bridge"))
+				return
+			}
 			this.pending.set(request_id, { resolve, reject })
 			this.send({ service, method, message, request_id, is_streaming: false })
 		})
@@ -159,6 +185,10 @@ export class RemoteClient {
 	/** Starts a streaming request. Returns a function that cancels the stream. */
 	stream(service: string, method: string, message: unknown, handlers: StreamHandlers): () => void {
 		const request_id = this.allocateRequestId()
+		if (!this.isOpen()) {
+			handlers.onError?.(new Error("Not connected to the bridge"))
+			return () => {}
+		}
 		this.streams.set(request_id, handlers)
 		this.send({ service, method, message, request_id, is_streaming: true })
 		return () => {
@@ -167,6 +197,10 @@ export class RemoteClient {
 			}
 			this.sendRaw({ type: "grpc_request_cancel", grpc_request_cancel: { request_id } })
 		}
+	}
+
+	private isOpen(): boolean {
+		return Boolean(this.socket && this.socket.readyState === SOCKET_OPEN)
 	}
 
 	close(): void {
@@ -239,10 +273,33 @@ export class RemoteClient {
 	private startPing(socket: SocketLike): void {
 		this.stopPing()
 		this.pingTimer = setInterval(() => {
-			if (socket.readyState === SOCKET_OPEN) {
-				socket.send(JSON.stringify({ type: "ping" }))
+			if (socket.readyState !== SOCKET_OPEN) {
+				return
 			}
-		}, PING_INTERVAL_MS)
+			if (Date.now() - this.lastPongAt > this.pongTimeoutMs) {
+				// The bridge answers every `ping` with `pong`; silence means the socket
+				// is half-open (iOS backgrounded the tab, network changed, ...). Report
+				// it as a close so the app reconnects instead of waiting forever.
+				this.dropSocket(socket, { code: HEARTBEAT_TIMEOUT_CODE, reason: "heartbeat timeout" })
+				return
+			}
+			socket.send(JSON.stringify({ type: "ping" }))
+		}, this.pingIntervalMs)
+	}
+
+	private dropSocket(socket: SocketLike, info: { code: number; reason: string }): void {
+		if (this.socket !== socket) {
+			return
+		}
+		this.stopPing()
+		this.socket = undefined
+		this.rejectAll(new Error(info.reason))
+		try {
+			socket.close(info.code, info.reason)
+		} catch {
+			// socket already gone
+		}
+		this.onClose?.(info)
 	}
 
 	private stopPing(): void {

@@ -32,7 +32,7 @@ import { Logger } from "@/shared/services/Logger"
 import { assertClineProviderAvailable, ClineProviderRemovedError } from "./cline-provider-gate"
 import { buildCompactionMessage, parseCompactionNoticeMetadata } from "./message-translator"
 import { compactSessionMessages } from "./sdk-compaction"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
@@ -224,7 +224,7 @@ export class SdkCompactionCoordinator {
 
 		// A live divider row, updated in place (same ts) from "started" to its
 		// terminal state — the same UX as the CLI's compaction divider.
-		const compactionTs = Date.now()
+		const compactionTs = nextTranscriptTs(this.options.messages)
 		this.emitCompactionRow({ status: "started", mode: "manual" }, compactionTs, sessionId)
 		await this.options.postStateToWebview()
 
@@ -316,7 +316,7 @@ export class SdkCompactionCoordinator {
 			return
 		}
 		const infoMessage: ClineMessage = {
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "say",
 			say: "info",
 			text,

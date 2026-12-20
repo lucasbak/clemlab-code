@@ -1,11 +1,11 @@
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
 import { DEFAULT_BROWSER_SETTINGS } from "@shared/BrowserSettings"
-import { DEFAULT_PLATFORM, type ExtensionState } from "@shared/ExtensionMessage"
+import { type ClineMessage, DEFAULT_PLATFORM, type ExtensionState } from "@shared/ExtensionMessage"
 import { DEFAULT_MCP_DISPLAY_MODE } from "@shared/McpDisplayMode"
 import type { UserInfo } from "@shared/proto/cline/account"
 import { EmptyRequest } from "@shared/proto/cline/common"
 import type { OpenRouterCompatibleModelInfo, ProviderModelsResponse } from "@shared/proto/cline/models"
-import type { TerminalProfile } from "@shared/proto/cline/state"
+import { GetTaskMessagesRequest, type TerminalProfile } from "@shared/proto/cline/state"
 import { convertProtoToClineMessage } from "@shared/proto-conversions/cline-message"
 import { convertProtoMcpServersToMcpServers } from "@shared/proto-conversions/mcp/mcp-server-conversion"
 import { fromProtobufModels } from "@shared/proto-conversions/models/typeConversion"
@@ -25,6 +25,7 @@ import {
 	type ReplicaState,
 	applyMessage as reducerApplyMessage,
 	applyStateSnapshot as reducerApplyStateSnapshot,
+	applyTurnState as reducerApplyTurnState,
 } from "../components/chat/chat-view/messageReducer"
 import {
 	createSettingsNavigationRequest,
@@ -427,6 +428,87 @@ export const ExtensionStateContextProvider: React.FC<{
 	// arrival order, duplication, or loss. See messageReducer.ts.
 	const replicaRef = useRef<ReplicaState>(createReplicaState())
 
+	// Incremental transcript sync. When a State snapshot omits the transcript (too large to
+	// push; see state-envelope.ts on the host) the webview fetches it via
+	// StateService.getTaskMessages: a full refetch when the epoch moved (or the replica is
+	// empty), otherwise a delta of messages with seq > the newest seq we already have.
+	const transcriptTargetRef = useRef<{ epoch: number; messageCount: number } | null>(null)
+	const transcriptSyncRef = useRef<{ inFlight: boolean; rerun: boolean }>({ inFlight: false, rerun: false })
+
+	const syncTranscriptFromHost = useCallback(async () => {
+		const sync = transcriptSyncRef.current
+		if (sync.inFlight) {
+			// A snapshot arrived mid-fetch: run one more pass when this one finishes.
+			sync.rerun = true
+			return
+		}
+		sync.inFlight = true
+		try {
+			do {
+				sync.rerun = false
+				const target = transcriptTargetRef.current
+				if (!target) {
+					break
+				}
+				const replica = replicaRef.current
+				if (target.epoch < replica.epoch) {
+					// Stale target: a newer epoch already reached the replica.
+					continue
+				}
+				const needsFullFetch =
+					replica.messages.length === 0 || target.epoch > replica.epoch || replica.transcriptCarriedForward === true
+				const fromSeq = needsFullFetch ? 0 : replica.messages.reduce((max, message) => Math.max(max, message.seq ?? 0), 0)
+
+				const fetched: ClineMessage[] = []
+				let epoch = target.epoch
+				let offset = 0
+				const PAGE_SIZE = 500
+				for (;;) {
+					const response = await StateServiceClient.getTaskMessages(
+						GetTaskMessagesRequest.create({ fromSeq, limit: PAGE_SIZE, offset }),
+					)
+					if (response.epoch) {
+						epoch = response.epoch
+					}
+					for (const protoMessage of response.messages) {
+						fetched.push(convertProtoToClineMessage(protoMessage))
+					}
+					if (!response.hasMore || response.messages.length === 0) {
+						break
+					}
+					offset += response.messages.length
+				}
+
+				if (fetched.length === 0 && !needsFullFetch) {
+					continue
+				}
+				if (needsFullFetch) {
+					// Full transcript: replace on a newer epoch (or fill an empty replica).
+					replicaRef.current = reducerApplyStateSnapshot(
+						replicaRef.current,
+						fetched,
+						epoch,
+						replicaRef.current.stateVersion,
+						replicaRef.current.turnState,
+					)
+				} else {
+					let next = replicaRef.current
+					for (const message of fetched) {
+						next = reducerApplyMessage(next, message)
+					}
+					replicaRef.current = next
+				}
+
+				const synced = replicaRef.current
+				setState((prevState) => ({ ...prevState, clineMessages: synced.messages, turnState: synced.turnState }))
+			} while (sync.rerun)
+		} catch (error) {
+			console.error("[State] Failed to sync transcript from host:", error)
+		} finally {
+			sync.inFlight = false
+		}
+	}, [])
+
 	// Subscribe to state updates and UI events using the gRPC streaming API
 	useEffect(() => {
 		// Set up state subscription
@@ -435,12 +517,20 @@ export const ExtensionStateContextProvider: React.FC<{
 				if (response.stateJson) {
 					try {
 						const stateData = JSON.parse(response.stateJson) as ExtensionState
-						setState((prevState) => {
-							// Versioning logic for autoApprovalSettings
-							const incomingVersion = stateData.autoApprovalSettings?.version ?? 1
-							const currentVersion = prevState.autoApprovalSettings?.version ?? 1
-							const shouldUpdateAutoApproval = incomingVersion > currentVersion
+						// A snapshot may omit the transcript when it was too large to push
+						// (see state-envelope.ts on the host). Then we keep our replica's
+						// transcript, gate the control fields, and fetch the transcript via
+						// getTaskMessages (see syncTranscriptFromHost).
+						const messagesOmitted = response.messagesOmitted === true || stateData.messagesOmitted === true
 
+						if (messagesOmitted) {
+							let replica = reducerApplyTurnState(replicaRef.current, stateData.turnState)
+							const incomingStateVersion = stateData.stateVersion ?? 0
+							if (incomingStateVersion > replica.stateVersion) {
+								replica = { ...replica, stateVersion: incomingStateVersion }
+							}
+							replicaRef.current = replica
+						} else {
 							// Route the snapshot's transcript through the convergent-replica reducer:
 							// merge by ts/seq within the same epoch (never truncate), replace on a
 							// newer epoch, ignore stale/older snapshots. Unstamped (classic/legacy)
@@ -452,12 +542,27 @@ export const ExtensionStateContextProvider: React.FC<{
 								stateData.stateVersion ?? 0,
 								stateData.turnState,
 							)
-							stateData.clineMessages = replicaRef.current.messages
-							// Use the seq-gated turnState from the replica, NOT the raw snapshot's, so a
-							// late/stale snapshot carrying an older phase (e.g. "idle") cannot revert a
-							// newer phase (e.g. "streaming") and hide the Cancel button. Falls back to
-							// undefined for classic/legacy state.
-							stateData.turnState = replicaRef.current.turnState
+						}
+						stateData.clineMessages = replicaRef.current.messages
+						// Use the seq-gated turnState from the replica, NOT the raw snapshot's, so a
+						// late/stale snapshot carrying an older phase (e.g. "idle") cannot revert a
+						// newer phase (e.g. "streaming") and hide the Cancel button. Falls back to
+						// undefined for classic/legacy state.
+						stateData.turnState = replicaRef.current.turnState
+
+						if (messagesOmitted) {
+							transcriptTargetRef.current = {
+								epoch: response.messagesEpoch || stateData.epoch || 0,
+								messageCount: response.messageCount || stateData.messageCount || 0,
+							}
+							void syncTranscriptFromHost()
+						}
+
+						setState((prevState) => {
+							// Versioning logic for autoApprovalSettings
+							const incomingVersion = stateData.autoApprovalSettings?.version ?? 1
+							const currentVersion = prevState.autoApprovalSettings?.version ?? 1
+							const shouldUpdateAutoApproval = incomingVersion > currentVersion
 
 							const newState = {
 								...stateData,

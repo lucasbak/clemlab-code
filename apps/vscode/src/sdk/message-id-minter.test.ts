@@ -50,6 +50,19 @@ describe("MessageIdMinter", () => {
 		expect(minter.epoch).toBe(2)
 	})
 
+	it("accepts a clock-seeded epoch so a restarted host never reuses a client's fence", () => {
+		// Production seeds both counters from the boot clock (see SdkController): a new
+		// extension host must never mint ids/epochs a client already holds as its replica,
+		// or the client merges the new transcript into the stale one and loses rows.
+		const first = new MessageIdMinter(1_700_000_000_000, 1_700_000_000)
+		const restarted = new MessageIdMinter(1_700_000_060_000, 1_700_000_060)
+		expect(first.epoch).toBe(1_700_000_000)
+		expect(restarted.epoch).toBeGreaterThan(first.epoch)
+		expect(restarted.nextId()).toBeGreaterThan(first.nextId())
+		// The fence still advances normally from the seed.
+		expect(restarted.bumpEpoch()).toBe(1_700_000_061)
+	})
+
 	it("the three counters are mutually independent", () => {
 		const minter = new MessageIdMinter()
 		minter.nextId()

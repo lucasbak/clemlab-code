@@ -14,7 +14,7 @@ import { sendSettingsButtonClickedEvent } from "./core/controller/ui/subscribeTo
 import { sendWorktreesButtonClickedEvent } from "./core/controller/ui/subscribeToWorktreesButtonClicked"
 import { WebviewProvider } from "./core/webview"
 import { createClineAPI } from "./exports"
-import { registerRemoteControl } from "./remote"
+import { registerRemoteControl, shutdownRemoteControl } from "./remote"
 import "./utils/path" // necessary to have access to String.prototype.toPosix
 import path from "node:path"
 import type { ExtensionContext } from "vscode"
@@ -669,6 +669,14 @@ async function getBinaryLocation(name: string): Promise<string> {
 
 // This method is called when your extension is deactivated
 export async function deactivate() {
+	// Release the remote bridge listener first: on a window reload the new extension
+	// host starts while this one is still shutting down, and holding the port through
+	// the rest of the teardown is what caused EADDRINUSE when re-arming.
+	try {
+		await shutdownRemoteControl()
+	} catch (error) {
+		Logger.error("[Remote] Failed to stop remote bridge during deactivate:", error)
+	}
 	// Dispose Non-VSCode-specific services
 	try {
 		await tearDown()

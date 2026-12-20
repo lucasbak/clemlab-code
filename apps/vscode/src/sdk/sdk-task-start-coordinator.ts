@@ -10,7 +10,7 @@ import { Logger } from "@/shared/services/Logger"
 import { isDirectory } from "@/utils/fs"
 import { ClineProviderRemovedError, isClineProviderRemoved, taskErrorText } from "./cline-provider-gate"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE, type ProviderFailureTelemetry } from "./provider-failure-telemetry"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { historyItemToSessionMetadata, type SdkTaskHistory } from "./sdk-task-history"
@@ -259,7 +259,7 @@ export class SdkTaskStartCoordinator {
 		// optimistic message unconfirmed forever, so it was re-injected into the
 		// transcript even after "New Task" cleared it (#12924).
 		const taskMessage: ClineMessage = {
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "say",
 			say: "task",
 			text: task,
@@ -312,7 +312,7 @@ export class SdkTaskStartCoordinator {
 		this.options.messages.emitSessionEvents(
 			[
 				{
-					ts: Date.now(),
+					ts: nextTranscriptTs(this.options.messages),
 					type: "say",
 					say: "error",
 					text: taskErrorText("Failed to resume task", error),

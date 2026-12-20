@@ -1,0 +1,209 @@
+import {
+	type ClineCompactionInfo,
+	type ClineMessage,
+	type ClineSubagentUsageInfo,
+	parseApiReqInfo,
+	parseCommandText,
+	parseJson,
+	parseSayTool,
+	parseSubagentPrompts,
+	parseSubagentStatus,
+} from "../../lib/conversation"
+import { AskRow } from "./AskRow"
+import type { RowActions } from "./actions"
+import { CommandRow } from "./CommandRow"
+import { DividerRow } from "./DividerRow"
+import { ErrorRow } from "./ErrorRow"
+import { FallbackRow } from "./FallbackRow"
+import { Markdown } from "./Markdown"
+import { ReasoningRow } from "./ReasoningRow"
+import { SubagentPromptsRow, SubagentStatusRow, SubagentUsageRow } from "./SubagentRow"
+import { ToolRow } from "./ToolRow"
+
+export interface MessageRowProps {
+	message: ClineMessage
+	/** True when this message is the ask the extension is blocked on. */
+	pending?: boolean
+	actions: RowActions
+}
+
+function baseName(path: string): string {
+	const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
+	return index === -1 ? path : path.slice(index + 1)
+}
+
+/** Images and files the user attached to a prompt, shown under the bubble text. */
+function UserAttachments({ images, files }: { images?: string[]; files?: string[] }) {
+	const hasImages = (images?.length ?? 0) > 0
+	const hasFiles = (files?.length ?? 0) > 0
+	if (!hasImages && !hasFiles) {
+		return null
+	}
+	return (
+		<div className="user-attachments">
+			{images?.map((src, index) => (
+				<img
+					alt={`Attachment ${index + 1}`}
+					className="user-attachment-image"
+					key={`${src.slice(-24)}-${index}`}
+					src={src}
+				/>
+			))}
+			{files?.map((path) => (
+				<span className="attachment-chip static" key={path} title={path}>
+					<span className="attachment-icon">▤</span>
+					<span className="attachment-name ellipsis">{baseName(path)}</span>
+				</span>
+			))}
+		</div>
+	)
+}
+
+function SayRow({ message, pending, actions }: MessageRowProps) {
+	const text = message.text
+	const partial = message.partial
+	switch (message.say) {
+		case "text":
+			return (
+				<div className="row text-row">
+					<Markdown text={text ?? ""} />
+				</div>
+			)
+		case "task":
+		case "user_feedback":
+			return (
+				<div className="row user-row">
+					<div className="user-bubble">
+						<Markdown text={text ?? ""} />
+						<UserAttachments files={message.files} images={message.images} />
+					</div>
+				</div>
+			)
+		case "reasoning":
+			return <ReasoningRow partial={partial} text={text} />
+		case "tool": {
+			const tool = parseSayTool(message)
+			return tool ? (
+				<ToolRow actions={actions} partial={partial} pending={pending} tool={tool} />
+			) : (
+				<FallbackRow label="tool" text={text} />
+			)
+		}
+		case "command": {
+			const { command, output } = parseCommandText(text)
+			return <CommandRow actions={actions} command={command} output={output} partial={partial} pending={pending} />
+		}
+		case "command_output":
+			return <pre className="code row">{text}</pre>
+		case "use_subagents":
+			return <SubagentPromptsRow actions={actions} pending={pending} prompts={parseSubagentPrompts(text)} />
+		case "subagent": {
+			const status = parseSubagentStatus(message)
+			return status ? <SubagentStatusRow actions={actions} status={status} /> : <FallbackRow label="subagent" text={text} />
+		}
+		case "subagent_usage": {
+			const usage = parseJson<ClineSubagentUsageInfo>(text)
+			return usage ? <SubagentUsageRow usage={usage} /> : null
+		}
+		case "api_req_started":
+		case "api_req_finished": {
+			// Consecutive api_req rows are folded by the transcript list; one only
+			// surfaces here when it carries a failure or cancellation.
+			const info = parseApiReqInfo(message)
+			if (info?.streamingFailedMessage) {
+				return <ErrorRow actions={actions} text={JSON.stringify({ message: info.streamingFailedMessage })} />
+			}
+			if (info?.cancelReason) {
+				return <DividerRow label={`Request cancelled: ${info.cancelReason}`} tone="error" />
+			}
+			return null
+		}
+		case "completion_result":
+		case "plan_completion_result":
+			return (
+				<div className="row text-row completion">
+					<div className="completion-badge">Task completed</div>
+					<Markdown text={text ?? ""} />
+				</div>
+			)
+		case "error":
+			return <ErrorRow actions={actions} text={text} />
+		case "compaction": {
+			const info = parseJson<ClineCompactionInfo>(text)
+			const label = info
+				? `Compacted · ${info.messagesBefore ?? "?"} → ${info.messagesAfter ?? "?"} messages, ${info.tokensBefore ?? "?"} → ${info.tokensAfter ?? "?"} tokens`
+				: "Conversation compacted"
+			return <DividerRow label={label} />
+		}
+		case "condense":
+			return <DividerRow label="Context condensed" />
+		case "shell_integration_warning":
+			return <DividerRow label="Shell integration unavailable" />
+		case "info":
+			return <DividerRow label={text || "Info"} />
+		case "hook_status": {
+			const parsed = parseJson<{ hookName?: string; status?: string; message?: string }>(text)
+			const label = parsed
+				? `Hook ${parsed.hookName ?? ""}${parsed.status ? `: ${parsed.status}` : ""}${parsed.message ? ` — ${parsed.message}` : ""}`
+				: (text ?? "Hook")
+			return <DividerRow label={label} />
+		}
+		case "use_mcp_server": {
+			const parsed = parseJson<{ serverName?: string; toolName?: string }>(text)
+			return <DividerRow label={parsed ? `MCP · ${parsed.serverName ?? "?"}/${parsed.toolName ?? "?"}` : "MCP tool"} />
+		}
+		case "browser_action":
+		case "browser_action_launch":
+		case "browser_action_result": {
+			const parsed = parseJson<{ action?: string }>(text)
+			return <DividerRow label={parsed?.action ? `Browser · ${parsed.action}` : "Browser action"} />
+		}
+		case "mcp_server_request_started":
+		case "mcp_server_response":
+		case "checkpoint_created":
+		case "deleted_api_reqs":
+		case "conditional_rules_applied":
+			return null
+		default:
+			return <FallbackRow label={message.say ?? "unknown"} text={text} />
+	}
+}
+
+function AskMessageRow({ message, pending, actions }: MessageRowProps) {
+	const ask = message.ask ?? "unknown"
+	const text = message.text
+	switch (ask) {
+		case "tool": {
+			const tool = parseSayTool(message)
+			return tool ? (
+				<ToolRow actions={actions} pending={pending} tool={tool} />
+			) : (
+				<AskRow actions={actions} ask={ask} pending={pending} text={text} />
+			)
+		}
+		case "command": {
+			const { command, output } = parseCommandText(text)
+			return <CommandRow actions={actions} command={command} output={output} pending={pending} />
+		}
+		case "use_subagents":
+			return <SubagentPromptsRow actions={actions} pending={pending} prompts={parseSubagentPrompts(text)} />
+		case "api_req_failed":
+			return <ErrorRow actions={actions} pending={pending} text={text} />
+		case "followup":
+		case "plan_mode_respond":
+		case "act_mode_respond":
+		case "completion_result":
+			return (
+				<div className="row text-row">
+					<Markdown text={text ?? ""} />
+					{pending ? <div className="pending-hint">Waiting for your reply</div> : null}
+				</div>
+			)
+		default:
+			return <AskRow actions={actions} ask={ask} pending={pending} text={text} />
+	}
+}
+
+export function MessageRow(props: MessageRowProps) {
+	return props.message.type === "ask" ? <AskMessageRow {...props} /> : <SayRow {...props} />
+}

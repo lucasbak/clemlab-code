@@ -1,0 +1,133 @@
+import { describe, expect, test } from "bun:test"
+import {
+	type ClineMessage,
+	type ExtensionState,
+	findPendingAsk,
+	isTurnRunning,
+	mergeFetchedMessages,
+	mergeMessages,
+} from "../conversation"
+
+const say = (ts: number, kind: string, text?: string, extra: Partial<ClineMessage> = {}): ClineMessage => ({
+	ts,
+	type: "say",
+	say: kind,
+	text,
+	...extra,
+})
+const ask = (ts: number, kind: string, text?: string, extra: Partial<ClineMessage> = {}): ClineMessage => ({
+	ts,
+	type: "ask",
+	ask: kind,
+	text,
+	...extra,
+})
+
+describe("isTurnRunning", () => {
+	test("uses the host's turn phase when present", () => {
+		// A finished answer whose tail is a reasoning/text row, not a completion row.
+		const finished = [say(1, "task", "do it"), say(2, "text", "done"), say(3, "reasoning", "thinking")]
+		const streaming: ExtensionState = { turnState: { phase: "streaming", seq: 4 } }
+		const completed: ExtensionState = { turnState: { phase: "completed", seq: 5 } }
+		const idle: ExtensionState = { turnState: { phase: "idle", seq: 6 } }
+		const awaiting: ExtensionState = { turnState: { phase: "awaiting_followup", seq: 7 } }
+		expect(isTurnRunning(streaming, finished, true)).toBe(true)
+		expect(isTurnRunning(completed, finished, true)).toBe(false)
+		expect(isTurnRunning(idle, finished, true)).toBe(false)
+		expect(isTurnRunning(awaiting, finished, true)).toBe(false)
+	})
+
+	test("falls back to the transcript tail on classic hosts", () => {
+		const state: ExtensionState = {}
+		expect(isTurnRunning(state, [say(1, "task"), say(2, "text", "working")], true)).toBe(true)
+		expect(isTurnRunning(state, [say(1, "task"), say(2, "completion_result", "done")], true)).toBe(false)
+		expect(isTurnRunning(state, [say(1, "task"), ask(2, "followup", "next?")], true)).toBe(false)
+		expect(isTurnRunning(state, [], false)).toBe(false)
+	})
+})
+
+describe("findPendingAsk", () => {
+	test("prefers the ask anchored by turnState", () => {
+		const messages = [say(1, "task"), ask(2, "tool", "{}"), say(3, "text", "…")]
+		const pending = findPendingAsk(messages, { phase: "awaiting_approval", anchorTs: 2, seq: 7 })
+		expect(pending?.ts).toBe(2)
+	})
+
+	test("falls back to a non-partial ask at the tail", () => {
+		expect(findPendingAsk([say(1, "task"), ask(2, "command", "ls")])?.ask).toBe("command")
+		expect(findPendingAsk([say(1, "task"), { ...ask(2, "command", "ls"), partial: true }])).toBeUndefined()
+		expect(findPendingAsk([say(1, "task"), say(2, "text", "done")])).toBeUndefined()
+	})
+})
+
+describe("mergeMessages (partial stream over the transcript)", () => {
+	test("a streamed row the transcript has not delivered yet is shown", () => {
+		const merged = mergeMessages([say(1, "task", "hi")], { 2: say(2, "text", "streaming", { partial: true }) })
+		expect(merged.map((m) => m.ts)).toEqual([1, 2])
+	})
+
+	test("a finalized row is never replaced by a late partial", () => {
+		const base = [say(1, "task", "hi"), say(2, "text", "final answer", { partial: false, seq: 9 })]
+		const merged = mergeMessages(base, { 2: say(2, "text", "stale partial", { partial: true, seq: 8 }) })
+		expect(merged[1].text).toBe("final answer")
+	})
+
+	test("between two partial copies the newer seq wins", () => {
+		const base = [say(2, "text", "older", { partial: true, seq: 5 })]
+		const newer = mergeMessages(base, { 2: say(2, "text", "newer", { partial: true, seq: 7 }) })
+		expect(newer[0].text).toBe("newer")
+		const older = mergeMessages(base, { 2: say(2, "text", "older still", { partial: true, seq: 3 }) })
+		expect(older[0].text).toBe("older")
+	})
+
+	test("keeps the transcript order even when ts values are out of order", () => {
+		// A host that mints one row from the wall clock (e.g. a user prompt) gives
+		// it a ts past every counter-minted row. The conversation order is the
+		// array order, not the ts order, so the prompt must stay in the middle.
+		const base = [
+			say(1_700_000_000_001, "task", "start"),
+			say(1_797_760_754_137, "user_feedback", "follow-up"),
+			say(1_700_000_000_002, "text", "reply"),
+		]
+		const merged = mergeMessages(base, {})
+		expect(merged.map((m) => m.text)).toEqual(["start", "follow-up", "reply"])
+	})
+
+	test("an unseen partial is appended at the tail, not sorted into the middle", () => {
+		const base = [say(1_700_000_000_001, "task", "start"), say(1_700_000_000_002, "text", "done")]
+		// The streaming row has a lower ts than the last row (wall-clock prompt) but
+		// it is the row being written right now, so it belongs at the end.
+		const merged = mergeMessages(base, { 5: say(1_700_000_000_001.5, "text", "streaming", { partial: true, seq: 9 }) })
+		expect(merged.map((m) => m.text)).toEqual(["start", "done", "streaming"])
+	})
+})
+
+describe("mergeFetchedMessages (delta over the local transcript)", () => {
+	test("upserts by ts and keeps the fresher seq", () => {
+		const current = [say(1, "task", "hi", { seq: 2 }), say(2, "text", "old", { seq: 3 })]
+		const merged = mergeFetchedMessages(current, [say(2, "text", "new", { seq: 4 }), say(3, "text", "tail", { seq: 5 })])
+		expect(merged.map((m) => m.text)).toEqual(["hi", "new", "tail"])
+	})
+
+	test("an older copy of a row we already hold is ignored", () => {
+		const current = [say(2, "text", "new", { seq: 9 })]
+		expect(mergeFetchedMessages(current, [say(2, "text", "old", { seq: 4 })])[0].text).toBe("new")
+	})
+
+	test("a row from another epoch wins even with a lower seq (host restarted)", () => {
+		// After a restart the seq counter starts again, so the new conversation's
+		// copy of the same ts is fresher than ours despite the smaller seq.
+		const current = [say(7, "text", "old process", { seq: 900, epoch: 3 })]
+		const merged = mergeFetchedMessages(current, [say(7, "text", "new process", { seq: 4, epoch: 4 })])
+		expect(merged[0].text).toBe("new process")
+	})
+
+	test("appends new rows in fetch order and never re-sorts the transcript", () => {
+		// A delta carries the rows the host added, in host order. They go to the
+		// end even when their ts is lower than a row already held (a wall-clock
+		// prompt minted by an older host), so the replica keeps the host's order.
+		const current = [say(1, "task", "start"), say(1_797_760_754_137, "user_feedback", "prompt")]
+		const merged = mergeFetchedMessages(current, [say(2, "text", "answer"), say(3, "text", "tail")])
+		expect(merged.map((m) => m.text)).toEqual(["start", "prompt", "answer", "tail"])
+	})
+})

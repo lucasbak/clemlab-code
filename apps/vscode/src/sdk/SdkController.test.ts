@@ -77,7 +77,10 @@ describe("SDK remote-config coordination", () => {
 			sessions: { getActiveSession: () => undefined },
 			cloud: { getCurrentTaskInfo: () => undefined },
 			turnStateTracker: { get: () => undefined },
-			messageTranslatorState: { getMinter: () => ({ epoch: 1, nextSeq: () => 1 }) },
+			messageTranslatorState: {
+				getMinter: () => ({ epoch: 1, nextSeq: () => 1 }),
+				subagentRegistry: { summaries: () => [] },
+			},
 			getUntrustedWorkspacePath,
 		}
 
@@ -120,7 +123,7 @@ describe("SDK remote-config coordination", () => {
 				clinePassSubscribed: () => undefined,
 			},
 			turnStateTracker: { get: () => undefined },
-			messageTranslatorState: { getMinter: () => minter },
+			messageTranslatorState: { getMinter: () => minter, subagentRegistry: { summaries: () => [] } },
 			getUntrustedWorkspacePath,
 			getStateToPostToWebview: SdkController.prototype.getStateToPostToWebview,
 		}
@@ -818,6 +821,7 @@ describe("cancelling a provisioning cloud task", () => {
 			cloud: { cancelPendingStartFor: vi.fn(() => true) },
 			clearTask: vi.fn(async () => phases.push("cleared")),
 			taskControl: { cancelTask: vi.fn() },
+			messageTranslatorState: { subagentRegistry: { cancelRunning: vi.fn() } },
 		}
 
 		await SdkController.prototype.cancelTask.call(controller as never)

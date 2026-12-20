@@ -55,6 +55,7 @@ import {
 import { MessageIdMinter } from "./message-id-minter"
 import { describeCredentialRejectedError, describeMissingCredentialError } from "./provider-credential-error"
 import { extractPersistedHookContextChips, isSyntheticSdkUserMessage, isSyntheticUserPrompt } from "./sdk-user-message-mapping"
+import { SubagentRegistry } from "./subagent-registry"
 import { isDeniedToolApprovalMistake, isKnownToolApprovalDenial } from "./tool-approval-denial"
 
 // ---------------------------------------------------------------------------
@@ -151,6 +152,12 @@ export class MessageTranslatorState {
 	private openCompactionTs: number | undefined
 	/** Tool calls rejected by the user; they should not render as red tool failures. */
 	private deniedToolApprovalsByCallId = new Map<string, { toolName: string; reason: string }>()
+	/**
+	 * Per-subagent run records (Agent map + `StateService.getSubagentRun`).
+	 * Deliberately NOT cleared by the per-iteration `reset()`: a delegation batch
+	 * can span iterations. Cleared at conversation boundaries by the controller.
+	 */
+	readonly subagentRegistry = new SubagentRegistry()
 	/**
 	 * Process-wide id/seq/epoch authority. Shared with the interaction coordinator and history
 	 * rendering so that message ids never collide across generators. See message-id-minter.ts.
@@ -1143,6 +1150,30 @@ function parseMcpToolName(toolName: string): { serverName: string; toolName: str
 }
 
 /**
+ * Tool names that represent subagent delegation. Besides the generic
+ * `spawn_agent` tool, the SDK creates one tool per configured agent
+ * (`<workspace>/.cline/agents/*.yml`, `~/.cline/agents/*.yml`) named
+ * `subagent_<agent>_<hash>` (CONFIGURED_AGENT_TOOL_NAME_PREFIX). Both kinds are
+ * rendered with the rich subagent UI (use_subagents + SubagentStatusRow) and
+ * aggregated per iteration, so parallel delegations show up as one live row.
+ */
+const SUBAGENT_TOOL_NAME_PREFIX = "subagent_"
+
+function isSubagentToolName(toolName: string | undefined): boolean {
+	return toolName === "spawn_agent" || !!toolName?.startsWith(SUBAGENT_TOOL_NAME_PREFIX)
+}
+
+/**
+ * Extract the delegation prompt from a subagent tool input. The generic
+ * spawn_agent tool takes `{ systemPrompt, task }` while configured-agent tools
+ * take `{ prompt }`.
+ */
+function getSubagentPrompt(input: unknown): string {
+	const parsedInput = parseToolInput(input)
+	return getStringField(parsedInput, "task") ?? getStringField(parsedInput, "prompt") ?? ""
+}
+
+/**
  * Build a ClineAskUseMcpServer JSON payload for MCP tool calls.
  * This is what the webview's ChatRow expects when rendering MCP tool calls
  * (message.ask === "use_mcp_server" or message.say === "use_mcp_server").
@@ -1211,9 +1242,8 @@ export function buildToolApprovalAskMessage(toolName: string, input: unknown, ts
 		}
 	}
 
-	if (toolName === "spawn_agent") {
-		const parsedInput = parseToolInput(input)
-		const taskPrompt = getStringField(parsedInput, "task") ?? ""
+	if (isSubagentToolName(toolName)) {
+		const taskPrompt = getSubagentPrompt(input)
 		return {
 			ts,
 			type: "ask",
@@ -1445,15 +1475,17 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						})
 						break
 					}
-					// spawn_agent → rich subagent UI (SubagentStatusRow)
-					// Emit say:"use_subagents" with prompts list, then say:"subagent"
-					// with running status. Multiple parallel spawn_agent calls in the
-					// same iteration are aggregated into a single status message.
-					if (toolName === "spawn_agent") {
-						const parsedInput = parseToolInput(input)
-						const taskPrompt = getStringField(parsedInput, "task") ?? ""
+					// spawn_agent / subagent_* (configured agents) → rich subagent UI
+					// (SubagentStatusRow). Emit say:"use_subagents" with prompts list, then
+					// say:"subagent" with running status. Multiple parallel subagent calls
+					// in the same iteration are aggregated into a single status message.
+					if (isSubagentToolName(toolName)) {
+						const taskPrompt = getSubagentPrompt(input)
 						const callId = event.toolCallId ?? `spawn-${state.nextTs()}`
 						state.addSpawnAgent(callId, taskPrompt)
+						if (!state.subagentRegistry.getRunByToolCall(callId)) {
+							state.subagentRegistry.startRun({ toolCallId: callId, toolName, prompt: taskPrompt })
+						}
 						if (approvedToolMessageTs !== undefined) {
 							state.setSpawnAgentPromptsTs(approvedToolMessageTs)
 						}
@@ -1541,11 +1573,11 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 				break
 			}
 
-			// spawn_agent progress updates → emit say:"subagent" with live stats.
-			// The SDK's spawn_agent tool may emit content_update events with
+			// spawn_agent / subagent_* progress updates → emit say:"subagent" with live stats.
+			// The SDK's subagent tools may emit content_update events with
 			// sub-agent progress (iterations, tool calls, usage). We translate
 			// these into the ClineSaySubagentStatus format for the rich UI.
-			if (updateToolName === "spawn_agent" && state.hasSpawnAgents()) {
+			if (isSubagentToolName(updateToolName) && state.hasSpawnAgents()) {
 				const callId = event.toolCallId ?? ""
 				const entry = callId ? state.getSpawnAgent(callId) : undefined
 				if (entry) {
@@ -1561,6 +1593,13 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						if (typeof updateData.contextUsagePercentage === "number")
 							entry.contextUsagePercentage = updateData.contextUsagePercentage
 						if (typeof updateData.latestToolCall === "string") entry.latestToolCall = updateData.latestToolCall
+						state.subagentRegistry.updateProgress(callId, {
+							toolCalls: typeof updateData.toolCalls === "number" ? updateData.toolCalls : undefined,
+							inputTokens: typeof updateData.inputTokens === "number" ? updateData.inputTokens : undefined,
+							outputTokens: typeof updateData.outputTokens === "number" ? updateData.outputTokens : undefined,
+							totalCost: typeof updateData.totalCost === "number" ? updateData.totalCost : undefined,
+							latestToolCall: typeof updateData.latestToolCall === "string" ? updateData.latestToolCall : undefined,
+						})
 					}
 				}
 				// Emit a running status update
@@ -1649,11 +1688,11 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						break
 					}
 
-					// spawn_agent → finalize the subagent entry and emit
+					// spawn_agent / subagent_* → finalize the subagent entry and emit
 					// say:"subagent" (completed/failed) + say:"subagent_usage".
-					// When all spawn_agent calls in this iteration finish, the
+					// When all subagent calls in this iteration finish, the
 					// final say:"subagent" has partial=false.
-					if (toolName === "spawn_agent") {
+					if (isSubagentToolName(toolName)) {
 						const callId = event.toolCallId ?? ""
 						const entry = callId ? state.getSpawnAgent(callId) : undefined
 						if (entry) {
@@ -1674,6 +1713,13 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 								entry.status = "completed"
 							}
 						}
+						state.subagentRegistry.completeRun(callId, {
+							result: entry?.result,
+							error: entry?.error,
+							inputTokens: entry?.inputTokens,
+							outputTokens: entry?.outputTokens,
+							cost: entry?.totalCost,
+						})
 
 						// Determine overall status — all done when every entry is completed/failed
 						const items = state.getSpawnAgentItems()
@@ -2092,6 +2138,9 @@ export function translateSessionEvent(event: CoreSessionEvent, state: MessageTra
 			// Filter by ancestry so every delegation tool is handled consistently
 			// and concurrent work by the parent remains visible.
 			if (agentEvent.parentAgentId) {
+				// Worker output must not become parent chat rows, but the run's own
+				// transcript belongs in the subagent registry (Agent map drill-down).
+				state.subagentRegistry.recordAgentEvent(agentEvent)
 				break
 			}
 

@@ -7,6 +7,29 @@ import { pushMessageToWebview } from "./webview-grpc-bridge"
 
 export type SessionEventListener = (messages: ClineMessage[], event: CoreSessionEvent) => void
 
+let fallbackClockTs = 0
+
+/**
+ * Clock fallback for transcript ids when no minter is wired (partial test
+ * doubles, non-SDK hosts). Strictly increasing: two rows minted in the same
+ * millisecond must never share a ts, because ts is the message identity — a
+ * collision makes one row silently replace the other.
+ */
+export function nextFallbackTs(): number {
+	const now = Date.now()
+	fallbackClockTs = now > fallbackClockTs ? now : fallbackClockTs + 1
+	return fallbackClockTs
+}
+
+/**
+ * Mint the next transcript message ts: the shared minter when one is wired,
+ * otherwise the monotonic clock fallback.
+ */
+export function nextTranscriptTs(messages?: { nextTs?: () => number }): number {
+	const minted = messages?.nextTs?.()
+	return minted !== undefined ? minted : nextFallbackTs()
+}
+
 export interface SdkMessageCoordinatorOptions {
 	getTask: () => TaskProxy | undefined
 	/**
@@ -22,6 +45,20 @@ export class SdkMessageCoordinator {
 	private saveClineMessagesTimer: ReturnType<typeof setTimeout> | undefined
 
 	constructor(private readonly options: SdkMessageCoordinatorOptions) {}
+
+	/**
+	 * Mint the next transcript message `ts` from the process-wide minter.
+	 *
+	 * Every ClineMessage in a transcript must come from ONE monotonic sequence:
+	 * the translator mints ids from the boot-seeded `MessageIdMinter`, so a row
+	 * minted from the wall clock (`Date.now()`) instead sorts as if it were
+	 * millions of messages in the future — a user prompt lands at the very end of
+	 * the conversation and every reply minted after it sorts before it. Fall back
+	 * to the clock only when no minter is wired (tests, non-SDK hosts).
+	 */
+	nextTs(): number {
+		return this.options.getMinter?.()?.nextId() ?? nextFallbackTs()
+	}
 
 	/**
 	 * Stamp `seq` (freshness) and `epoch` (fence) on each message IN PLACE, synchronously,

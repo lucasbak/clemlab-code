@@ -1,24 +1,216 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
-import { type ClineMessage, type ExtensionState, findPendingAsk, mergeMessages, planForAsk } from "../lib/conversation"
-import type { RemoteClient } from "../lib/remote-client"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+	agentRuns,
+	autoApprovalChips,
+	type ClineMessage,
+	type ExtensionState,
+	findPendingAsk,
+	isAgentRunning,
+	isTurnRunning,
+	maxMessageSeq,
+	mergeFetchedMessages,
+	mergeMessages,
+	modelLabel,
+	planForAsk,
+	projectName,
+} from "../lib/conversation"
+import { PlanActMode } from "../lib/protocol"
+import type { RemoteClient, WelcomeInfo } from "../lib/remote-client"
+import { splitAttachments, type UploadedFile, uploadFile } from "../lib/uploads"
+import { normalizeClineMessage, normalizeClineMessages } from "../lib/wire"
+import { AgentMap } from "./AgentMap"
 import { Composer } from "./Composer"
-import { MessageList } from "./MessageList"
+import { EnvironmentPanel } from "./EnvironmentPanel"
+import type { RowActions } from "./rows/actions"
 import { TaskHistory } from "./TaskHistory"
+import { Transcript } from "./Transcript"
 
 interface TaskPanelProps {
 	client: RemoteClient
+	welcome: WelcomeInfo
+	baseUrl: string
+	/** Device token, used for HTTP calls that are not RPC frames (file uploads). */
+	token: string
+	/** `reconnecting` while the socket is down and the app is retrying. */
+	connection: "online" | "reconnecting"
+	onDisconnect: () => void
 }
 
-export function TaskPanel({ client }: TaskPanelProps) {
+// Page size for getTaskMessages; the host caps a single response at 2000.
+const TRANSCRIPT_PAGE_SIZE = 500
+// Minimum spacing between transcript polls that are not driven by new rows.
+const SYNC_MIN_INTERVAL_MS = 1500
+// Reconciliation cadence while the tab is visible. Snapshots only tell us the
+// message COUNT, so an in-place finalization (partial → final, same count) or a
+// message edited while the tab was suspended would otherwise never be refetched.
+// A delta that finds nothing is a cheap empty response.
+const RECONCILE_INTERVAL_MS = 5000
+
+function numberOr(...values: unknown[]): number {
+	for (const value of values) {
+		if (typeof value === "number" && Number.isFinite(value)) {
+			return value
+		}
+	}
+	return 0
+}
+
+export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisconnect }: TaskPanelProps) {
 	const [state, setState] = useState<ExtensionState | null>(null)
 	const [partials, setPartials] = useState<Record<number, ClineMessage>>({})
+	const [transcript, setTranscript] = useState<ClineMessage[]>([])
 	const [error, setError] = useState<string | null>(null)
 	const [busy, setBusy] = useState(false)
-	const [historyOpen, setHistoryOpen] = useState(false)
+	const [sidebarOpen, setSidebarOpen] = useState(false)
+	const [envOpen, setEnvOpen] = useState(false)
+	const [agentsOpen, setAgentsOpen] = useState(false)
+	const [historyQuery, setHistoryQuery] = useState("")
+	const [incomplete, setIncomplete] = useState<{ have: number; want: number } | null>(null)
+
+	// Transcript sync. The bridge never sends the transcript inline (see
+	// src/remote/state-frame.ts): every State snapshot omits it and the transcript
+	// is fetched with StateService.getTaskMessages — a full refetch when the epoch
+	// moves, otherwise a delta of messages with seq > the newest seq we have.
+	const transcriptRef = useRef<ClineMessage[]>([])
+	const transcriptEpochRef = useRef<number | null>(null)
+	const transcriptTargetRef = useRef<{ epoch: number; messageCount: number } | null>(null)
+	const transcriptSyncRef = useRef({ inFlight: false, rerun: false, forceFull: false })
+	// `${epoch}:${want}:${have}` of the last completeness retry, so a persistent
+	// mismatch surfaces as a banner instead of looping forever.
+	const completenessRef = useRef({ retriedKey: "" })
+	// The state stream pushes several snapshots per second while a turn runs, so
+	// the transcript is only refetched when there is something new: a new
+	// conversation (epoch), a different row count (grew, or shrank because the
+	// host replaced the transcript), or — because in-place finalizations keep
+	// messageCount unchanged — a slow poll while the tail is still marked partial.
+	const lastSyncAtRef = useRef(0)
+	// Snapshot epoch the current transcript was synced for (guards against a host
+	// whose State envelope epoch differs from getTaskMessages' epoch).
+	const syncedSnapshotEpochRef = useRef<number | null>(null)
+	const connectionRef = useRef(connection)
+	connectionRef.current = connection
+
+	const applyTranscript = useCallback((messages: ClineMessage[]) => {
+		transcriptRef.current = messages
+		setTranscript(messages)
+	}, [])
+
+	const shouldSyncTranscript = useCallback(() => {
+		const target = transcriptTargetRef.current
+		if (!target) {
+			return false
+		}
+		if (syncedSnapshotEpochRef.current !== target.epoch) {
+			return true
+		}
+		if (transcriptEpochRef.current !== target.epoch) {
+			return true
+		}
+		// Both directions: more rows means we are behind; fewer means the host
+		// replaced the transcript (compaction, checkpoint restore, new session).
+		if (target.messageCount !== transcriptRef.current.length) {
+			return true
+		}
+		const tail = transcriptRef.current.slice(-3)
+		if (!tail.some((message) => message.partial)) {
+			return false
+		}
+		return Date.now() - lastSyncAtRef.current >= SYNC_MIN_INTERVAL_MS
+	}, [])
+
+	const syncTranscript = useCallback(
+		async (forceFull = false) => {
+			const sync = transcriptSyncRef.current
+			if (sync.inFlight) {
+				sync.rerun = true
+				sync.forceFull = sync.forceFull || forceFull
+				return
+			}
+			sync.inFlight = true
+			sync.forceFull = forceFull
+			try {
+				do {
+					sync.rerun = false
+					const target = transcriptTargetRef.current
+					if (!target) {
+						break
+					}
+					lastSyncAtRef.current = Date.now()
+					syncedSnapshotEpochRef.current = target.epoch
+					const epochChanged = sync.forceFull || transcriptEpochRef.current !== target.epoch
+					sync.forceFull = false
+					const fromSeq = epochChanged ? 0 : maxMessageSeq(transcriptRef.current)
+					const fetched: ClineMessage[] = []
+					let epoch = target.epoch
+					let offset = 0
+					for (;;) {
+						const response = await client.request("cline.StateService", "getTaskMessages", {
+							fromSeq,
+							limit: TRANSCRIPT_PAGE_SIZE,
+							offset,
+						})
+						if (typeof response?.epoch === "number" && response.epoch > 0) {
+							epoch = response.epoch
+						}
+						// The bridge JSON-stringifies proto messages, so enums arrive as
+						// numbers (`say: 10` for COMMAND_SAY); decode before they reach the rows.
+						const page = normalizeClineMessages(response?.messages)
+						fetched.push(...page)
+						if (!response?.hasMore || page.length === 0) {
+							break
+						}
+						offset += page.length
+					}
+					if (epochChanged) {
+						applyTranscript(fetched)
+					} else if (fetched.length > 0) {
+						applyTranscript(mergeFetchedMessages(transcriptRef.current, fetched))
+					}
+					transcriptEpochRef.current = epoch
+
+					// Completeness guard: a delta can miss messages when the seq stamps are
+					// not contiguous yet, and a replaced transcript can leave us with rows
+					// the host no longer has. Retry once with a full refetch, then tell the
+					// user instead of silently showing a partial conversation.
+					const want = target.messageCount
+					const have = transcriptRef.current.length
+					if (want > 0 && have !== want) {
+						const key = `${epoch}:${want}:${have}`
+						if (completenessRef.current.retriedKey !== key) {
+							completenessRef.current.retriedKey = key
+							sync.forceFull = true
+							sync.rerun = true
+							continue
+						}
+						setIncomplete({ have, want })
+					} else {
+						setIncomplete(null)
+					}
+				} while (sync.rerun)
+			} catch (err) {
+				// A dropped socket is not a transcript error: the app reconnects and the
+				// snapshot that follows re-drives the sync.
+				const message = err instanceof Error ? err.message : String(err)
+				if (!/not connected|connection closed|disconnected/i.test(message)) {
+					setError(message)
+				}
+			} finally {
+				sync.inFlight = false
+			}
+		},
+		[applyTranscript, client],
+	)
 
 	// The bridge forwards straight into the same ProtoBus handlers the sidebar
 	// uses, so subscribing here yields the identical state and partial messages.
 	useEffect(() => {
+		// A new client means the transport reconnected (iOS suspended the tab, the
+		// host restarted, …). Whatever we hold may be stale — including messages
+		// that were finalized in place, which do not change the message count — so
+		// the first snapshot after a reconnect forces a full refetch.
+		transcriptEpochRef.current = null
+		syncedSnapshotEpochRef.current = null
+		completenessRef.current.retriedKey = ""
 		const cancelState = client.stream(
 			"cline.StateService",
 			"subscribeToState",
@@ -29,11 +221,40 @@ export function TaskPanel({ client }: TaskPanelProps) {
 					if (typeof json !== "string") {
 						return
 					}
+					let parsed: ExtensionState
 					try {
-						setState(JSON.parse(json) as ExtensionState)
+						parsed = JSON.parse(json) as ExtensionState
 					} catch {
-						// ignore malformed snapshot
+						return // ignore malformed snapshot
 					}
+					const messagesOmitted = message?.messagesOmitted === true || parsed.messagesOmitted === true
+					const snapshotEpoch = numberOr(message?.messagesEpoch, parsed.epoch, 0)
+					if (messagesOmitted) {
+						if (transcriptEpochRef.current !== null && transcriptEpochRef.current !== snapshotEpoch) {
+							// New conversation: partials from the old one are meaningless.
+							setPartials({})
+							setIncomplete(null)
+						}
+						transcriptTargetRef.current = {
+							epoch: snapshotEpoch,
+							messageCount: numberOr(message?.messageCount, parsed.messageCount, 0),
+						}
+						if (shouldSyncTranscript()) {
+							void syncTranscript()
+						}
+					} else {
+						// Snapshot carried the transcript inline (should not happen over the
+						// bridge, but stay correct if it does).
+						const inline = normalizeClineMessages(parsed.clineMessages)
+						if (transcriptEpochRef.current !== snapshotEpoch) {
+							applyTranscript(inline)
+							setPartials({})
+						} else if (inline.length > 0) {
+							applyTranscript(mergeFetchedMessages(transcriptRef.current, inline))
+						}
+						transcriptEpochRef.current = snapshotEpoch
+					}
+					setState({ ...parsed, clineMessages: undefined })
 				},
 				onError: (err) => setError(err.message),
 			},
@@ -47,7 +268,8 @@ export function TaskPanel({ client }: TaskPanelProps) {
 					if (typeof message?.ts !== "number") {
 						return
 					}
-					setPartials((current) => ({ ...current, [message.ts]: message as ClineMessage }))
+					const partial = normalizeClineMessage(message)
+					setPartials((current) => ({ ...current, [partial.ts]: partial }))
 				},
 				onError: (err) => setError(err.message),
 			},
@@ -56,7 +278,30 @@ export function TaskPanel({ client }: TaskPanelProps) {
 			cancelState()
 			cancelPartial()
 		}
-	}, [client])
+	}, [applyTranscript, client, shouldSyncTranscript, syncTranscript])
+
+	// iOS suspends the tab without closing the socket; resync when it comes back.
+	// While the tab is visible a slow reconcile keeps the replica converging even
+	// when a snapshot carries the same messageCount (rows finalized in place), so
+	// nothing stays missing until the next reconnect.
+	useEffect(() => {
+		const onVisibility = () => {
+			if (document.visibilityState === "visible") {
+				void syncTranscript()
+			}
+		}
+		const reconcile = () => {
+			if (document.visibilityState === "visible" && connectionRef.current === "online") {
+				void syncTranscript()
+			}
+		}
+		document.addEventListener("visibilitychange", onVisibility)
+		const timer = setInterval(reconcile, RECONCILE_INTERVAL_MS)
+		return () => {
+			document.removeEventListener("visibilitychange", onVisibility)
+			clearInterval(timer)
+		}
+	}, [syncTranscript])
 
 	const run = useCallback(async (action: () => Promise<unknown>) => {
 		setBusy(true)
@@ -70,99 +315,217 @@ export function TaskPanel({ client }: TaskPanelProps) {
 		}
 	}, [])
 
-	const messages = useMemo(() => mergeMessages(state?.clineMessages ?? [], partials), [state, partials])
-	const pendingAsk = useMemo(() => findPendingAsk(messages), [messages])
+	const messages = useMemo(() => mergeMessages(transcript, partials), [transcript, partials])
+	const pendingAsk = useMemo(() => findPendingAsk(messages, state?.turnState), [messages, state?.turnState])
 	const plan = useMemo(() => (pendingAsk ? planForAsk(pendingAsk.ask) : null), [pendingAsk])
 	const activeTask = state?.currentTaskItem
 	const history = state?.taskHistory ?? []
+	const runs = useMemo(() => agentRuns(state, messages), [state, messages])
+	const runningAgents = runs.filter((item) => isAgentRunning(item.status)).length
+	const taskRunning = isTurnRunning(state, messages, Boolean(activeTask))
+	const approvalChips = autoApprovalChips(state)
+	const project = projectName(activeTask?.cwdOnTaskInitialization)
+	const status = pendingAsk ? "Needs you" : taskRunning ? "Working" : activeTask ? "Idle" : "No task"
+
+	// Attachments are uploaded to the host (where the extension runs) and then
+	// referenced by absolute path / data URL in the RPC that carries the prompt.
+	const uploadAttachment = useCallback((file: File) => uploadFile(baseUrl, token, file), [baseUrl, token])
 
 	const respond = useCallback(
-		(responseType: "yesButtonClicked" | "noButtonClicked" | "messageResponse", text = "") =>
-			run(() =>
+		(
+			responseType: "yesButtonClicked" | "noButtonClicked" | "messageResponse",
+			text = "",
+			attachments: UploadedFile[] = [],
+		) => {
+			const { files, images } = splitAttachments(attachments)
+			return run(() =>
 				client.request("cline.TaskService", "askResponse", {
 					responseType,
 					text,
-					images: [],
-					files: [],
+					images,
+					files,
 				}),
-			),
+			)
+		},
 		[client, run],
 	)
 
 	const handleSubmitText = useCallback(
-		(text: string) => {
+		(text: string, attachments: UploadedFile[] = []) => {
 			if (pendingAsk || activeTask) {
-				void respond("messageResponse", text)
+				void respond("messageResponse", text, attachments)
 				return
 			}
-			void run(() => client.request("cline.TaskService", "newTask", { text, images: [], files: [] }))
+			const { files, images } = splitAttachments(attachments)
+			void run(() => client.request("cline.TaskService", "newTask", { text, images, files }))
 		},
 		[activeTask, client, pendingAsk, respond, run],
 	)
 
 	const toggleMode = useCallback(() => {
-		const nextMode = state?.mode === "plan" ? 1 : 0
+		const nextMode = state?.mode === "plan" ? PlanActMode.ACT : PlanActMode.PLAN
 		void run(() => client.request("cline.StateService", "togglePlanActModeProto", { mode: nextMode }))
 	}, [client, run, state?.mode])
 
+	const stopTask = useCallback(() => {
+		void run(() => client.request("cline.TaskService", "cancelTask", {}))
+	}, [client, run])
+
 	const openTask = useCallback(
 		(id: string) => {
-			setHistoryOpen(false)
+			setSidebarOpen(false)
 			void run(() => client.request("cline.TaskService", "showTaskWithId", { value: id }))
 		},
 		[client, run],
 	)
 
 	const startNewTask = useCallback(() => {
-		setHistoryOpen(false)
+		setSidebarOpen(false)
 		void run(() => client.request("cline.TaskService", "clearTask", {}))
 	}, [client, run])
 
+	const actions = useMemo<RowActions>(
+		() => ({
+			busy,
+			onRespond: (responseType, text) => void respond(responseType, text),
+			onOpenAgents: () => setAgentsOpen(true),
+		}),
+		[busy, respond],
+	)
+
 	return (
-		<>
-			<div className="toolbar">
-				<button
-					className={`pill ${state?.mode === "plan" ? "plan" : "act"}`}
-					disabled={busy}
-					onClick={toggleMode}
-					title="Toggle Plan/Act mode"
-					type="button">
-					{state?.mode === "plan" ? "Plan" : "Act"}
-				</button>
-				<button className="pill" onClick={() => setHistoryOpen((open) => !open)} type="button">
-					History ({history.length})
-				</button>
-				{activeTask ? (
-					<button
-						className="pill"
-						disabled={busy}
-						onClick={() => void run(() => client.request("cline.TaskService", "cancelTask", {}))}
-						type="button">
-						Cancel task
+		<div className={`shell${connection === "reconnecting" ? " offline" : ""}`}>
+			<aside className={`nav${sidebarOpen ? " open" : ""}`}>
+				<div className="nav-top">
+					<div className="brand-row">
+						<span className="brand-mark">▚</span>
+						<span className="brand">Clemlab Code</span>
+					</div>
+					<button className="new-task-btn" onClick={startNewTask} type="button">
+						<span className="plus-mark">+</span> New task
 					</button>
-				) : null}
-				{activeTask ? <span className="muted small">{activeTask.id}</span> : null}
-			</div>
-
-			{historyOpen ? (
-				<TaskHistory currentTaskId={activeTask?.id} items={history} onNewTask={startNewTask} onSelect={openTask} />
-			) : null}
-
-			{error ? (
-				<div className="toolbar">
-					<span className="error">{error}</span>
+					<label className="nav-search">
+						<span className="search-icon">⌕</span>
+						<input
+							aria-label="Search tasks"
+							onChange={(event) => setHistoryQuery(event.target.value)}
+							placeholder="Search tasks"
+							value={historyQuery}
+						/>
+					</label>
 				</div>
-			) : null}
+				<div className="nav-scroll">
+					<TaskHistory
+						currentTaskId={activeTask?.id}
+						items={history}
+						onSelect={openTask}
+						query={historyQuery}
+						running={taskRunning}
+					/>
+				</div>
+				<div className="nav-foot">
+					<span className={`conn-dot ${connection === "online" ? "online" : "offline"}`} />
+					<span className="nav-foot-text">
+						{welcome.deviceName} · {baseUrl.replace(/^https?:\/\//, "")}
+					</span>
+					<button className="link" onClick={onDisconnect} type="button">
+						Disconnect
+					</button>
+				</div>
+			</aside>
+			{sidebarOpen ? <div className="scrim nav-scrim" onClick={() => setSidebarOpen(false)} /> : null}
 
-			<MessageList messages={messages} />
+			<main className="chat">
+				<header className="chat-head">
+					<button
+						aria-label="Tasks"
+						className="icon-btn nav-toggle"
+						onClick={() => setSidebarOpen((open) => !open)}
+						type="button">
+						☰
+					</button>
+					<div className="chat-head-title">
+						<div className="chat-title">{activeTask?.task || "No active task"}</div>
+						<div className="chat-sub">
+							{project ? <span className="chat-project">{project}</span> : null}
+							<span className={`status-pill ${taskRunning ? "working" : pendingAsk ? "needs" : "idle"}`}>
+								{taskRunning ? <span className="pulse-dot" /> : null}
+								{status}
+							</span>
+							{connection === "reconnecting" ? (
+								<span className="conn-badge reconnecting">
+									<span className="spinner tiny inline" /> Reconnecting…
+								</span>
+							) : null}
+						</div>
+					</div>
+					<div className="chat-head-actions">
+						<button
+							className="icon-btn agents-btn"
+							onClick={() => setAgentsOpen(true)}
+							title="Agent map"
+							type="button">
+							⚡{runningAgents > 0 ? <span className="badge">{runningAgents}</span> : null}
+						</button>
+						<button
+							aria-label="Details"
+							className="icon-btn rail-toggle"
+							onClick={() => setEnvOpen((open) => !open)}
+							type="button">
+							ⓘ
+						</button>
+					</div>
+				</header>
 
-			<Composer
-				busy={busy}
-				hasActiveTask={Boolean(activeTask)}
-				onRespond={(responseType) => void respond(responseType)}
-				onSubmitText={handleSubmitText}
-				plan={plan}
-			/>
-		</>
+				{error ? (
+					<div className="banner error">
+						<span>{error}</span>
+						<button className="link" onClick={() => setError(null)} type="button">
+							Dismiss
+						</button>
+					</div>
+				) : null}
+				{incomplete ? (
+					<div className="banner warn">
+						Transcript incomplete: showing {incomplete.have} of {incomplete.want} messages.
+					</div>
+				) : null}
+
+				<Transcript actions={actions} messages={messages} pendingAskTs={pendingAsk?.ts} running={taskRunning} />
+
+				<Composer
+					autoApprove={approvalChips.length > 0}
+					busy={busy}
+					hasActiveTask={Boolean(activeTask)}
+					mode={state?.mode}
+					model={modelLabel(state)}
+					onRespond={(responseType, text, attachments) => void respond(responseType, text, attachments)}
+					onStop={stopTask}
+					onSubmitText={handleSubmitText}
+					onToggleMode={toggleMode}
+					onUploadFile={uploadAttachment}
+					plan={plan}
+					running={taskRunning}
+				/>
+			</main>
+
+			<aside className={`rail${envOpen ? " open" : ""}`}>
+				<EnvironmentPanel
+					baseUrl={baseUrl}
+					messages={messages}
+					onClose={() => setEnvOpen(false)}
+					onOpenAgents={() => {
+						setEnvOpen(false)
+						setAgentsOpen(true)
+					}}
+					runs={runs}
+					state={state}
+					welcome={welcome}
+				/>
+			</aside>
+			{envOpen ? <div className="scrim rail-scrim" onClick={() => setEnvOpen(false)} /> : null}
+
+			{agentsOpen ? <AgentMap client={client} onClose={() => setAgentsOpen(false)} runs={runs} /> : null}
+		</div>
 	)
 }

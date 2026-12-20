@@ -420,6 +420,24 @@ describe("buildSessionConfig", () => {
 		expect(config.systemPrompt).toContain(JSON.stringify("/tmp/workspace"))
 	})
 
+	it("enables SDK subagent delegation while keeping agent teams off", async () => {
+		mocks.stateManager.getApiConfiguration.mockReturnValue({} as any)
+		mocks.providerSettingsManager.getProviderSettings.mockReturnValue({
+			provider: "cline",
+			auth: {
+				accessToken: "workos:test-access-token",
+				refreshToken: "test-refresh-token",
+			},
+		} as any)
+
+		const config = await buildSessionConfig({ cwd: "/tmp/workspace" })
+
+		// Configured agents (<workspace>/.cline/agents, ~/.cline/agents) are only
+		// loaded and exposed as subagent_* tools when enableSpawnAgent is on.
+		expect(config.enableSpawnAgent).toBe(true)
+		expect(config.enableAgentTeams).toBe(false)
+	})
+
 	it("resolves ClinePass from the shared Cline OAuth credentials", async () => {
 		mocks.providerSettingsManager.getProviderSettings.mockImplementation((providerId?: string) => {
 			if (providerId !== "cline") {

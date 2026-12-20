@@ -223,6 +223,11 @@ export class TelemetryService {
 		},
 		GRPC: {
 			RESPONSE_SIZE_BYTES: "cline.grpc.response.size_bytes",
+			// Counts state-push guardrail events for StateService.subscribeToState:
+			// coalesced (superseded pending snapshots), dropped (per-subscriber byte
+			// budget), heap_guard (push deferred because the heap is under pressure),
+			// omitted_messages (transcript stripped from a snapshot).
+			STATE_PUSH_EVENTS_TOTAL: "cline.grpc.state_push.events.total",
 		},
 		MIGRATION: {
 			// Fires whenever Cline checks an old pre-SDK task and decides whether/how to migrate it.
@@ -1920,6 +1925,20 @@ export class TelemetryService {
 					(requestId ? ` request_id=${requestId}` : ""),
 			)
 		}
+	}
+
+	/**
+	 * Record a state-push guardrail event (coalesced / dropped / heap_guard /
+	 * omitted_messages). Used by StateService.subscribeToState to observe how
+	 * often pushes are coalesced or shed to keep the extension host heap bounded.
+	 */
+	public captureStatePushEvent(event: string, count = 1, attributes?: TelemetryProperties): void {
+		this.recordCounter(
+			TelemetryService.METRICS.GRPC.STATE_PUSH_EVENTS_TOTAL,
+			count,
+			{ event, ...attributes },
+			"State push guardrail events for StateService.subscribeToState",
+		)
 	}
 
 	/**

@@ -10,6 +10,10 @@ export interface ClineMessage {
 	partial?: boolean
 	images?: string[]
 	files?: string[]
+	/** Convergent-replica freshness stamp; higher means a newer copy of the same `ts`. */
+	seq?: number
+	/** Conversation fence the message belongs to. */
+	epoch?: number
 }
 
 export interface HistoryItem {
@@ -18,37 +22,212 @@ export interface HistoryItem {
 	ts: number
 	totalCost?: number
 	isFavorited?: boolean
+	/** Working directory the task was started in (used to group the task list). */
+	cwdOnTaskInitialization?: string
+	modelId?: string
+}
+
+/** Last path segment of a working directory, for the project label. */
+export function projectName(cwd: string | undefined): string {
+	if (!cwd) {
+		return ""
+	}
+	const trimmed = cwd.replace(/[\\/]+$/, "")
+	const index = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"))
+	return index === -1 ? trimmed : trimmed.slice(index + 1)
+}
+
+export interface ApiConfigurationLike {
+	apiProvider?: string
+	[key: string]: unknown
+}
+
+export interface AutoApprovalActionsLike {
+	readFiles?: boolean
+	editFiles?: boolean
+	executeSafeCommands?: boolean
+	useBrowser?: boolean
+	useMcp?: boolean
+}
+
+/**
+ * Authoritative UI mode for the current turn, owned by the extension
+ * (`TurnState` in src/shared/ExtensionMessage.ts). Present on SDK hosts; absent
+ * on classic/legacy ones, where the message-tail heuristics below are used.
+ */
+export type TurnPhase = "idle" | "streaming" | "awaiting_approval" | "awaiting_followup" | "completed" | "error" | "resumable"
+
+export interface TurnStateLike {
+	phase: TurnPhase
+	anchorTs?: number
+	seq: number
 }
 
 export interface ExtensionState {
 	mode?: "plan" | "act"
 	clineMessages?: ClineMessage[]
+	/** True when the transcript was omitted from the snapshot (fetch it with getTaskMessages). */
+	messagesOmitted?: boolean
+	/** Number of messages in the current task's transcript when omitted. */
+	messageCount?: number
+	/** Conversation fence the transcript belongs to. */
+	epoch?: number
+	turnState?: TurnStateLike
 	currentTaskItem?: HistoryItem
 	taskHistory?: HistoryItem[]
 	queuedPrompts?: unknown[]
 	backgroundCommandRunning?: boolean
+	foregroundCommandRunning?: boolean
+	apiConfiguration?: ApiConfigurationLike
+	autoApprovalSettings?: { actions?: AutoApprovalActionsLike }
+	/** Live subagent runs published by the extension. */
+	subagentRuns?: SubagentRunSummary[]
+}
+
+/** A subagent run as published in `ExtensionState.subagentRuns`. */
+export interface SubagentRunSummary {
+	id: string
+	toolCallId?: string
+	toolName: string
+	name: string
+	modelId?: string
+	prompt: string
+	status: "pending" | "running" | "completed" | "failed" | "cancelled"
+	startedAt: number
+	endedAt?: number
+	iterations?: number
+	toolCalls?: number
+	inputTokens?: number
+	outputTokens?: number
+	cost?: number
+	latestToolCall?: string
+	resultPreview?: string
+	error?: string
+}
+
+/** Full subagent run returned by `StateService.getSubagentRun` (drill-down). */
+export interface SubagentRunDetail extends SubagentRunSummary {
+	blocks?: Array<{ kind: "text" | "reasoning"; text: string }>
+	toolCallDetails?: Array<{
+		id: string
+		name: string
+		inputSummary?: string
+		outputSummary?: string
+		error?: string
+		durationMs?: number
+	}>
+	result?: string
 }
 
 /**
- * Merges the last full state snapshot with streaming partial messages.
- * A non-partial message always wins over a partial with the same `ts`.
+ * Merges the transcript with streaming partial messages, PRESERVING the
+ * transcript's order.
+ *
+ * The host's transcript array is the conversation order: a row is appended when
+ * it is created and updated in place afterwards, and `getTaskMessages` returns
+ * it in that order. Sorting by `ts` is the wrong model: `ts` is a message
+ * IDENTITY minted from a counter, and the moment any host code path mints one
+ * from the wall clock (or re-hydrates a transcript with fresh ids) the numbers
+ * stop ordering the conversation — a user prompt sorts past every reply. So the
+ * base order is kept verbatim; a partial replaces the row with the same `ts`
+ * when it is fresher, and a partial the transcript has not delivered yet goes
+ * to the tail, which is where the row being streamed right now belongs.
  */
 export function mergeMessages(base: ClineMessage[], partials: Record<number, ClineMessage>): ClineMessage[] {
-	const byTs = new Map<number, ClineMessage>()
-	for (const message of base) {
-		byTs.set(message.ts, message)
+	const rows = base.slice()
+	const indexByTs = new Map<number, number>()
+	for (let index = 0; index < rows.length; index++) {
+		indexByTs.set(rows[index].ts, index)
 	}
+	const unseen: ClineMessage[] = []
 	for (const partial of Object.values(partials)) {
-		const existing = byTs.get(partial.ts)
-		if (!existing || existing.partial) {
-			byTs.set(partial.ts, partial)
+		const index = indexByTs.get(partial.ts)
+		if (index === undefined) {
+			// Streamed row the transcript has not delivered yet.
+			unseen.push(partial)
+			continue
+		}
+		// A finalized row wins; between two partial copies the newer seq wins, so a
+		// late/replayed partial frame can never roll the text backwards.
+		const existing = rows[index]
+		if (existing.partial && (partial.seq ?? 0) >= (existing.seq ?? 0)) {
+			rows[index] = partial
 		}
 	}
-	return [...byTs.values()].sort((a, b) => a.ts - b.ts)
+	if (unseen.length === 0) {
+		return rows
+	}
+	// Unseen partials are all rows of the turn in flight: order them by freshness.
+	unseen.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.ts - b.ts)
+	return [...rows, ...unseen]
 }
 
-/** The ask the extension is currently blocked on, if any. */
-export function findPendingAsk(messages: ClineMessage[]): ClineMessage | undefined {
+/** Highest replica `seq` stamp in the transcript (0 when nothing is stamped). */
+export function maxMessageSeq(messages: ClineMessage[]): number {
+	let max = 0
+	for (const message of messages) {
+		const seq = message.seq ?? 0
+		if (seq > max) {
+			max = seq
+		}
+	}
+	return max
+}
+
+/**
+ * Merges transcript messages fetched from the host (getTaskMessages) into the
+ * local transcript by `ts`, keeping the fresher copy of each message and the
+ * order the host returned them in.
+ *
+ * Rows already held are updated in place; rows the host has that we do not are
+ * appended in fetch order, which is the order the host appended them — so the
+ * replica converges on the host's transcript order without ever re-sorting it.
+ *
+ * A fetched row that belongs to a different `epoch` than the one we hold is a
+ * different conversation (a restarted host, a new task): the fetched copy wins
+ * even when its seq is lower, because the counters restarted with it.
+ */
+export function mergeFetchedMessages(current: ClineMessage[], fetched: ClineMessage[]): ClineMessage[] {
+	if (fetched.length === 0) {
+		return current
+	}
+	const rows = current.slice()
+	const indexByTs = new Map<number, number>()
+	for (let index = 0; index < rows.length; index++) {
+		indexByTs.set(rows[index].ts, index)
+	}
+	for (const message of fetched) {
+		const index = indexByTs.get(message.ts)
+		if (index === undefined) {
+			indexByTs.set(message.ts, rows.length)
+			rows.push(message)
+			continue
+		}
+		const existing = rows[index]
+		const sameEpoch = (existing.epoch ?? 0) === (message.epoch ?? 0)
+		if (!sameEpoch || (message.seq ?? 0) >= (existing.seq ?? 0)) {
+			rows[index] = message
+		}
+	}
+	return rows
+}
+
+/**
+ * The ask the extension is currently blocked on, if any. Prefers the ask the
+ * host's `turnState` points at (`anchorTs`), then falls back to a non-partial
+ * ask at the tail of the transcript.
+ */
+export function findPendingAsk(messages: ClineMessage[], turnState?: TurnStateLike): ClineMessage | undefined {
+	if (
+		turnState &&
+		(turnState.phase === "awaiting_approval" || turnState.phase === "awaiting_followup" || turnState.phase === "error")
+	) {
+		const anchored =
+			turnState.anchorTs !== undefined ? messages.find((message) => message.ts === turnState.anchorTs) : undefined
+		if (anchored && anchored.type === "ask" && anchored.ask) {
+			return anchored
+		}
+	}
 	const last = messages[messages.length - 1]
 	if (last && last.type === "ask" && !last.partial && last.ask) {
 		return last
@@ -88,4 +267,514 @@ export function planForAsk(ask: string | undefined): AskActionPlan {
 		return { kind: "text" }
 	}
 	return { kind: "yesno", ...(BUTTON_LABELS[ask] ?? { yesLabel: "Yes", noLabel: "No" }) }
+}
+
+// ---------------------------------------------------------------------------
+// Payload parsers (the transcript stores JSON in `text` for most rows)
+// ---------------------------------------------------------------------------
+
+export interface ClineSayTool {
+	tool: string
+	path?: string
+	diff?: string
+	content?: string
+	regex?: string
+	filePattern?: string
+	readLineStart?: number
+	readLineEnd?: number
+	startLineNumbers?: number[]
+	operationIsLocatedInWorkspace?: boolean
+}
+
+export interface ClineApiReqInfo {
+	request?: string
+	tokensIn?: number
+	tokensOut?: number
+	cacheWrites?: number
+	cacheReads?: number
+	cost?: number
+	cancelReason?: string
+	streamingFailedMessage?: string
+}
+
+export type SubagentStatus = "pending" | "running" | "completed" | "failed"
+
+export interface SubagentStatusItem {
+	index: number
+	prompt: string
+	status: SubagentStatus
+	toolCalls: number
+	inputTokens: number
+	outputTokens: number
+	totalCost: number
+	contextTokens: number
+	contextWindow: number
+	contextUsagePercentage: number
+	latestToolCall?: string
+	result?: string
+	error?: string
+}
+
+export interface ClineSaySubagentStatus {
+	status: "running" | "completed" | "failed"
+	total: number
+	completed: number
+	successes: number
+	failures: number
+	toolCalls: number
+	inputTokens: number
+	outputTokens: number
+	contextWindow: number
+	maxContextTokens: number
+	maxContextUsagePercentage: number
+	items: SubagentStatusItem[]
+}
+
+/** `say:"subagent_usage"` payload. */
+export interface ClineSubagentUsageInfo {
+	source: string
+	tokensIn: number
+	tokensOut: number
+	cacheWrites?: number
+	cacheReads?: number
+	cost?: number
+}
+
+/** `say:"command"` uses this marker to separate the command from its output. */
+export const COMMAND_OUTPUT_MARKER = "\nOutput:"
+
+export function parseJson<T>(text: string | undefined | null): T | null {
+	if (!text) {
+		return null
+	}
+	try {
+		const parsed = JSON.parse(text) as unknown
+		return parsed && typeof parsed === "object" ? (parsed as T) : null
+	} catch {
+		return null
+	}
+}
+
+export function parseSayTool(message: ClineMessage): ClineSayTool | null {
+	const parsed = parseJson<ClineSayTool>(message.text)
+	return parsed && typeof parsed.tool === "string" ? parsed : null
+}
+
+export function parseApiReqInfo(message: ClineMessage): ClineApiReqInfo | null {
+	return parseJson<ClineApiReqInfo>(message.text)
+}
+
+export function parseSubagentStatus(message: ClineMessage): ClineSaySubagentStatus | null {
+	const parsed = parseJson<ClineSaySubagentStatus>(message.text)
+	return parsed && Array.isArray(parsed.items) ? parsed : null
+}
+
+export function parseSubagentPrompts(text: string | undefined): string[] {
+	const parsed = parseJson<{ prompts?: unknown }>(text)
+	if (!parsed || !Array.isArray(parsed.prompts)) {
+		return []
+	}
+	return parsed.prompts.filter((prompt): prompt is string => typeof prompt === "string")
+}
+
+export function parseCommandText(text: string | undefined): { command: string; output: string } {
+	if (!text) {
+		return { command: "", output: "" }
+	}
+	const markerIndex = text.indexOf(COMMAND_OUTPUT_MARKER)
+	if (markerIndex === -1) {
+		return { command: text, output: "" }
+	}
+	const command = text.slice(0, markerIndex)
+	const output = text.slice(markerIndex + COMMAND_OUTPUT_MARKER.length).replace(/^\n/, "")
+	return { command, output }
+}
+
+// ---------------------------------------------------------------------------
+// Diff parsing (ClineSayTool.diff uses SEARCH/REPLACE blocks)
+// ---------------------------------------------------------------------------
+
+export interface DiffLine {
+	kind: "add" | "remove" | "context" | "hunk"
+	text: string
+}
+
+const SEARCH_HEADER = "------- SEARCH"
+const REPLACE_DIVIDER = "======="
+const REPLACE_HEADER = "+++++++ REPLACE"
+
+export function parseDiff(diff: string | undefined): DiffLine[] {
+	if (!diff) {
+		return []
+	}
+	const out: DiffLine[] = []
+	let mode: "context" | "remove" | "add" = "context"
+	for (const line of diff.split("\n")) {
+		if (line.startsWith(SEARCH_HEADER)) {
+			mode = "remove"
+			continue
+		}
+		if (line.startsWith(REPLACE_HEADER)) {
+			mode = "add"
+			continue
+		}
+		if (line === REPLACE_DIVIDER) {
+			mode = "add"
+			continue
+		}
+		if (line.startsWith("@@")) {
+			out.push({ kind: "hunk", text: line })
+			continue
+		}
+		if (line.startsWith("+++") || line.startsWith("---")) {
+			continue
+		}
+		if (mode === "context" && (line.startsWith("+") || line.startsWith("-"))) {
+			// Unified-diff fallback (no SEARCH/REPLACE markers).
+			out.push({ kind: line.startsWith("+") ? "add" : "remove", text: line.slice(1) })
+			continue
+		}
+		out.push({ kind: mode, text: line })
+	}
+	return out
+}
+
+export function diffStats(lines: DiffLine[]): { adds: number; removes: number } {
+	let adds = 0
+	let removes = 0
+	for (const line of lines) {
+		if (line.kind === "add") {
+			adds++
+		} else if (line.kind === "remove") {
+			removes++
+		}
+	}
+	return { adds, removes }
+}
+
+/** `say:"compaction"` payload. */
+export interface ClineCompactionInfo {
+	status?: string
+	mode?: string
+	tokensBefore?: number
+	tokensAfter?: number
+	messagesBefore?: number
+	messagesAfter?: number
+}
+
+// ---------------------------------------------------------------------------
+// Aggregate derivations used by the Environment / Outputs panels
+// ---------------------------------------------------------------------------
+
+const FILE_TOOLS = new Set(["editedExistingFile", "newFileCreated", "fileDeleted"])
+
+export interface FileChange {
+	path: string
+	tool: string
+	adds: number
+	removes: number
+}
+
+/** Files created/edited/deleted in the transcript, most recent first. */
+export function filesTouched(messages: ClineMessage[]): FileChange[] {
+	const byPath = new Map<string, FileChange>()
+	for (const message of messages) {
+		if (message.say !== "tool" && message.ask !== "tool") {
+			continue
+		}
+		const tool = parseSayTool(message)
+		if (!tool || !tool.path || !FILE_TOOLS.has(tool.tool)) {
+			continue
+		}
+		const stats = diffStats(parseDiff(tool.diff))
+		const existing = byPath.get(tool.path)
+		byPath.set(tool.path, {
+			path: tool.path,
+			tool: tool.tool,
+			adds: (existing?.adds ?? 0) + stats.adds,
+			removes: (existing?.removes ?? 0) + stats.removes,
+		})
+	}
+	return [...byPath.values()].reverse()
+}
+
+export interface ApiReqTotals {
+	calls: number
+	tokensIn: number
+	tokensOut: number
+	cost: number
+}
+
+export function aggregateApiReqs(messages: ClineMessage[]): ApiReqTotals {
+	const totals: ApiReqTotals = { calls: 0, tokensIn: 0, tokensOut: 0, cost: 0 }
+	for (const message of messages) {
+		if (message.type !== "say" || message.say !== "api_req_started") {
+			continue
+		}
+		const info = parseApiReqInfo(message)
+		if (!info) {
+			continue
+		}
+		// Every api_req_started row IS one model call, even before the host stamps
+		// usage onto it — otherwise a finished call without cost data would sit in
+		// the divider as "Waiting for model…" forever.
+		totals.calls++
+		totals.tokensIn += info.tokensIn ?? 0
+		totals.tokensOut += info.tokensOut ?? 0
+		totals.cost += info.cost ?? 0
+	}
+	return totals
+}
+
+export function formatTokens(count: number | undefined): string {
+	const value = count ?? 0
+	if (value >= 1_000_000) {
+		return `${(value / 1_000_000).toFixed(1)}M`
+	}
+	if (value >= 1_000) {
+		return `${Math.round(value / 1_000)}k`
+	}
+	return `${value}`
+}
+
+export function formatCost(cost: number | undefined): string {
+	const value = cost ?? 0
+	if (value === 0) {
+		return "$0"
+	}
+	if (value < 0.01) {
+		return `$${value.toFixed(4)}`
+	}
+	return `$${value.toFixed(2)}`
+}
+
+export function formatDuration(ms: number): string {
+	if (ms < 1000) {
+		return `${Math.max(0, Math.round(ms))}ms`
+	}
+	const totalSeconds = Math.round(ms / 1000)
+	if (totalSeconds < 60) {
+		return `${totalSeconds}s`
+	}
+	const minutes = Math.floor(totalSeconds / 60)
+	const seconds = totalSeconds % 60
+	if (minutes < 60) {
+		return `${minutes}m ${String(seconds).padStart(2, "0")}s`
+	}
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+/** Best-effort model label from the (redacted) api configuration. */
+export function modelLabel(state: ExtensionState | null | undefined): string | undefined {
+	const config = state?.apiConfiguration
+	if (!config) {
+		return undefined
+	}
+	for (const [key, value] of Object.entries(config)) {
+		if (typeof value === "string" && value && /model(id|name)$/i.test(key)) {
+			return value
+		}
+	}
+	return undefined
+}
+
+export function providerLabel(state: ExtensionState | null | undefined): string | undefined {
+	const provider = state?.apiConfiguration?.apiProvider
+	return typeof provider === "string" && provider ? provider : undefined
+}
+
+// ---------------------------------------------------------------------------
+// Agent map derivation (transcript fallback + live registry)
+// ---------------------------------------------------------------------------
+
+export interface AgentRunItem {
+	index: number
+	prompt: string
+	status: SubagentStatus
+	toolCalls: number
+	inputTokens: number
+	outputTokens: number
+	totalCost: number
+	contextTokens: number
+	contextWindow: number
+	latestToolCall?: string
+	result?: string
+	error?: string
+}
+
+export interface AgentRun {
+	key: string
+	startedAt: number
+	updatedAt: number
+	status: "running" | "completed" | "failed"
+	items: AgentRunItem[]
+}
+
+/**
+ * Rebuilds subagent batches from the transcript (`use_subagents` starts a batch,
+ * `subagent` updates its items). Used when the extension does not publish
+ * `subagentRuns` (older hosts) and as the remote UI's offline view.
+ */
+export function deriveAgentRuns(messages: ClineMessage[]): AgentRun[] {
+	const runs: AgentRun[] = []
+	let current: AgentRun | undefined
+	for (const message of messages) {
+		if (message.type !== "say") {
+			continue
+		}
+		if (message.say === "use_subagents") {
+			const prompts = parseSubagentPrompts(message.text)
+			current = {
+				key: `batch-${message.ts}`,
+				startedAt: message.ts,
+				updatedAt: message.ts,
+				status: "running",
+				items: prompts.map((prompt, index) => ({
+					index: index + 1,
+					prompt,
+					status: "pending",
+					toolCalls: 0,
+					inputTokens: 0,
+					outputTokens: 0,
+					totalCost: 0,
+					contextTokens: 0,
+					contextWindow: 0,
+				})),
+			}
+			runs.push(current)
+			continue
+		}
+		if (message.say !== "subagent") {
+			continue
+		}
+		const status = parseSubagentStatus(message)
+		if (!status) {
+			continue
+		}
+		if (!current) {
+			current = {
+				key: `batch-${message.ts}`,
+				startedAt: message.ts,
+				updatedAt: message.ts,
+				status: "running",
+				items: [],
+			}
+			runs.push(current)
+		}
+		current.updatedAt = Math.max(current.updatedAt, message.ts)
+		current.status = status.status
+		current.items = status.items.map((item) => ({
+			index: item.index,
+			prompt: item.prompt,
+			status: item.status,
+			toolCalls: item.toolCalls,
+			inputTokens: item.inputTokens,
+			outputTokens: item.outputTokens,
+			totalCost: item.totalCost,
+			contextTokens: item.contextTokens,
+			contextWindow: item.contextWindow,
+			latestToolCall: item.latestToolCall,
+			result: item.result,
+			error: item.error,
+		}))
+	}
+	return runs
+}
+
+/** Flattens transcript-derived runs into the same summary shape as the live registry. */
+export function agentRunsFromTranscript(messages: ClineMessage[]): SubagentRunSummary[] {
+	const summaries: SubagentRunSummary[] = []
+	for (const run of deriveAgentRuns(messages)) {
+		for (const item of run.items) {
+			summaries.push({
+				id: `${run.key}-${item.index}`,
+				toolName: "subagent",
+				name: "subagent",
+				prompt: item.prompt,
+				status: item.status,
+				startedAt: run.startedAt,
+				endedAt: item.status === "completed" || item.status === "failed" ? run.updatedAt : undefined,
+				toolCalls: item.toolCalls,
+				inputTokens: item.inputTokens,
+				outputTokens: item.outputTokens,
+				cost: item.totalCost,
+				latestToolCall: item.latestToolCall,
+				resultPreview: item.result,
+				error: item.error,
+			})
+		}
+	}
+	return summaries
+}
+
+/** Prefers the live registry summaries; falls back to the transcript when absent. */
+export function agentRuns(state: ExtensionState | null | undefined, messages: ClineMessage[]): SubagentRunSummary[] {
+	if (state?.subagentRuns && state.subagentRuns.length > 0) {
+		return state.subagentRuns
+	}
+	return agentRunsFromTranscript(messages)
+}
+
+/** Enabled auto-approval action labels (empty means every action asks first). */
+export function autoApprovalChips(state: ExtensionState | null | undefined): string[] {
+	const actions = state?.autoApprovalSettings?.actions
+	if (!actions) {
+		return []
+	}
+	const chips: string[] = []
+	if (actions.readFiles) {
+		chips.push("read")
+	}
+	if (actions.editFiles) {
+		chips.push("edit")
+	}
+	if (actions.executeSafeCommands) {
+		chips.push("commands")
+	}
+	if (actions.useBrowser) {
+		chips.push("browser")
+	}
+	if (actions.useMcp) {
+		chips.push("MCP")
+	}
+	return chips
+}
+
+/** True when the transcript ends on a completion result. */
+export function isTaskComplete(messages: ClineMessage[]): boolean {
+	const last = messages[messages.length - 1]
+	if (!last) {
+		return false
+	}
+	const kind = last.type === "ask" ? last.ask : last.say
+	return kind === "completion_result" || kind === "plan_completion_result"
+}
+
+/** True while the model is working (a task exists, nothing is waiting on us, not finished). */
+export function isTaskRunning(messages: ClineMessage[], hasActiveTask: boolean): boolean {
+	return hasActiveTask && !findPendingAsk(messages) && !isTaskComplete(messages)
+}
+
+/**
+ * True while the agent is working on the turn, used to show the Stop button.
+ * The host's authoritative `turnState` wins when present (SDK hosts): a finished
+ * answer ends the turn with `phase: "completed"` / `"awaiting_followup"` /
+ * `"idle"` even when the transcript tail is not a completion row, so Stop no
+ * longer lingers after the reply. Classic/legacy hosts fall back to the tail
+ * heuristic.
+ */
+export function isTurnRunning(
+	state: ExtensionState | null | undefined,
+	messages: ClineMessage[],
+	hasActiveTask: boolean,
+): boolean {
+	const phase = state?.turnState?.phase
+	if (phase) {
+		return phase === "streaming"
+	}
+	return isTaskRunning(messages, hasActiveTask)
+}
+
+export function isAgentRunning(status: SubagentRunSummary["status"]): boolean {
+	return status === "pending" || status === "running"
 }

@@ -11,7 +11,10 @@
  *  - anything that opens editors, diffs, terminals or external UIs on the host
  */
 const ALLOWED_RPCS: Readonly<Record<string, readonly string[]>> = {
-	"cline.StateService": ["subscribeToState", "getLatestState", "togglePlanActModeProto"],
+	// getTaskMessages is the incremental transcript sync the remote UI uses instead of
+	// receiving `clineMessages` inside every State snapshot (the bridge strips any inline
+	// transcript from State frames; see state-frame.ts).
+	"cline.StateService": ["subscribeToState", "getLatestState", "getTaskMessages", "getSubagentRun", "togglePlanActModeProto"],
 	"cline.TaskService": [
 		"newTask",
 		"askResponse",

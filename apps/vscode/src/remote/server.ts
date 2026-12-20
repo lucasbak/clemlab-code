@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import https from "node:https"
+import os from "node:os"
+import path from "node:path"
 import type { Duplex } from "node:stream"
 import { type RawData, WebSocket, WebSocketServer } from "ws"
 import type { Controller } from "@/core/controller/index"
@@ -17,15 +19,64 @@ import {
 	parsePairRequest,
 	REMOTE_MAX_FRAME_BYTES,
 	REMOTE_MAX_PAIR_BODY_BYTES,
+	REMOTE_MAX_UPLOAD_BYTES,
 	REMOTE_PROTOCOL_VERSION,
 	type RemoteServerMessage,
+	type UploadResponse,
 } from "./protocol"
+import { sanitizeStateFrame } from "./state-frame"
 import { readStaticUiFile } from "./static-ui"
+import { storeUpload } from "./uploads"
 
 const HELLO_TIMEOUT_MS = 10_000
 const HEARTBEAT_INTERVAL_MS = 30_000
 /** App-specific WebSocket close code used for auth failures. */
 const CLOSE_UNAUTHORIZED = 4401
+/**
+ * Bytes a socket may have buffered before it is treated as a stalled consumer
+ * and dropped. `ws.send()` queues in memory without bound, so this is the only
+ * thing keeping a slow remote client from pinning state snapshots in the
+ * extension host heap.
+ */
+const MAX_BUFFERED_BYTES = 2 * 1024 * 1024
+/**
+ * How long `start()` keeps retrying while the port is still bound. After a window
+ * reload the previous extension host can take a moment to exit; retrying avoids
+ * forcing the user to re-run "Arm Remote Control" by hand. 35 s covers the worst
+ * case of a host running an older build, whose `stop()` could wait out the 30 s
+ * WebSocket close timeout before closing the listener.
+ */
+const DEFAULT_PORT_RETRY_MS = 35_000
+const DEFAULT_PORT_RETRY_INTERVAL_MS = 500
+const MAX_PORT_RETRY_INTERVAL_MS = 2_000
+/** Upper bound for `stop()` waiting on socket shutdown (the listener is already closed). */
+const STOP_GRACE_MS = 1_000
+
+function errorCode(error: unknown): string | undefined {
+	if (typeof error !== "object" || error === null || !("code" in error)) {
+		return undefined
+	}
+	const code = (error as { code?: unknown }).code
+	return typeof code === "string" ? code : undefined
+}
+
+/** Resolves `promise`, or after `ms`, whichever comes first (never rejects). */
+function withTimeout(promise: Promise<void>, ms: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		const timer = setTimeout(resolve, ms)
+		timer.unref?.()
+		void promise.then(
+			() => {
+				clearTimeout(timer)
+				resolve()
+			},
+			() => {
+				clearTimeout(timer)
+				resolve()
+			},
+		)
+	})
+}
 
 export interface RemoteBridgeConfig {
 	host: string
@@ -58,6 +109,8 @@ export interface RemoteBridgeDeps {
 	audit: RemoteAuditLog
 	serverVersion: string
 	onStatusChanged?: () => void
+	/** Where files uploaded from a paired device are stored (defaults to a temp dir). */
+	uploadsDir?: string
 	/** Certificate hot-reload tuning; tests use a short interval instead of the 15 s default. */
 	certWatchOptions?: { intervalMs?: number; debounceMs?: number }
 }
@@ -67,6 +120,18 @@ export interface RemoteBridgeStatus {
 	host?: string
 	port?: number
 	connectedDevices: number
+}
+
+export interface RemoteBridgeStartOptions {
+	/**
+	 * Total time to keep retrying while the port is still bound by another process
+	 * (e.g. the previous extension host after a window reload). Default 35 s.
+	 */
+	portRetryMs?: number
+	/** Initial delay between retries (default 500 ms); backs off up to 2 s. */
+	portRetryIntervalMs?: number
+	/** Called every time a retry is scheduled, so the caller can surface progress. */
+	onWaitingForPort?: (info: { port: number; attempt: number; elapsedMs: number }) => void
 }
 
 interface SocketState {
@@ -113,6 +178,35 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> 
 	})
 }
 
+/** Reads a raw body with a hard size cap (uploads are binary, not JSON). */
+function readRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		let size = 0
+		const chunks: Buffer[] = []
+		req.on("data", (chunk: Buffer) => {
+			size += chunk.length
+			if (size > maxBytes) {
+				reject(new Error(`File is larger than ${Math.floor(maxBytes / (1024 * 1024))} MB`))
+				req.destroy()
+				return
+			}
+			chunks.push(chunk)
+		})
+		req.on("end", () => resolve(Buffer.concat(chunks)))
+		req.on("error", reject)
+	})
+}
+
+/** Extracts the device token from an `Authorization: Bearer …` header. */
+function bearerToken(header: string | string[] | undefined): string | undefined {
+	const value = Array.isArray(header) ? header[0] : header
+	if (!value) {
+		return undefined
+	}
+	const match = /^Bearer\s+(.+)$/i.exec(value.trim())
+	return match?.[1]?.trim() || undefined
+}
+
 /** Short, loggable excerpt of the prompt/approval carried by a request, if any. */
 function promptExcerpt(request: GrpcRequest): string | undefined {
 	const message = request.message as { text?: string; response_type?: string } | undefined
@@ -138,6 +232,7 @@ export class RemoteBridge {
 	private heartbeat?: NodeJS.Timeout
 	private config?: RemoteBridgeConfig
 	private certWatcher?: CertWatcher
+	private starting?: Promise<void>
 
 	constructor(private readonly deps: RemoteBridgeDeps) {}
 
@@ -150,9 +245,39 @@ export class RemoteBridge {
 		}
 	}
 
-	async start(config: RemoteBridgeConfig): Promise<void> {
+	async start(config: RemoteBridgeConfig, options: RemoteBridgeStartOptions = {}): Promise<void> {
+		while (this.starting) {
+			// Another arm is in flight (auto re-arm racing the command): wait for it, then
+			// re-check below whether it already satisfied this request.
+			await this.starting.catch(() => {})
+		}
+		const attempt = this.startInternal(config, options)
+		this.starting = attempt
+		try {
+			await attempt
+		} finally {
+			if (this.starting === attempt) {
+				this.starting = undefined
+			}
+		}
+	}
+
+	private async startInternal(config: RemoteBridgeConfig, options: RemoteBridgeStartOptions): Promise<void> {
 		if (this.server) {
-			throw new Error("Remote bridge is already armed")
+			const current = this.config
+			const sameConfig =
+				current !== undefined &&
+				current.host === config.host &&
+				current.port === config.port &&
+				current.certPath === config.certPath &&
+				current.keyPath === config.keyPath &&
+				current.uiDir === config.uiDir
+			if (sameConfig) {
+				// Idempotent: auto-arm can race a manual arm, and the command may be run twice.
+				return
+			}
+			// Different settings (e.g. a new port): restart with the new config.
+			await this.stop()
 		}
 		if (!config.certPath || !config.keyPath) {
 			throw new Error(
@@ -178,19 +303,7 @@ export class RemoteBridge {
 			})
 		})
 
-		await new Promise<void>((resolve, reject) => {
-			const onError = (error: Error) => {
-				server.off("listening", onListening)
-				reject(error)
-			}
-			const onListening = () => {
-				server.off("error", onError)
-				resolve()
-			}
-			server.once("error", onError)
-			server.once("listening", onListening)
-			server.listen(config.port, config.host)
-		})
+		await this.listenWithRetry(server, wss, config, options)
 
 		this.server = server
 		this.wss = wss
@@ -208,6 +321,68 @@ export class RemoteBridge {
 		this.deps.onStatusChanged?.()
 	}
 
+	/**
+	 * Binds the listener, retrying while the port is still held. The usual cause is
+	 * the previous extension host exiting after a window reload: VS Code starts the
+	 * new host before the old one has released the socket, so failing on the first
+	 * EADDRINUSE would force a manual retry.
+	 */
+	private async listenWithRetry(
+		server: https.Server,
+		wss: WebSocketServer,
+		config: RemoteBridgeConfig,
+		options: RemoteBridgeStartOptions,
+	): Promise<void> {
+		const retryMs = Math.max(0, options.portRetryMs ?? DEFAULT_PORT_RETRY_MS)
+		const baseInterval = Math.max(10, options.portRetryIntervalMs ?? DEFAULT_PORT_RETRY_INTERVAL_MS)
+		const startedAt = Date.now()
+		const deadline = startedAt + retryMs
+		let attempt = 0
+
+		for (;;) {
+			try {
+				await new Promise<void>((resolve, reject) => {
+					const onError = (error: Error) => {
+						server.off("listening", onListening)
+						reject(error)
+					}
+					const onListening = () => {
+						server.off("error", onError)
+						resolve()
+					}
+					server.once("error", onError)
+					server.once("listening", onListening)
+					server.listen(config.port, config.host)
+				})
+				return
+			} catch (error) {
+				const code = errorCode(error)
+				if (code !== "EADDRINUSE" || Date.now() >= deadline) {
+					// Release the half-built server so a later attempt starts clean.
+					try {
+						wss.close()
+					} catch {
+						// already closed
+					}
+					if (code === "EADDRINUSE") {
+						const waited = Math.round((Date.now() - startedAt) / 1000)
+						throw new Error(
+							`Port ${config.port} is still in use after ${waited}s. Another VS Code window may have remote control armed, or another process is using the port. Disarm the other window or set 'clemlab-code.remote.port' to a free port.`,
+							{ cause: error },
+						)
+					}
+					throw error
+				}
+				attempt += 1
+				options.onWaitingForPort?.({ port: config.port, attempt, elapsedMs: Date.now() - startedAt })
+				const delayMs = Math.min(baseInterval * attempt, MAX_PORT_RETRY_INTERVAL_MS)
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, delayMs)
+				})
+			}
+		}
+	}
+
 	async stop(): Promise<void> {
 		if (this.heartbeat) {
 			clearInterval(this.heartbeat)
@@ -217,29 +392,41 @@ export class RemoteBridge {
 			this.certWatcher.close()
 			this.certWatcher = undefined
 		}
-		for (const ws of this.sockets.keys()) {
-			try {
-				ws.close(1001, "bridge disarmed")
-			} catch {
-				// socket already gone
-			}
-		}
-		this.sockets.clear()
-
-		const wss = this.wss
-		this.wss = undefined
-		if (wss) {
-			await new Promise<void>((resolve) => wss.close(() => resolve()))
-		}
 
 		const server = this.server
 		this.server = undefined
 		this.config = undefined
-		if (server) {
-			await new Promise<void>((resolve) => {
-				server.close(() => resolve())
-				server.closeAllConnections?.()
-			})
+		const wss = this.wss
+		this.wss = undefined
+		const sockets = [...this.sockets.keys()]
+		this.sockets.clear()
+
+		// Close the listening socket FIRST. `wss.close()` waits for the peer's close
+		// handshake, and `ws` only gives up after 30 s — which is how long a window
+		// reload used to keep the port bound while a suspended phone never answered.
+		// `server.close()` releases the port synchronously; the callback only waits
+		// for in-flight connections.
+		const closed = server ? new Promise<void>((resolve) => server.close(() => resolve())) : undefined
+		// Node >= 18.2: destroy keep-alive connections so `close()` can finish now.
+		server?.closeAllConnections?.()
+
+		for (const ws of sockets) {
+			// `terminate()` destroys the TCP socket immediately; `close()` would wait
+			// up to 30 s for a close frame that a backgrounded phone may never send.
+			// Upgraded sockets are detached from the HTTP server, so `close()` would
+			// otherwise wait on them even after `closeAllConnections()`.
+			try {
+				ws.terminate()
+			} catch {
+				// socket already gone
+			}
+		}
+		if (closed) {
+			await withTimeout(closed, STOP_GRACE_MS)
+		}
+
+		if (wss) {
+			await withTimeout(new Promise<void>((resolve) => wss.close(() => resolve())), STOP_GRACE_MS)
 		}
 
 		Logger.info("[Remote] Bridge disarmed")
@@ -266,6 +453,10 @@ export class RemoteBridge {
 			const message = error instanceof Error ? error.message : String(error)
 			Logger.error(`[Remote] Failed to reload TLS certificate (keeping the previous one): ${message}`)
 		}
+	}
+
+	private uploadsDir(): string {
+		return this.deps.uploadsDir ?? path.join(os.tmpdir(), "clemlab-remote-uploads")
 	}
 
 	private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -330,6 +521,61 @@ export class RemoteBridge {
 			return
 		}
 
+		// File uploads from a paired device. The file lands on the host's disk
+		// (where the extension and the SDK run) and the response carries the
+		// absolute path to hand to the SDK as `files`; images also come back as a
+		// data URL so the UI can preview them and send them as `images`.
+		if (pathname === "/upload" && req.method === "POST") {
+			const token = bearerToken(req.headers.authorization)
+			const device = token ? await this.deps.devices.verify(token) : undefined
+			if (!device) {
+				await this.deps.audit.write("upload_denied", { remoteAddress: req.socket.remoteAddress })
+				sendJson(401, { error: "unauthorized", message: "Pair this device before uploading files" })
+				return
+			}
+			let body: Buffer
+			try {
+				body = await readRawBody(req, REMOTE_MAX_UPLOAD_BYTES)
+			} catch (error) {
+				sendJson(413, { error: "too_large", message: error instanceof Error ? error.message : "Upload failed" })
+				return
+			}
+			if (body.length === 0) {
+				sendJson(400, { error: "bad_request", message: "Empty upload" })
+				return
+			}
+			const headerName = req.headers["x-file-name"]
+			let requestedName: string | undefined
+			if (typeof headerName === "string") {
+				try {
+					requestedName = decodeURIComponent(headerName)
+				} catch {
+					// Malformed percent-encoding: fall back to the raw header; sanitizeUploadName cleans it.
+					requestedName = headerName
+				}
+			} else {
+				requestedName = new URL(req.url ?? "/", "https://localhost").searchParams.get("name") || undefined
+			}
+			try {
+				const stored: UploadResponse = await storeUpload({
+					dir: this.uploadsDir(),
+					name: requestedName,
+					body,
+					mime: typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined,
+				})
+				await this.deps.audit.write("upload", {
+					deviceId: device.id,
+					name: stored.name,
+					size: stored.size,
+				})
+				sendJson(200, stored)
+			} catch (error) {
+				Logger.error(`[Remote] Upload failed: ${error instanceof Error ? error.message : String(error)}`)
+				sendJson(500, { error: "internal_error", message: "Could not store the uploaded file" })
+			}
+			return
+		}
+
 		// Static remote UI (built bundle). Same origin as /pair and /rpc, so the
 		// browser client needs no CORS handling and can derive its URLs.
 		if (req.method === "GET" && this.config?.uiDir) {
@@ -366,7 +612,7 @@ export class RemoteBridge {
 
 		const helloTimer = setTimeout(() => {
 			if (!state.authenticated) {
-				this.send(ws, { type: "error", code: "unauthorized", message: "No hello received" })
+				void this.send(ws, { type: "error", code: "unauthorized", message: "No hello received" })
 				ws.close(CLOSE_UNAUTHORIZED, "hello timeout")
 			}
 		}, HELLO_TIMEOUT_MS)
@@ -402,20 +648,20 @@ export class RemoteBridge {
 	private async handleMessage(ws: WebSocket, state: SocketState, raw: string): Promise<void> {
 		const message = parseClientMessage(raw)
 		if (!message) {
-			this.send(ws, { type: "error", code: "bad_request", message: "Invalid message" })
+			void this.send(ws, { type: "error", code: "bad_request", message: "Invalid message" })
 			return
 		}
 
 		if (!state.authenticated) {
 			if (message.type !== "hello") {
-				this.send(ws, { type: "error", code: "unauthorized", message: "Authenticate with hello first" })
+				void this.send(ws, { type: "error", code: "unauthorized", message: "Authenticate with hello first" })
 				ws.close(CLOSE_UNAUTHORIZED, "unauthenticated")
 				return
 			}
 			const device = await this.deps.devices.verify(message.token)
 			if (!device) {
 				await this.deps.audit.write("auth_failed", { remoteAddress: state.remoteAddress })
-				this.send(ws, { type: "error", code: "unauthorized", message: "Unknown device token" })
+				void this.send(ws, { type: "error", code: "unauthorized", message: "Unknown device token" })
 				ws.close(CLOSE_UNAUTHORIZED, "invalid token")
 				return
 			}
@@ -428,7 +674,7 @@ export class RemoteBridge {
 				deviceName: device.name,
 				remoteAddress: state.remoteAddress,
 			})
-			this.send(ws, {
+			void this.send(ws, {
 				type: "welcome",
 				protocolVersion: REMOTE_PROTOCOL_VERSION,
 				deviceId: device.id,
@@ -441,10 +687,10 @@ export class RemoteBridge {
 
 		switch (message.type) {
 			case "ping":
-				this.send(ws, { type: "pong" })
+				void this.send(ws, { type: "pong" })
 				return
 			case "hello":
-				this.send(ws, { type: "error", code: "bad_request", message: "Already authenticated" })
+				void this.send(ws, { type: "error", code: "bad_request", message: "Already authenticated" })
 				return
 			case "grpc_request_cancel": {
 				const cancel = message.grpc_request_cancel
@@ -467,7 +713,7 @@ export class RemoteBridge {
 				method: request.method,
 				requestId: request.request_id,
 			})
-			this.send(ws, {
+			void this.send(ws, {
 				type: "grpc_response",
 				grpc_response: {
 					error: `RPC not allowed from remote: ${request.service}.${request.method}`,
@@ -489,7 +735,7 @@ export class RemoteBridge {
 		})
 
 		const respondWithError = (error: unknown) => {
-			this.send(ws, {
+			void this.send(ws, {
 				type: "grpc_response",
 				grpc_response: {
 					error: error instanceof Error ? error.message : String(error),
@@ -522,21 +768,72 @@ export class RemoteBridge {
 			if (!grpcResponse) {
 				return false
 			}
-			return this.send(ws, { type: "grpc_response", grpc_response: grpcResponse })
+			// A remote client never receives the transcript inline: it fetches it with
+			// StateService.getTaskMessages (see state-frame.ts).
+			const safeResponse = sanitizeStateFrame(grpcResponse)
+			return this.send(ws, { type: "grpc_response", grpc_response: safeResponse })
 		}
 	}
 
-	private send(ws: WebSocket, message: RemoteServerMessage): boolean {
+	/**
+	 * Send one frame to a socket.
+	 *
+	 * Backpressure: `ws.send()` only queues into the socket's in-memory buffer and
+	 * returns immediately, so resolving on the callback is what makes the host's
+	 * state-push coalescer (CoalescingStream in subscribeToState) actually wait for
+	 * this consumer to drain — without it `inFlight` is always false and a slow
+	 * remote client accumulates one queued snapshot per push. A socket whose
+	 * buffer already exceeds MAX_BUFFERED_BYTES is dropped as a slow consumer.
+	 */
+	private send(ws: WebSocket, message: RemoteServerMessage): Promise<boolean> {
 		if (ws.readyState !== WebSocket.OPEN) {
-			return false
+			return Promise.resolve(false)
 		}
+		const buffered = typeof ws.bufferedAmount === "number" ? ws.bufferedAmount : 0
+		if (buffered > MAX_BUFFERED_BYTES) {
+			Logger.warn(`[Remote] Dropping slow consumer with ${buffered} bytes buffered`)
+			this.dropSlowConsumer(ws)
+			return Promise.resolve(false)
+		}
+		let data: string
 		try {
-			ws.send(JSON.stringify(message))
-			return true
+			data = JSON.stringify(message)
 		} catch (error) {
-			Logger.warn(`[Remote] Failed to send frame: ${error instanceof Error ? error.message : String(error)}`)
-			return false
+			Logger.warn(`[Remote] Failed to serialize frame: ${error instanceof Error ? error.message : String(error)}`)
+			return Promise.resolve(false)
 		}
+		return new Promise<boolean>((resolve) => {
+			try {
+				ws.send(data, (error?: Error) => {
+					if (error) {
+						Logger.warn(`[Remote] Failed to send frame: ${error.message}`)
+						resolve(false)
+					} else {
+						resolve(true)
+					}
+				})
+			} catch (error) {
+				Logger.warn(`[Remote] Failed to send frame: ${error instanceof Error ? error.message : String(error)}`)
+				resolve(false)
+			}
+		})
+	}
+
+	/** Close a socket that cannot keep up; the close handler cleans up its state. */
+	private dropSlowConsumer(ws: WebSocket): void {
+		try {
+			ws.close(1013, "slow consumer")
+		} catch {
+			// socket already gone
+		}
+		const timer = setTimeout(() => {
+			try {
+				ws.terminate()
+			} catch {
+				// ignore
+			}
+		}, 1_000)
+		timer.unref?.()
 	}
 
 	private runHeartbeat(): void {

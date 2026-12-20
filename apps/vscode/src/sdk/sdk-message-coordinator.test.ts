@@ -51,6 +51,24 @@ describe("SdkMessageCoordinator", () => {
 		expect(listener).toHaveBeenCalledWith(messages, event)
 	})
 
+	it("mints transcript ts from the shared minter so rows share one ordering space", () => {
+		const minter = new MessageIdMinter(1_700_000_000_000, 1)
+		const coordinator = new SdkMessageCoordinator({ getTask: () => undefined, getMinter: () => minter })
+
+		const first = coordinator.nextTs()
+		const second = coordinator.nextTs()
+
+		expect(second).toBe(first + 1)
+		// Well below the wall clock: a row minted from Date.now() would sort after
+		// millions of not-yet-existing rows and jump to the end of the transcript.
+		expect(first).toBeLessThan(Date.now() - 1_000)
+	})
+
+	it("falls back to the clock when no minter is wired", () => {
+		const coordinator = new SdkMessageCoordinator({ getTask: () => undefined })
+		expect(coordinator.nextTs()).toBeGreaterThan(1_600_000_000_000)
+	})
+
 	it("finalizes partial messages and marks the last open API request as cancelled", () => {
 		const coordinator = new SdkMessageCoordinator({ getTask: () => undefined })
 		const finalized = coordinator.finalizeMessagesForSave([

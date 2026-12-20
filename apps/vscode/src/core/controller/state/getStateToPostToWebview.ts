@@ -14,6 +14,7 @@ import { featureFlagsService } from "@/services/feature-flags"
 import { getDistinctId } from "@/services/logging/distinctId"
 import { getExtensionVariant } from "@/services/telemetry/rollout-metadata"
 import { getLatestAnnouncementId } from "@/utils/announcements"
+import { estimateTranscriptBytes } from "./state-envelope"
 
 /**
  * Builds the ExtensionState object to push to the webview.
@@ -30,6 +31,12 @@ export async function getStateToPostToWebview(controller: {
 	checkpointRestoreInput?: ExtensionState["checkpointRestoreInput"]
 	isRemoteConfigAvailable?: boolean
 	currentRemoteConfigRevision?: number
+	/**
+	 * When set, the transcript is only inlined if its estimated size is at most this
+	 * many bytes; otherwise `clineMessages` is left empty and the snapshot carries
+	 * `messagesOmitted` + `messageCount` so clients fetch it via getTaskMessages.
+	 */
+	inlineMessageBudgetBytes?: number
 }): Promise<ExtensionState> {
 	const stateManager = controller.stateManager
 
@@ -81,7 +88,13 @@ export async function getStateToPostToWebview(controller: {
 	const currentTaskItem = controller.task?.taskId
 		? (taskHistory || []).find((item: any) => item.id === controller.task?.taskId)
 		: undefined
-	const clineMessages = [...(controller.task?.messageStateHandler?.getClineMessages?.() || [])]
+	const allClineMessages = controller.task?.messageStateHandler?.getClineMessages?.() || []
+	// Decide whether the transcript can be inlined BEFORE copying/serializing it:
+	// for a long session the transcript is the multi-megabyte part of the snapshot.
+	const transcriptBytes = estimateTranscriptBytes(allClineMessages)
+	const omitMessages =
+		controller.inlineMessageBudgetBytes !== undefined && transcriptBytes > controller.inlineMessageBudgetBytes
+	const clineMessages = omitMessages ? [] : [...allClineMessages]
 	const checkpointRestoreInput = controller.checkpointRestoreInput
 
 	const processedTaskHistory = (taskHistory || [])
@@ -117,6 +130,7 @@ export async function getStateToPostToWebview(controller: {
 		clineProviderStage: featureFlagsService.getClineProviderStage(),
 		currentTaskItem,
 		clineMessages,
+		...(omitMessages ? { messagesOmitted: true, messageCount: allClineMessages.length } : {}),
 		checkpointRestoreInput,
 		autoApprovalSettings,
 		browserSettings,

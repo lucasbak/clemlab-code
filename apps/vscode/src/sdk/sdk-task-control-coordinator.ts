@@ -2,7 +2,7 @@ import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
 import type { SdkTaskHistory } from "./sdk-task-history"
@@ -107,7 +107,7 @@ export class SdkTaskControlCoordinator {
 		this.options.sessions.setRunning(false)
 
 		const resumeMessage: ClineMessage = {
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "ask",
 			ask: "resume_task",
 			text: "",
@@ -303,7 +303,7 @@ export class SdkTaskControlCoordinator {
 		const resumeAsk = sessionStatus === "completed" ? "resume_completed_task" : "resume_task"
 		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
 		cleanedMessages.push({
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "ask",
 			ask: resumeAsk,
 			text: "",

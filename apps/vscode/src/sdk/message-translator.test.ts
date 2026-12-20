@@ -4541,6 +4541,94 @@ describe("tool display paths are relativized to the cwd", () => {
 	})
 })
 
+describe("configured-agent subagent tools (subagent_*)", () => {
+	const toolStart = (state: MessageTranslatorState, toolName: string, toolCallId: string, input: Record<string, unknown>) =>
+		translateSessionEvent(
+			{
+				type: "agent_event",
+				payload: {
+					sessionId: "session-1",
+					event: {
+						type: "content_start",
+						contentType: "tool",
+						toolName,
+						toolCallId,
+						input,
+						agentId: "lead",
+						parentAgentId: null,
+					} as AgentEvent,
+				},
+			},
+			state,
+		)
+
+	const toolEnd = (state: MessageTranslatorState, toolName: string, toolCallId: string, output: Record<string, unknown>) =>
+		translateSessionEvent(
+			{
+				type: "agent_event",
+				payload: {
+					sessionId: "session-1",
+					event: {
+						type: "content_end",
+						contentType: "tool",
+						toolName,
+						toolCallId,
+						output,
+						agentId: "lead",
+						parentAgentId: null,
+					} as AgentEvent,
+				},
+			},
+			state,
+		)
+
+	it("renders a configured-agent tool with the subagent UI instead of a generic tool row", () => {
+		const state = new MessageTranslatorState()
+
+		const start = toolStart(state, "subagent_quick", "sub-1", { prompt: "Rename foo to bar" })
+		expect(start.messages.some((m) => m.say === "tool")).toBe(false)
+		const promptsRow = start.messages.find((m) => m.say === "use_subagents")
+		expect(promptsRow).toBeDefined()
+		// Configured-agent tools take `{ prompt }` rather than spawn_agent's `{ task }`.
+		expect(JSON.parse(promptsRow?.text ?? "{}")).toEqual({ prompts: ["Rename foo to bar"] })
+
+		const end = toolEnd(state, "subagent_quick", "sub-1", { text: "Renamed foo to bar" })
+		const statusRow = end.messages.find((m) => m.say === "subagent")
+		expect(statusRow).toBeDefined()
+		expect(statusRow?.partial).toBe(false)
+		const status = JSON.parse(statusRow?.text ?? "{}")
+		expect(status.status).toBe("completed")
+		expect(status.items[0].prompt).toBe("Rename foo to bar")
+		expect(status.items[0].status).toBe("completed")
+		expect(end.messages.some((m) => m.say === "subagent_usage")).toBe(true)
+	})
+
+	it("aggregates parallel configured-agent calls into one live status row", () => {
+		const state = new MessageTranslatorState()
+
+		toolStart(state, "subagent_quick", "sub-a", { prompt: "Edit A" })
+		const second = toolStart(state, "subagent_scout", "sub-b", { prompt: "Research B" })
+		const promptsRow = second.messages.find((m) => m.say === "use_subagents")
+		expect(JSON.parse(promptsRow?.text ?? "{}")).toEqual({ prompts: ["Edit A", "Research B"] })
+
+		const firstEnd = toolEnd(state, "subagent_quick", "sub-a", { text: "A done" })
+		const stillRunning = firstEnd.messages.find((m) => m.say === "subagent")
+		expect(stillRunning?.partial).toBe(true)
+		const runningStatus = JSON.parse(stillRunning?.text ?? "{}")
+		expect(runningStatus.status).toBe("running")
+		expect(runningStatus.total).toBe(2)
+		expect(runningStatus.completed).toBe(1)
+
+		const secondEnd = toolEnd(state, "subagent_scout", "sub-b", { text: "B done" })
+		const finalRow = secondEnd.messages.find((m) => m.say === "subagent")
+		expect(finalRow?.partial).toBe(false)
+		const finalStatus = JSON.parse(finalRow?.text ?? "{}")
+		expect(finalStatus.status).toBe("completed")
+		expect(finalStatus.total).toBe(2)
+		expect(finalStatus.completed).toBe(2)
+	})
+})
+
 describe("persisted display-only errors", () => {
 	it("restores a failed task with error recovery UI, not completion UI", () => {
 		const messages: MessageWithMetadata[] = [

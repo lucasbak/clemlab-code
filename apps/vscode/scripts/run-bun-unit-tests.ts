@@ -30,7 +30,7 @@ const projectRoot = path.resolve(import.meta.dir, "..")
 
 // A file runs under `bun test` iff it imports "bun:test"; mocha-owned files are
 // skipped by the import filter in resolveFiles().
-const INCLUDE_PATTERNS = ["src/**/*.test.ts"]
+const INCLUDE_PATTERNS = ["src/**/*.test.ts", "remote-ui/src/**/*.test.ts"]
 const BUN_TEST_IMPORT = /from\s+["']bun:test["']/
 
 // SDK + model-catalog suites run through `run-bun-tests.ts`; skip them here so

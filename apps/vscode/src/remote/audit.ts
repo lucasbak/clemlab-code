@@ -13,6 +13,8 @@ export type RemoteAuditEvent =
 	| "rpc_denied"
 	| "cancel"
 	| "revoke"
+	| "upload"
+	| "upload_denied"
 
 const MAX_EXCERPT_CHARS = 200
 

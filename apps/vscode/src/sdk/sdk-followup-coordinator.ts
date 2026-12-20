@@ -6,7 +6,7 @@ import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import { ClineProviderRemovedError, taskErrorText } from "./cline-provider-gate"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkTaskHistory } from "./sdk-task-history"
@@ -221,7 +221,7 @@ export class SdkFollowupCoordinator {
 				this.options.messages.appendAndEmit(
 					[
 						{
-							ts: Date.now(),
+							ts: nextTranscriptTs(this.options.messages),
 							type: "say",
 							say: "error",
 							text: taskErrorText("Failed to resume task", error),
@@ -236,7 +236,7 @@ export class SdkFollowupCoordinator {
 				this.options.messages.emitSessionEvents(
 					[
 						{
-							ts: Date.now(),
+							ts: nextTranscriptTs(this.options.messages),
 							type: "say",
 							say: "error",
 							text: taskErrorText("Failed to resume task", error),
@@ -353,7 +353,7 @@ export class SdkFollowupCoordinator {
 		}
 
 		const userMessage: ClineMessage = {
-			ts: Date.now(),
+			ts: nextTranscriptTs(this.options.messages),
 			type: "say",
 			say: "user_feedback",
 			text: prompt ?? "",

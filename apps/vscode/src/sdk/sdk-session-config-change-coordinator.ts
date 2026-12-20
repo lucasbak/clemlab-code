@@ -2,7 +2,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler, SessionRebuildContext, SessionRebuildReason } from "./sdk-session-rebuild-scheduler"
@@ -154,7 +154,7 @@ export class SdkSessionConfigChangeCoordinator {
 			Logger.error(`[SdkController] Failed to restart session for ${details.description}:`, error)
 
 			const errorMessage: ClineMessage = {
-				ts: Date.now(),
+				ts: nextTranscriptTs(this.options.messages),
 				type: "say",
 				say: "error",
 				text: `${details.failureMessage} ${error instanceof Error ? error.message : String(error)}`,

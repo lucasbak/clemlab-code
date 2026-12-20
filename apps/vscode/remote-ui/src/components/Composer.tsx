@@ -1,81 +1,273 @@
-import { useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { AskActionPlan } from "../lib/conversation"
+import { formatFileSize, type UploadedFile } from "../lib/uploads"
 
 interface ComposerProps {
 	plan: AskActionPlan | null
 	busy: boolean
 	hasActiveTask: boolean
-	onSubmitText: (text: string) => void
-	onRespond: (responseType: "yesButtonClicked" | "noButtonClicked") => void
+	running: boolean
+	mode?: "plan" | "act"
+	model?: string
+	autoApprove: boolean
+	onToggleMode: () => void
+	onStop: () => void
+	/** Uploads one picked/dropped file to the host; rejects with a readable message. */
+	onUploadFile: (file: File) => Promise<UploadedFile>
+	onSubmitText: (text: string, attachments: UploadedFile[]) => void
+	onRespond: (responseType: "yesButtonClicked" | "noButtonClicked", text?: string, attachments?: UploadedFile[]) => void
 }
 
-export function Composer({ plan, busy, hasActiveTask, onSubmitText, onRespond }: ComposerProps) {
+const MAX_TEXTAREA_HEIGHT = 168
+
+export function Composer({
+	plan,
+	busy,
+	hasActiveTask,
+	running,
+	mode,
+	model,
+	autoApprove,
+	onToggleMode,
+	onStop,
+	onUploadFile,
+	onSubmitText,
+	onRespond,
+}: ComposerProps) {
 	const [text, setText] = useState("")
+	const [attachments, setAttachments] = useState<UploadedFile[]>([])
+	const [uploading, setUploading] = useState(0)
+	const [uploadError, setUploadError] = useState<string | null>(null)
+	const [dragging, setDragging] = useState(false)
+	const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+	const fileInputRef = useRef<HTMLInputElement | null>(null)
+	// Touch keyboards send Enter as newline; desktop Enter sends the message.
+	const coarsePointer = useMemo(
+		() =>
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(pointer: coarse)").matches,
+		[],
+	)
 	const showsText = !plan || plan.kind === "text"
+	const isUploading = uploading > 0
+	const canSend = !busy && !isUploading && (text.trim().length > 0 || attachments.length > 0)
+
+	useEffect(() => {
+		const element = textareaRef.current
+		if (!element) {
+			return
+		}
+		element.style.height = "auto"
+		element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`
+	}, [text, showsText])
+
+	const addFiles = useCallback(
+		async (files: File[]) => {
+			if (files.length === 0) {
+				return
+			}
+			setUploadError(null)
+			setUploading((count) => count + files.length)
+			// Upload in parallel; a failure keeps the files that did land and shows why.
+			const results = await Promise.allSettled(files.map((file) => onUploadFile(file)))
+			setUploading((count) => Math.max(0, count - files.length))
+			const uploaded = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))
+			const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected")
+			if (uploaded.length > 0) {
+				setAttachments((current) => [...current, ...uploaded])
+			}
+			if (failed) {
+				setUploadError(failed.reason instanceof Error ? failed.reason.message : String(failed.reason))
+			}
+		},
+		[onUploadFile],
+	)
+
+	const removeAttachment = useCallback((id: string) => {
+		setAttachments((current) => current.filter((file) => file.id !== id))
+	}, [])
 
 	const placeholder = plan
 		? plan.kind === "text"
 			? "Type your reply…"
 			: "Add an optional note, or use the buttons above…"
 		: hasActiveTask
-			? "Queue a follow-up message…"
+			? running
+				? "Queue a follow-up message…"
+				: "Send another message to continue this task…"
 			: "Describe the task you want Clemlab Code to do…"
 
 	const submit = () => {
 		const trimmed = text.trim()
-		if (!trimmed || busy) {
+		if ((!trimmed && attachments.length === 0) || busy || isUploading) {
 			return
 		}
-		onSubmitText(trimmed)
+		onSubmitText(trimmed, attachments)
 		setText("")
+		setAttachments([])
+	}
+
+	const answer = (responseType: "yesButtonClicked" | "noButtonClicked") => {
+		const note = text.trim()
+		onRespond(responseType, note || undefined, attachments)
+		setText("")
+		setAttachments([])
 	}
 
 	return (
-		<div className="composer">
-			{plan && plan.kind === "yesno" ? (
-				<div className="row">
-					<button className="primary" disabled={busy} onClick={() => onRespond("yesButtonClicked")} type="button">
-						{plan.yesLabel ?? "Yes"}
-					</button>
-					<button className="danger" disabled={busy} onClick={() => onRespond("noButtonClicked")} type="button">
-						{plan.noLabel ?? "No"}
-					</button>
-				</div>
-			) : null}
-
-			{plan && plan.kind === "resume" ? (
-				<div className="row">
-					<button className="primary" disabled={busy} onClick={() => onRespond("yesButtonClicked")} type="button">
-						{plan.yesLabel ?? "Resume"}
-					</button>
-					<button className="danger" disabled={busy} onClick={() => onRespond("noButtonClicked")} type="button">
-						Cancel
-					</button>
-				</div>
-			) : null}
-
-			{showsText ? (
-				<>
-					<textarea
-						onChange={(event) => setText(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-								event.preventDefault()
-								submit()
-							}
-						}}
-						placeholder={placeholder}
-						value={text}
-					/>
-					<div className="row">
-						<button className="primary" disabled={busy || !text.trim()} onClick={submit} type="button">
-							{plan ? "Reply" : "Send"}
+		<div
+			className={`composer${dragging ? " dragging" : ""}`}
+			onDragLeave={(event) => {
+				if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+					return
+				}
+				setDragging(false)
+			}}
+			onDragOver={(event) => {
+				if (!event.dataTransfer?.types?.includes("Files")) {
+					return
+				}
+				event.preventDefault()
+				setDragging(true)
+			}}
+			onDrop={(event) => {
+				const files = Array.from(event.dataTransfer?.files ?? [])
+				if (files.length === 0) {
+					return
+				}
+				event.preventDefault()
+				setDragging(false)
+				void addFiles(files)
+			}}>
+			{plan && plan.kind !== "text" ? (
+				<div className="ask-bar">
+					<span className="ask-bar-label">{plan.kind === "resume" ? "Task paused" : "Waiting for your approval"}</span>
+					<div className="ask-bar-actions">
+						<button className="danger" disabled={busy} onClick={() => answer("noButtonClicked")} type="button">
+							{plan.kind === "resume" ? "Cancel" : (plan.noLabel ?? "No")}
+						</button>
+						<button className="primary" disabled={busy} onClick={() => answer("yesButtonClicked")} type="button">
+							{plan.yesLabel ?? "Yes"}
 						</button>
 					</div>
-				</>
-			) : (
-				<textarea onChange={(event) => setText(event.target.value)} placeholder={placeholder} rows={1} value={text} />
-			)}
+				</div>
+			) : null}
+
+			{attachments.length > 0 || isUploading || uploadError ? (
+				<div className="attachment-bar">
+					{attachments.map((file) => (
+						<span className="attachment-chip" key={file.id} title={file.path}>
+							{file.kind === "image" && file.dataUrl ? (
+								<img alt="" className="attachment-thumb" src={file.dataUrl} />
+							) : (
+								<span className="attachment-icon">▤</span>
+							)}
+							<span className="attachment-name ellipsis">{file.name}</span>
+							<span className="attachment-size mono">{formatFileSize(file.size)}</span>
+							<button
+								aria-label={`Remove ${file.name}`}
+								className="attachment-remove"
+								onClick={() => removeAttachment(file.id)}
+								type="button">
+								×
+							</button>
+						</span>
+					))}
+					{isUploading ? (
+						<span className="attachment-chip uploading">
+							<span className="spinner tiny" />
+							<span className="attachment-name">Uploading…</span>
+						</span>
+					) : null}
+					{uploadError ? <span className="attachment-error">{uploadError}</span> : null}
+				</div>
+			) : null}
+
+			<div className="composer-pill">
+				<button
+					aria-label="Attach files"
+					className="icon-btn attach-btn"
+					disabled={busy}
+					onClick={() => fileInputRef.current?.click()}
+					title="Attach files"
+					type="button">
+					⊕
+				</button>
+				<input
+					className="attach-input"
+					multiple
+					onChange={(event) => {
+						const files = Array.from(event.target.files ?? [])
+						event.target.value = ""
+						void addFiles(files)
+					}}
+					ref={fileInputRef}
+					type="file"
+				/>
+				<textarea
+					onChange={(event) => setText(event.target.value)}
+					onKeyDown={(event) => {
+						if (!showsText || event.key !== "Enter") {
+							return
+						}
+						const sends = event.metaKey || event.ctrlKey || (!event.shiftKey && !coarsePointer)
+						if (sends) {
+							event.preventDefault()
+							submit()
+						}
+					}}
+					onPaste={(event) => {
+						const files = Array.from(event.clipboardData?.files ?? [])
+						if (files.length > 0) {
+							event.preventDefault()
+							void addFiles(files)
+						}
+					}}
+					placeholder={placeholder}
+					ref={textareaRef}
+					rows={1}
+					value={text}
+				/>
+				<div className="composer-actions">
+					<button
+						className={`chip-button ${mode === "plan" ? "plan" : "act"}`}
+						disabled={busy}
+						onClick={onToggleMode}
+						title="Toggle Plan/Act mode"
+						type="button">
+						{mode === "plan" ? "Plan" : "Act"}
+					</button>
+					{running ? (
+						<button
+							className="icon-btn stop-btn"
+							disabled={busy}
+							onClick={onStop}
+							title="Stop the task"
+							type="button">
+							■
+						</button>
+					) : null}
+					{showsText ? (
+						<button
+							aria-label={plan ? "Reply" : "Send"}
+							className="send-btn"
+							disabled={!canSend}
+							onClick={submit}
+							title={plan ? "Reply" : "Send"}
+							type="button">
+							↑
+						</button>
+					) : null}
+				</div>
+			</div>
+
+			<div className="composer-meta">
+				{model ? <span className="meta-model mono">{model}</span> : null}
+				<span className={`chip ${autoApprove ? "auto" : "manual"}`} title="Auto-approval">
+					{autoApprove ? "auto-approve" : "manual approval"}
+				</span>
+			</div>
 		</div>
 	)
 }
