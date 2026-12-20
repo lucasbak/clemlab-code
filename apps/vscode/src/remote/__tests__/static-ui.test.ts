@@ -35,6 +35,23 @@ describe("readStaticUiFile", () => {
 		}
 	})
 
+	it("serves the app shell for the /chat alias", async () => {
+		const dir = makeUi()
+		try {
+			const chat = await readStaticUiFile(dir, "/chat")
+			expect(chat?.contentType).toContain("text/html")
+			expect(chat?.body.toString()).toContain("Clemlab Code")
+
+			const chatSlash = await readStaticUiFile(dir, "/chat/")
+			expect(chatSlash?.body.toString()).toContain("Clemlab Code")
+
+			// Only the exact alias is an entry point; deeper paths stay 404s.
+			expect(await readStaticUiFile(dir, "/chat/extra")).toBeNull()
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
 	it("returns null for missing files and blocks path traversal", async () => {
 		const dir = makeUi()
 		const secretName = `${path.basename(dir)}-secret.txt`

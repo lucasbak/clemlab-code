@@ -589,7 +589,7 @@ export class RemoteBridge {
 				res.end(file.body)
 				return
 			}
-			if (pathname === "/") {
+			if (pathname === "/" || pathname === "/chat" || pathname === "/chat/") {
 				sendJson(404, {
 					error: "ui_not_built",
 					message: "The remote UI bundle is missing. Build apps/vscode/remote-ui and reinstall the extension.",

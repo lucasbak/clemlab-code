@@ -1,5 +1,5 @@
-import { type FormEvent, useState } from "react"
-import { PairingError, pairDevice } from "../lib/pairing"
+import { type FormEvent, useCallback, useEffect, useState } from "react"
+import { PairingError, pairDevice, parsePairHash } from "../lib/pairing"
 import type { StoredSession } from "../lib/storage"
 
 interface PairScreenProps {
@@ -46,32 +46,52 @@ export function PairScreen({ defaultBaseUrl, error, onPaired }: PairScreenProps)
 	const [busy, setBusy] = useState(false)
 	const [localError, setLocalError] = useState<string | null>(null)
 
+	const submitPair = useCallback(
+		async (rawCode: string, rawBaseUrl: string) => {
+			const normalized = normalizeBaseUrl(rawBaseUrl)
+			if (!normalized) {
+				setLocalError("Enter the bridge URL, e.g. https://builder22.clemlab.internal:8899")
+				return
+			}
+			if (!/^\d{6}$/.test(rawCode.trim())) {
+				setLocalError("The pairing code is 6 digits.")
+				return
+			}
+			setBusy(true)
+			setLocalError(null)
+			try {
+				const result = await pairDevice(normalized, rawCode, deviceName)
+				onPaired({
+					baseUrl: normalized,
+					token: result.token,
+					deviceId: result.deviceId,
+					deviceName: result.deviceName || deviceName,
+				})
+			} catch (err) {
+				setLocalError(err instanceof PairingError ? err.message : err instanceof Error ? err.message : String(err))
+			} finally {
+				setBusy(false)
+			}
+		},
+		[deviceName, onPaired],
+	)
+
+	// A pairing QR encodes `<publicUrl>#pair=<code>`. Read the code from the
+	// fragment, drop it from the address bar (so a reload or a copied link never
+	// carries a spent code) and submit once — the user only has to confirm.
+	useEffect(() => {
+		const fromHash = parsePairHash(window.location.hash)
+		if (!fromHash) {
+			return
+		}
+		window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`)
+		setCode(fromHash)
+		void submitPair(fromHash, defaultBaseUrl)
+	}, [defaultBaseUrl, submitPair])
+
 	async function submit(event: FormEvent) {
 		event.preventDefault()
-		const normalized = normalizeBaseUrl(baseUrl)
-		if (!normalized) {
-			setLocalError("Enter the bridge URL, e.g. https://builder22.clemlab.internal:8899")
-			return
-		}
-		if (!/^\d{6}$/.test(code.trim())) {
-			setLocalError("The pairing code is 6 digits.")
-			return
-		}
-		setBusy(true)
-		setLocalError(null)
-		try {
-			const result = await pairDevice(normalized, code, deviceName)
-			onPaired({
-				baseUrl: normalized,
-				token: result.token,
-				deviceId: result.deviceId,
-				deviceName: result.deviceName || deviceName,
-			})
-		} catch (err) {
-			setLocalError(err instanceof PairingError ? err.message : err instanceof Error ? err.message : String(err))
-		} finally {
-			setBusy(false)
-		}
+		await submitPair(code, baseUrl)
 	}
 
 	const message = localError ?? error
@@ -81,8 +101,8 @@ export function PairScreen({ defaultBaseUrl, error, onPaired }: PairScreenProps)
 			<form className="pair-card" onSubmit={submit}>
 				<h1>Pair this device</h1>
 				<p className="muted small" style={{ margin: 0 }}>
-					In VS Code run <strong>Clemlab Code: Remote: Pair a Device</strong> and type the 6-digit code it copies to
-					your clipboard.
+					Scan the QR code in VS Code, or run <strong>Clemlab Code: Remote: Pair a Device</strong> and type the 6-digit
+					code it shows. Arriving from a QR link fills this in automatically.
 				</p>
 
 				<div className="field">

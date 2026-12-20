@@ -19,6 +19,16 @@ import { Mode } from "./storage/types"
 import { TelemetrySetting } from "./TelemetrySetting"
 import { UserInfo } from "./UserInfo"
 
+/** Status of the opt-in remote-control bridge (drives the Remote Control chip). */
+export interface RemoteControlState {
+	/** True while the bridge is listening (the user armed it and it started). */
+	armed: boolean
+	/** Port the bridge listens on, or the configured port while disarmed. */
+	port: number
+	/** Devices currently connected over the bridge. */
+	connectedDevices: number
+}
+
 /** Summary of one subagent run (published in `ExtensionState.subagentRuns`). */
 export interface SubagentRunSummary {
 	id: string
@@ -122,6 +132,8 @@ export interface ExtensionState {
 	 * is fetched on demand. Optional: absent when no subagent has run.
 	 */
 	subagentRuns?: SubagentRunSummary[]
+	/** Remote-control bridge status (drives the Remote Control chip in the chat webview). */
+	remoteControl?: RemoteControlState
 	currentTaskItem?: HistoryItem
 	mcpMarketplaceEnabled?: boolean
 	mcpDisplayMode: McpDisplayMode

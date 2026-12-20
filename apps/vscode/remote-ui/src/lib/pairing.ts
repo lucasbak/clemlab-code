@@ -1,5 +1,32 @@
 import type { PairResponse } from "./protocol"
 
+/**
+ * Extracts a pairing code from a URL fragment such as `#pair=123456`.
+ *
+ * The pairing QR encodes `<publicUrl>#pair=<code>`, so the code rides in the
+ * fragment: browsers never send fragments to the server, which keeps the code
+ * out of Caddy's and the bridge's access logs. Returns the six digits, or null
+ * when the fragment carries no valid code.
+ */
+export function parsePairHash(hash: string): string | null {
+	const trimmed = hash.trim().replace(/^#/, "")
+	if (!trimmed) {
+		return null
+	}
+	for (const part of trimmed.split("&")) {
+		const separator = part.indexOf("=")
+		if (separator === -1) {
+			continue
+		}
+		const key = part.slice(0, separator)
+		const value = part.slice(separator + 1)
+		if (key === "pair" && /^\d{6}$/.test(value)) {
+			return value
+		}
+	}
+	return null
+}
+
 export class PairingError extends Error {
 	constructor(
 		message: string,

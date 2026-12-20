@@ -21,11 +21,19 @@ export interface StaticFile {
 }
 
 /**
+ * URL paths that serve the single-page app's `index.html`. `"/"` is the bare
+ * origin; `"/chat"` is the path Caddy proxies to the bridge in production, so a
+ * paired phone can keep `https://host/chat` (and the pairing QR can point there).
+ */
+const SPA_ENTRY_PATHS = new Set(["/", "/chat", "/chat/"])
+
+/**
  * Resolves a URL path inside the built remote UI directory.
  *
- * `"/"` maps to `index.html`. Anything that escapes `uiDir` (traversal, absolute
- * paths, malformed escapes) or is not a regular file resolves to `null`, so the
- * caller can answer 404 without leaking filesystem layout.
+ * `"/"` (and the `/chat` alias) map to `index.html`. Anything that escapes
+ * `uiDir` (traversal, absolute paths, malformed escapes) or is not a regular file
+ * resolves to `null`, so the caller can answer 404 without leaking filesystem
+ * layout.
  */
 export async function readStaticUiFile(uiDir: string, pathname: string): Promise<StaticFile | null> {
 	let decoded: string
@@ -38,7 +46,7 @@ export async function readStaticUiFile(uiDir: string, pathname: string): Promise
 		return null
 	}
 	const root = path.resolve(uiDir)
-	const relative = (decoded === "/" ? "index.html" : decoded).replace(/^\/+/, "")
+	const relative = (SPA_ENTRY_PATHS.has(decoded) ? "index.html" : decoded).replace(/^\/+/, "")
 	if (!relative) {
 		return null
 	}

@@ -3,12 +3,15 @@ import path from "node:path"
 import * as vscode from "vscode"
 import { getRequestRegistry, handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
 import type { Controller } from "@/core/controller/index"
+import { sendStateUpdate } from "@/core/controller/state/subscribeToState"
 import { StateManager } from "@/core/storage/StateManager"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
 import { RemoteAuditLog } from "./audit"
-import { DeviceStore, PairingManager } from "./auth"
+import { DeviceStore, PAIRING_TTL_MS, PairingManager } from "./auth"
+import { PairPanel } from "./pair-panel"
 import { RemoteBridge, type RemoteBridgeConfig } from "./server"
+import { setRemoteControlStatus } from "./status"
 
 const CONFIG_SECTION = "clemlab-code.remote"
 
@@ -57,15 +60,37 @@ function expandHome(input: string): string {
 	return trimmed
 }
 
-function readConfig(extensionPath: string): RemoteBridgeConfig {
+/** Bridge config plus the optional public URL the pairing QR should point at. */
+interface RemoteConfig extends RemoteBridgeConfig {
+	publicUrl: string
+}
+
+function readConfig(extensionPath: string): RemoteConfig {
 	const config = vscode.workspace.getConfiguration(CONFIG_SECTION)
 	return {
 		host: config.get<string>("host", "0.0.0.0"),
 		port: config.get<number>("port", 8899),
 		certPath: expandHome(config.get<string>("certPath", "")),
 		keyPath: expandHome(config.get<string>("keyPath", "")),
+		publicUrl: (config.get<string>("publicUrl", "") ?? "").trim(),
 		uiDir: path.join(extensionPath, "remote-ui", "dist"),
 	}
+}
+
+/**
+ * The address the pairing QR points at: `clemlab-code.remote.publicUrl` when set
+ * (e.g. https://builder22.clemlab.internal/chat behind Caddy), otherwise the
+ * bridge's own host:port — with a wildcard bind address replaced by this
+ * machine's host name, since a phone can never open https://0.0.0.0:8899/.
+ */
+function resolvePublicUrl(config: RemoteConfig): { url: string; guessed: boolean } {
+	const configured = config.publicUrl.trim()
+	if (configured) {
+		return { url: configured, guessed: false }
+	}
+	const wildcard = config.host === "0.0.0.0" || config.host === "::" || config.host === ""
+	const host = wildcard ? os.hostname() : config.host
+	return { url: `https://${host}:${config.port}/`, guessed: true }
 }
 
 /**
@@ -92,7 +117,10 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 		pairing,
 		audit,
 		serverVersion: ExtensionRegistryInfo.version,
-		onStatusChanged: () => updateStatusBar(),
+		onStatusChanged: () => {
+			updateStatusBar()
+			pushRemoteControlState()
+		},
 		// Uploaded files live next to the extension's other state so they survive
 		// temp-dir cleanup and are easy to find from the host machine.
 		uploadsDir: path.join(context.globalStorageUri.fsPath, "remote-uploads"),
@@ -103,6 +131,12 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 
 	function updateStatusBar(): void {
 		const status = bridge.getStatus()
+		// Published in `ExtensionState.remoteControl` for the chat webview's chip.
+		setRemoteControlStatus({
+			armed: status.running,
+			port: status.port ?? readConfig(context.extensionUri.fsPath).port,
+			connectedDevices: status.connectedDevices,
+		})
 		if (status.running) {
 			statusBar.text = `$(broadcast) Remote: ARMED :${status.port}`
 			statusBar.tooltip = `Clemlab Code remote control is ARMED on ${status.host}:${status.port} (${status.connectedDevices} device(s) connected). Click for status.`
@@ -123,12 +157,29 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	}
 
 	/**
+	 * Rebuilds and pushes the state snapshot so the chat webview's Remote Control
+	 * chip reflects arm/disarm and device connects without waiting for the next
+	 * unrelated state change. Subscribers (webview and remote devices) coalesce
+	 * bursts, so a reconnect storm collapses into one push.
+	 */
+	function pushRemoteControlState(): void {
+		void controller
+			.getStateToPostToWebview()
+			.then((state) => sendStateUpdate(state))
+			.catch((error) => {
+				Logger.error(
+					`[Remote] Failed to push state after a bridge change: ${error instanceof Error ? error.message : String(error)}`,
+				)
+			})
+	}
+
+	/**
 	 * Arms the bridge. Retries for a while when the port is still bound (the previous
 	 * extension host can take a few seconds to exit after a window reload) instead of
 	 * failing immediately.
 	 */
 	async function armBridge(
-		config: RemoteBridgeConfig,
+		config: RemoteConfig,
 		options: { interactive: boolean; onProgress?: (message: string) => void },
 	): Promise<boolean> {
 		try {
@@ -144,7 +195,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 			updateStatusBar()
 			if (options.interactive) {
 				void vscode.window.showInformationMessage(
-					`Clemlab Code remote control ARMED on https://${config.host}:${config.port}. Use "Clemlab Code: Remote: Pair a Device" to pair a device.`,
+					`Clemlab Code remote control ARMED on ${resolvePublicUrl(config).url}. Use "Clemlab Code: Remote: Pair a Device" to pair a device.`,
 				)
 			}
 			return true
@@ -170,7 +221,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 			if (status.running && status.host === config.host && status.port === config.port) {
 				setArmed(true)
 				void vscode.window.showInformationMessage(
-					`Clemlab Code remote control is already ARMED on https://${config.host}:${config.port}.`,
+					`Clemlab Code remote control is already ARMED on ${resolvePublicUrl(config).url}.`,
 				)
 				return
 			}
@@ -206,17 +257,28 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 
 	disposables.push(
 		vscode.commands.registerCommand(RemoteCommandIds.Pair, async () => {
+			const config = readConfig(context.extensionUri.fsPath)
 			const status = bridge.getStatus()
 			if (!status.running) {
 				void vscode.window.showWarningMessage("Arm remote control first: 'Clemlab Code: Remote: Arm Remote Control'.")
 				return
 			}
-			const { code, expiresAt } = pairing.start()
-			await vscode.env.clipboard.writeText(code)
-			await audit.write("pair_code_issued", { expiresAt: new Date(expiresAt).toISOString() })
-			const minutes = Math.max(1, Math.round((expiresAt - Date.now()) / 60000))
+			const { url, guessed } = resolvePublicUrl(config)
+			PairPanel.show(
+				{
+					pairing,
+					onCodeIssued: async ({ code, expiresAt }) => {
+						await audit.write("pair_code_issued", { expiresAt: new Date(expiresAt).toISOString() })
+						// Keep the clipboard copy: it is the fastest path when the phone is
+						// already on the pairing page and only needs the six digits.
+						await vscode.env.clipboard.writeText(code)
+					},
+				},
+				{ publicUrl: url, deviceName: os.hostname(), publicUrlGuessed: guessed },
+			)
+			const minutes = Math.max(1, Math.round(PAIRING_TTL_MS / 60000))
 			void vscode.window.showInformationMessage(
-				`Pairing code ${code} (copied to clipboard, single use, valid ${minutes} min). On your phone, open https://${status.host}:${status.port}/ in the browser and enter the code.`,
+				`Pairing code copied to clipboard. Scan the QR code in the panel, or open ${url} and enter the code (single use, valid ${minutes} min).`,
 			)
 		}),
 	)

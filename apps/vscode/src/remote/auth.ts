@@ -2,7 +2,12 @@ import crypto from "node:crypto"
 import type { SecretStorage } from "vscode"
 
 const DEVICES_SECRET_KEY = "clemlab.remote.devices"
-const PAIRING_TTL_MS = 2 * 60 * 1000
+/**
+ * How long a pairing code stays valid. Long enough to scan a QR code, unlock the
+ * phone, open the page and type a passcode; short enough that a code read over
+ * someone's shoulder is useless by the time they get to a browser.
+ */
+export const PAIRING_TTL_MS = 5 * 60 * 1000
 const PAIRING_MAX_FAILED_ATTEMPTS = 5
 const DEVICE_TOKEN_BYTES = 32
 
@@ -114,7 +119,8 @@ export class DeviceStore {
 
 /**
  * Single-use, short-lived pairing codes. A code is consumed on first successful
- * redeem, expires after two minutes, and is invalidated after five wrong guesses.
+ * redeem, expires after five minutes (`PAIRING_TTL_MS`), and is invalidated after
+ * five wrong guesses.
  */
 export class PairingManager {
 	private code: string | null = null
