@@ -49,6 +49,11 @@
 	--color-menu-border: var(--vscode-menu-border);
 	--color-menu-shadow: var(--vscode-menu-shadow);
 	--color-preformat: var(--vscode-textPreformat-foreground, #f78383);
+	/* Warm brand accent shared with the remote-control UI (#d97757). `--color-accent`
+	   already maps to the neutral shadcn `--accent`, so the brand lives in its own token. */
+	--color-brand: #d97757;
+	--color-brand-foreground: #ffffff;
+	--color-brand-soft: color-mix(in srgb, #d97757 14%, transparent);
 	--color-link: var(--vscode-textLink-foreground);
 	--color-link-hover: var(--vscode-textLink-activeForeground);
 	--color-list-hover: var(--vscode-list-hoverBackground);

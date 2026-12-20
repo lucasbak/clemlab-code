@@ -7,7 +7,7 @@ import { ExtensionRegistryInfo } from "@/registry"
 import { telemetryService } from "@/services/telemetry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
-import { WebviewMessage } from "@/shared/WebviewMessage"
+import { HostCommands, WebviewMessage } from "@/shared/WebviewMessage"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
@@ -184,10 +184,28 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 				}
 				break
 			}
+			case "host_command": {
+				await this.handleHostCommand(message.command)
+				break
+			}
 			default: {
 				Logger.error("Received unhandled WebviewMessage type:", JSON.stringify(message))
 			}
 		}
+	}
+
+	/**
+	 * Runs a host-side command requested by the webview. Only commands declared in
+	 * `HostCommands` are accepted, so a compromised webview cannot execute arbitrary
+	 * VS Code commands.
+	 */
+	private async handleHostCommand(command: string | undefined): Promise<void> {
+		const allowed = new Set<string>(Object.values(HostCommands))
+		if (!command || !allowed.has(command)) {
+			Logger.error("Rejected unknown host command from webview:", String(command))
+			return
+		}
+		await vscode.commands.executeCommand(command)
 	}
 
 	/**

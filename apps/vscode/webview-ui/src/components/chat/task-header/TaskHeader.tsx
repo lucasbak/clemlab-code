@@ -14,6 +14,7 @@ import DeleteTaskButton from "./buttons/DeleteTaskButton"
 import NewTaskButton from "./buttons/NewTaskButton"
 import OpenDiskConversationHistoryButton from "./buttons/OpenDiskConversationHistoryButton"
 import ContextWindow from "./ContextWindow"
+import type { TaskDiffStats } from "./diffStats"
 import { highlightText } from "./Highlights"
 import TaskWorkingDirectoryBadge from "./TaskWorkingDirectoryBadge"
 
@@ -31,6 +32,8 @@ interface TaskHeaderProps {
 	compactTask: () => Promise<boolean>
 	onClose: () => void
 	onSendMessage?: (command: string, files: string[], images: string[]) => void
+	/** Totals of the task's file edits, shown as a `+N −M` chip. */
+	diffStats?: TaskDiffStats
 }
 
 const BUTTON_CLASS = "max-h-3 border-0 font-bold bg-transparent hover:opacity-100 text-foreground"
@@ -64,6 +67,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 	compactTask,
 	onClose,
 	onSendMessage,
+	diffStats,
 }) => {
 	const {
 		apiConfiguration,
@@ -75,6 +79,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 		workspaceRoots,
 		platform,
 		currentCloudTask,
+		remoteControl,
 	} = useExtensionState()
 
 	const [isHighlightedTextExpanded, setIsHighlightedTextExpanded] = useState(false)
@@ -144,16 +149,10 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 	const environmentBorderColor = getEnvironmentColor(environment, "border")
 
 	return (
-		<div className="py-2 px-4 flex flex-col gap-2">
-			{/* Task Header */}
+		<div className="px-3 pt-1 pb-0.5 flex flex-col">
+			{/* Task Header — flat chrome: no box or fill, just a hairline under the row. */}
 			<div
-				className={cn(
-					"relative overflow-hidden cursor-pointer rounded-sm flex flex-col gap-1.5 z-10 pt-2 pb-2 px-2 hover:opacity-100 bg-(--vscode-toolbar-hoverBackground)/65",
-					{
-						"opacity-100 border-1": isTaskExpanded, // No hover effects when expanded, add border
-						"hover:bg-toolbar-hover border-1": !isTaskExpanded, // Hover effects only when collapsed
-					},
-				)}
+				className="relative flex flex-col gap-1 z-10 border-b border-border-panel"
 				style={{
 					borderColor: environmentBorderColor,
 				}}>
@@ -196,7 +195,19 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 								<span className="ph-no-capture text-base">{highlightedText}</span>
 							</div>
 						)}
-						<div className="inline-flex flex-wrap gap-y-1 items-center justify-end select-none ml-auto min-w-0">
+						<div className="inline-flex flex-wrap gap-1.5 items-center justify-end select-none ml-auto min-w-0">
+							{remoteControl?.armed && (
+								<div
+									className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-1.5 text-xs text-foreground shrink-0"
+									data-testid="remote-control-status"
+									title={`Remote control armed on port ${remoteControl.port}`}>
+									<span className="size-1 rounded-full bg-success" />
+									<span>Remote :{remoteControl.port}</span>
+									{remoteControl.connectedDevices > 0 && (
+										<span className="text-description">· {remoteControl.connectedDevices}</span>
+									)}
+								</div>
+							)}
 							{currentCloudTask ? (
 								<CloudTaskBadge cloudTask={currentCloudTask} />
 							) : (
@@ -206,11 +217,20 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 									workspaceRoots={workspaceRoots}
 								/>
 							)}
+							{!!diffStats && (diffStats.additions > 0 || diffStats.deletions > 0) && (
+								<div
+									className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 font-mono text-xs shrink-0"
+									data-testid="task-diff-chip"
+									title={`${diffStats.additions} added, ${diffStats.deletions} removed`}>
+									{diffStats.additions > 0 && <span className="text-success">+{diffStats.additions}</span>}
+									{diffStats.deletions > 0 && <span className="text-error">−{diffStats.deletions}</span>}
+								</div>
+							)}
 							{isCostAvailable && (
 								<div
-									className="mx-1 px-1 py-0.25 rounded-full inline-flex shrink-0 text-badge-background bg-badge-foreground/80 items-center"
+									className="px-1 inline-flex shrink-0 items-center text-xs text-description tabular-nums"
 									id="price-tag">
-									<span className="text-xs sm:text-sm">${totalCost?.toFixed(4)}</span>
+									${totalCost?.toFixed(4)}
 								</div>
 							)}
 						</div>

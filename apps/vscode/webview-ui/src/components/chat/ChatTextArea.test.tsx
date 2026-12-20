@@ -20,6 +20,7 @@ vi.mock("@/context/ExtensionStateContext", () => ({
 		remoteConfigSettings: undefined,
 		navigateToSettingsModelPicker: mocks.navigateToSettingsModelPicker,
 		mcpServers: [],
+		autoApprovalSettings: { actions: {} },
 		...mocks.cloudState,
 	}),
 }))

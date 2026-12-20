@@ -1,5 +1,6 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import React from "react"
+import type { TaskDiffStats } from "@/components/chat/task-header/diffStats"
 import TaskHeader from "@/components/chat/task-header/TaskHeader"
 import { MessageHandlers } from "../../types/chatTypes"
 
@@ -12,6 +13,8 @@ interface TaskSectionProps {
 		totalCacheReads?: number
 		totalCost: number
 	}
+	/** Added/removed line totals for the task header's `+N −M` chip. */
+	diffStats?: TaskDiffStats
 	lastApiReqTotalTokens?: number
 	selectedModelInfo: {
 		supportsPromptCache: boolean
@@ -27,6 +30,7 @@ interface TaskSectionProps {
 export const TaskSection: React.FC<TaskSectionProps> = ({
 	task,
 	apiMetrics,
+	diffStats,
 	lastApiReqTotalTokens,
 	selectedModelInfo,
 	messageHandlers,
@@ -37,6 +41,7 @@ export const TaskSection: React.FC<TaskSectionProps> = ({
 			cacheWrites={apiMetrics.totalCacheWrites}
 			compactDisabled={messageHandlers.errorRecoveryAvailable}
 			compactTask={messageHandlers.compactTask}
+			diffStats={diffStats}
 			doesModelSupportPromptCache={selectedModelInfo.supportsPromptCache}
 			lastApiReqTotalTokens={lastApiReqTotalTokens}
 			onClose={messageHandlers.handleTaskCloseButtonClick}

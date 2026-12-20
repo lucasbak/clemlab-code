@@ -7,6 +7,7 @@ import { sendStateUpdate } from "@/core/controller/state/subscribeToState"
 import { StateManager } from "@/core/storage/StateManager"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
+import { HostCommands } from "@/shared/WebviewMessage"
 import { RemoteAuditLog } from "./audit"
 import { DeviceStore, PAIRING_TTL_MS, PairingManager } from "./auth"
 import { PairPanel } from "./pair-panel"
@@ -19,7 +20,8 @@ const CONFIG_SECTION = "clemlab-code.remote"
 export const RemoteCommandIds = {
 	Start: `${ExtensionRegistryInfo.name}.remote.start`,
 	Stop: `${ExtensionRegistryInfo.name}.remote.stop`,
-	Pair: `${ExtensionRegistryInfo.name}.remote.pair`,
+	// Shared with the chat webview, which opens this panel from its Remote Control chip.
+	Pair: HostCommands.RemotePair,
 	Revoke: `${ExtensionRegistryInfo.name}.remote.revoke`,
 	Status: `${ExtensionRegistryInfo.name}.remote.status`,
 } as const

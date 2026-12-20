@@ -36,6 +36,7 @@ import { MouseEvent, memo, useCallback, useEffect, useMemo, useRef, useState } f
 import { useSize } from "react-use"
 import { isOptionsAskActive } from "@/components/chat/chat-view/shared/buttonConfig"
 import { canRestoreWorkspaceFromMessage } from "@/components/chat/chat-view/utils/messageUtils"
+import { MessageActions } from "@/components/chat/MessageActions"
 import { OptionsButtons } from "@/components/chat/OptionsButtons"
 import { CloudProvisioningRow } from "@/components/cloud/CloudProvisioningRow"
 import { WithCopyButton } from "@/components/common/CopyButton"
@@ -862,11 +863,7 @@ export const ChatRowContent = memo(
 					case "text": {
 						const hasText = !!message.text?.trim()
 						return (
-							<WithCopyButton
-								onMouseUp={handleMouseUp}
-								position="bottom-right"
-								ref={contentRef}
-								textToCopy={message.text}>
+							<WithCopyButton onMouseUp={handleMouseUp} ref={contentRef}>
 								{hasText && (
 									<div className="flex items-center">
 										<div className={cn("flex-1 min-w-0 pl-1")}>
@@ -895,6 +892,7 @@ export const ChatRowContent = memo(
 										top={quoteButtonState.top}
 									/>
 								)}
+								{hasText && message.partial !== true && <MessageActions text={message.text} ts={message.ts} />}
 							</WithCopyButton>
 						)
 					}

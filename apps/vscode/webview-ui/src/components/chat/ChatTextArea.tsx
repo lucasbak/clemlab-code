@@ -6,7 +6,7 @@ import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state
 import { type SlashCommand } from "@shared/slashCommands"
 import { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
-import { AtSignIcon, PlusIcon, TriangleAlertIcon } from "lucide-react"
+import { ArrowUpIcon, AtSignIcon, PlusIcon, TriangleAlertIcon } from "lucide-react"
 import type React from "react"
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import DynamicTextArea from "react-textarea-autosize"
@@ -44,7 +44,10 @@ import {
 	validateSlashCommand,
 } from "@/utils/slash-commands"
 import ClineRulesToggleModal from "../cline-rules/ClineRulesToggleModal"
+import { AgentsChip } from "./AgentsChip"
+import { AutoApproveChip } from "./AutoApproveChip"
 import { getModeToggleDraftAction } from "./chat-textarea-mode-toggle"
+import { RemoteControlChip } from "./RemoteControlChip"
 import ServersToggleModal from "./ServersToggleModal"
 
 const { MAX_IMAGES_AND_FILES_PER_MESSAGE } = CHAT_CONSTANTS
@@ -1611,15 +1614,25 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						className="absolute flex items-end bottom-4.5 right-5 z-10 h-8 text-xs"
 						style={{ height: textAreaBaseHeight }}>
 						<div className="flex flex-row items-center">
-							<div
-								className={cn("input-icon-button", { disabled: sendingDisabled }, "codicon codicon-send text-sm")}
+							<button
+								aria-label="Send message"
+								className={cn(
+									"flex items-center justify-center size-6 rounded-full border-0 p-0 transition-colors",
+									sendingDisabled
+										? "bg-muted text-description cursor-not-allowed opacity-60"
+										: "bg-brand text-brand-foreground cursor-pointer hover:opacity-90",
+								)}
 								data-testid="send-button"
+								disabled={sendingDisabled}
 								onClick={() => {
 									if (!sendingDisabled) {
 										onSend()
 									}
 								}}
-							/>
+								title="Send message"
+								type="button">
+								<ArrowUpIcon size={14} strokeWidth={2.5} />
+							</button>
 						</div>
 					</div>
 				</div>
@@ -1694,6 +1707,9 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								<>
 									<ServersToggleModal />
 									<ClineRulesToggleModal />
+									<RemoteControlChip />
+									<AutoApproveChip />
+									<AgentsChip />
 								</>
 							)}
 

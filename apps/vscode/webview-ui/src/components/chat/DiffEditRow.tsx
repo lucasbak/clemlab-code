@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { FileServiceClient } from "@/services/grpc-client"
 
-interface Patch {
+export interface Patch {
 	action: string
 	path: string
 	lines: string[]
@@ -274,7 +274,7 @@ const DiffLine = memo<{ line: string; lineNumber?: number; showLineNumberColumn?
 // Parsing Functions
 // ============================================================================
 
-interface ParseResult {
+export interface ParseResult {
 	parsedFiles: Patch[]
 	isStreaming: boolean
 }
@@ -282,7 +282,7 @@ interface ParseResult {
 /**
  * Main parsing function that detects format and delegates to appropriate parser
  */
-function parsePatch(patch: string, path: string): ParseResult {
+export function parsePatch(patch: string, path: string): ParseResult {
 	// Try old format first (------- SEARCH / ======= / +++++++ REPLACE)
 	if (patch.includes(MARKERS.SEARCH_BLOCK)) {
 		const results = parseAllSearchReplaceBlocks(patch, path)
