@@ -13,10 +13,18 @@ function retryDelay(attempt: number): number {
 	return Math.min(MAX_RETRY_DELAY_MS, 1000 * 2 ** attempt)
 }
 
-/** When the bundle is served by the bridge itself, pair against the same origin. */
+/**
+ * Server the pairing screen offers by default.
+ *
+ * When the bundle is served over HTTPS — either by the bridge itself on 8899 or
+ * by a reverse proxy in front of it on 443 — the page's own origin is the
+ * bridge as far as the browser is concerned, so pair against it (no hard-coded
+ * port, no mixed content). Only a non-HTTPS origin (vite dev server, the Tauri
+ * shell's `tauri://` bundle) falls back to the known host.
+ */
 function defaultBaseUrl(): string {
-	const { protocol, port, origin } = window.location
-	if (protocol === "https:" && port === "8899") {
+	const { protocol, origin } = window.location
+	if (protocol === "https:") {
 		return origin
 	}
 	return "https://builder22.clemlab.internal:8899"
