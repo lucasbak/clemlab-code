@@ -63,6 +63,13 @@ body,
 	margin: 0;
 }
 
+html {
+	/* Stop mobile browsers (iOS Safari / Android Chrome) from autosizing the
+	   transcript text up regardless of the px sizes below. */
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+}
+
 body {
 	background: var(--bg);
 	color: var(--text);
