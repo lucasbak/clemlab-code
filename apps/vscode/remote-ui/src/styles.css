@@ -690,10 +690,10 @@ textarea:focus {
 	/* Full width: the conversation is the page, not a centred column. */
 	width: 100%;
 	max-width: none;
-	padding: 20px 24px 32px;
+	padding: 18px 22px 30px;
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
+	gap: 10px;
 }
 
 .empty-hint {
@@ -719,7 +719,7 @@ textarea:focus {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	font-size: 13px;
+	font-size: 12.5px;
 	color: var(--muted);
 	padding: 2px 0;
 }
@@ -732,8 +732,8 @@ textarea:focus {
 }
 
 .text-row .md {
-	font-size: 13.8px;
-	line-height: 1.62;
+	font-size: 13px;
+	line-height: 1.55;
 	color: var(--text);
 }
 
@@ -766,8 +766,8 @@ textarea:focus {
 }
 
 .user-bubble .md {
-	font-size: 13.5px;
-	line-height: 1.58;
+	font-size: 12.8px;
+	line-height: 1.5;
 }
 
 /* Per-message action row: copy + relative time, under assistant text. */
@@ -818,7 +818,7 @@ textarea:focus {
 	border: 0;
 	background: transparent;
 	padding: 2px 0;
-	font-size: 13px;
+	font-size: 12.5px;
 	color: var(--muted);
 	min-width: 0;
 }
@@ -888,7 +888,7 @@ textarea:focus {
 	border-left: 2px solid var(--border);
 	padding: 2px 0 2px 12px;
 	margin-left: 3px;
-	font-size: 13px;
+	font-size: 12.5px;
 	color: var(--muted);
 	white-space: pre-wrap;
 }
@@ -908,7 +908,7 @@ textarea:focus {
 	border: 0;
 	background: transparent;
 	padding: 2px 0;
-	font-size: 13px;
+	font-size: 12.5px;
 	color: var(--muted);
 }
 
@@ -995,34 +995,34 @@ textarea:focus {
 }
 
 .md p {
-	margin: 0 0 10px;
+	margin: 0 0 8px;
 }
 
 .md h1,
 .md h2,
 .md h3,
 .md h4 {
-	margin: 16px 0 8px;
+	margin: 14px 0 6px;
 	line-height: 1.3;
 	font-weight: 650;
 }
 
 .md h1 {
-	font-size: 17px;
-}
-
-.md h2 {
 	font-size: 15.5px;
 }
 
-.md h3 {
+.md h2 {
 	font-size: 14.5px;
+}
+
+.md h3 {
+	font-size: 13.5px;
 }
 
 .md ul,
 .md ol {
-	margin: 0 0 10px;
-	padding-left: 20px;
+	margin: 0 0 8px;
+	padding-left: 18px;
 }
 
 .md li {
@@ -1052,24 +1052,24 @@ textarea:focus {
 }
 
 .md pre {
-	margin: 0 0 10px;
+	margin: 0 0 8px;
 	overflow-x: auto;
 	background: var(--code-bg);
 	border: 1px solid var(--border);
 	border-radius: 10px;
-	padding: 12px 14px;
+	padding: 10px 12px;
 }
 
 .md pre code {
 	background: transparent;
 	border: 0;
 	padding: 0;
-	font-size: 12px;
-	line-height: 1.55;
+	font-size: 11.5px;
+	line-height: 1.5;
 }
 
 .md blockquote {
-	margin: 0 0 10px;
+	margin: 0 0 8px;
 	padding-left: 12px;
 	border-left: 3px solid var(--border-strong);
 	color: var(--text-soft);
@@ -1077,8 +1077,8 @@ textarea:focus {
 
 .md table {
 	border-collapse: collapse;
-	margin: 0 0 10px;
-	font-size: 13.5px;
+	margin: 0 0 8px;
+	font-size: 12.5px;
 	display: block;
 	overflow-x: auto;
 }
@@ -1105,8 +1105,8 @@ textarea:focus {
 pre.code {
 	margin: 0;
 	font-family: var(--mono);
-	font-size: 12.5px;
-	line-height: 1.55;
+	font-size: 12px;
+	line-height: 1.5;
 	background: var(--code-bg);
 	border: 1px solid var(--border);
 	border-radius: 10px;
@@ -1128,7 +1128,7 @@ pre.code.row {
 	background: var(--code-bg);
 	padding: 6px 0;
 	font-family: var(--mono);
-	font-size: 12.5px;
+	font-size: 12px;
 	line-height: 1.5;
 }
 
@@ -1172,7 +1172,7 @@ pre.code.row {
 
 .ask-title {
 	font-weight: 600;
-	font-size: 13.5px;
+	font-size: 13px;
 }
 
 .error-row {
@@ -1211,7 +1211,7 @@ pre.code.row {
 	display: flex;
 	align-items: center;
 	gap: 7px;
-	font-size: 13px;
+	font-size: 12.5px;
 }
 
 .subagent-index {
@@ -1228,7 +1228,7 @@ pre.code.row {
 }
 
 .subagent-prompt {
-	font-size: 13px;
+	font-size: 12.5px;
 	color: var(--text-soft);
 	padding: 2px 0 2px 18px;
 	border-left: 2px solid var(--border);
@@ -2045,7 +2045,7 @@ pre.code.row {
 	}
 
 	.transcript-inner {
-		padding: 18px 16px 28px;
+		padding: 16px 14px 26px;
 	}
 
 	.composer {
@@ -2073,7 +2073,7 @@ pre.code.row {
 	}
 
 	.text-row .md {
-		font-size: 13.8px;
+		font-size: 12.5px;
 	}
 
 	.composer-meta .meta-chip.optional {
