@@ -16,6 +16,10 @@ import {
 } from "../lib/conversation"
 import type { WelcomeInfo } from "../lib/remote-client"
 
+// Short sha of this bundle, injected by vite.config.ts. Falls back to "dev" when
+// the define is absent (unit tests, `bun test`).
+const uiBuild = typeof __UI_BUILD__ === "string" ? __UI_BUILD__ : "dev"
+
 interface EnvironmentPanelProps {
 	state: ExtensionState | null
 	messages: ClineMessage[]
@@ -196,7 +200,7 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 					<h3>Bridge</h3>
 					<div className="muted small mono">{baseUrl.replace(/^https?:\/\//, "")}</div>
 					<div className="muted small">
-						{welcome.deviceName} · v{welcome.serverVersion}
+						{welcome.deviceName} · v{welcome.serverVersion} · ui {uiBuild}
 					</div>
 				</section>
 			</div>

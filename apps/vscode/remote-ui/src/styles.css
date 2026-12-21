@@ -1416,6 +1416,20 @@ pre.code.row {
 	box-shadow: none;
 }
 
+/*
+ * iOS Safari/WKWebView magnifies the whole page when a focused text field has a
+ * computed font-size below 16px. The composer is 13.8px, so tapping it zoomed
+ * the viewport ~16% and made everything — transcript included — look bigger
+ * than the CSS says. Keep text fields at 16px on iOS only (Android does not
+ * do this, so desktop and Android keep the compact sizes).
+ */
+@supports (-webkit-touch-callout: none) {
+	.composer-pill textarea,
+	.field input {
+		font-size: 16px;
+	}
+}
+
 .composer-actions {
 	display: flex;
 	align-items: center;
