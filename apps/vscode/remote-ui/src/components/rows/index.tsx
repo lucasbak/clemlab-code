@@ -2,10 +2,12 @@ import { memo, useState } from "react"
 import {
 	type ClineCompactionInfo,
 	type ClineMessage,
+	type ClineSayTool,
 	type ClineSubagentUsageInfo,
 	formatClockTime,
 	parseApiReqInfo,
 	parseCommandText,
+	parseDiff,
 	parseJson,
 	parseSayTool,
 	parseSubagentPrompts,
@@ -14,6 +16,7 @@ import {
 import { AskRow } from "./AskRow"
 import type { RowActions } from "./actions"
 import { CommandRow } from "./CommandRow"
+import { DiffView, diffSummaryText } from "./DiffView"
 import { DividerRow } from "./DividerRow"
 import { ErrorRow } from "./ErrorRow"
 import { FallbackRow } from "./FallbackRow"
@@ -97,6 +100,27 @@ function UserRow({ message }: { message: ClineMessage }) {
 	)
 }
 
+/** A diff the user edited into the conversation (`say: "user_feedback_diff"`). */
+function FeedbackDiffRow({ text }: { text: string | undefined }) {
+	const [open, setOpen] = useState(false)
+	const tool = parseJson<ClineSayTool>(text ?? "")
+	const lines = parseDiff(tool?.diff)
+	if (lines.length === 0) {
+		return <FallbackRow label="user_feedback_diff" text={text} />
+	}
+	return (
+		<div className="row tool-row">
+			<button aria-expanded={open} className="row-head" onClick={() => setOpen((value) => !value)} type="button">
+				<span className="row-verb">Edited</span>
+				{tool?.path ? <span className="row-detail mono">{baseName(tool.path)}</span> : null}
+				<span className="row-stats mono">{diffSummaryText(lines)}</span>
+				<span className="row-chevron">{open ? "⌄" : "›"}</span>
+			</button>
+			{open ? <DiffView lines={lines} /> : null}
+		</div>
+	)
+}
+
 function SayRow({ message, pending, actions }: MessageRowProps) {
 	const text = message.text
 	const partial = message.partial
@@ -161,6 +185,20 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 			)
 		case "error":
 			return <ErrorRow actions={actions} text={text} />
+		case "diff_error":
+		case "clineignore_error":
+			return <ErrorRow actions={actions} text={text} />
+		case "user_feedback_diff":
+			return <FeedbackDiffRow text={text} />
+		case "load_mcp_documentation":
+			return <DividerRow label="Loading MCP documentation" />
+		case "mcp_notification":
+			return <DividerRow label={text ? `MCP notification: ${text}` : "MCP notification"} />
+		case "cloud_provisioning":
+			return <DividerRow label={text || "Provisioning cloud sandbox"} />
+		case "hook_output_stream":
+			// Folded into the matching hook_status row, as in the sidebar.
+			return null
 		case "compaction": {
 			const info = parseJson<ClineCompactionInfo>(text)
 			const label = info
@@ -171,6 +209,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 		case "condense":
 			return <DividerRow label="Context condensed" />
 		case "shell_integration_warning":
+		case "shell_integration_warning_with_suggestion":
 			return <DividerRow label="Shell integration unavailable" />
 		case "info":
 			return <DividerRow label={text || "Info"} />
