@@ -73,6 +73,7 @@ function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: s
 			}),
 		},
 		postStateToWebview: vi.fn(async () => {}),
+		stateManager: { focusTask: vi.fn(async () => {}) },
 		idleTurnState: { set: vi.fn(), get: vi.fn() },
 		remoteOriginatedTasks: 0,
 	})

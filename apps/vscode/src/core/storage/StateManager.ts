@@ -52,7 +52,19 @@ export class StateManager {
 	private static instance: StateManager | null = null
 
 	private globalStateCache: GlobalStateAndSettings = {} as GlobalStateAndSettings
-	private taskStateCache: Partial<Settings> = {}
+	/**
+	 * Per-task settings overlays, keyed by task id. Every open conversation owns
+	 * the settings it overrides (model, mode, auto-approval, …): the overlay of
+	 * the focused task shadows global settings in `getGlobalSettingsKey()`, and a
+	 * session's config is built against that session's own overlay
+	 * (`getApiConfiguration(taskId)` / `getTaskSetting(taskId, key)`), so one
+	 * conversation's choices never leak into another.
+	 */
+	private taskStateCaches = new Map<string, Partial<Settings>>()
+	/** Task ids whose overlay has been reconciled with the settings file on disk. */
+	private loadedTaskSettings = new Set<string>()
+	/** The task whose overlay `getGlobalSettingsKey()` resolves against. */
+	private focusedTaskId: string | undefined
 	private sessionOverrideCache: Partial<Settings> = {}
 	private remoteConfigCache: Partial<RemoteConfigFields> = {} as RemoteConfigFields
 	private secretsCache: Secrets = {} as Secrets
@@ -189,7 +201,9 @@ export class StateManager {
 	}
 
 	/**
-	 * Set method for task settings keys - updates cache immediately and schedules debounced persistence
+	 * Set method for task settings keys - updates that task's overlay immediately
+	 * and schedules debounced persistence. Works for a background conversation's
+	 * task id too: the write lands in that task's own overlay, not the focused one.
 	 */
 	setTaskSettings<K extends keyof Settings>(taskId: string, key: K, value: Settings[K]): void {
 		if (!this.isInitialized) {
@@ -197,7 +211,7 @@ export class StateManager {
 		}
 
 		// Update cache immediately for instant access
-		this.taskStateCache[key] = value
+		this.overlayFor(taskId)[key] = value
 
 		// Add to pending persistence set and schedule debounced write
 		if (!this.pendingTaskState.has(taskId)) {
@@ -208,7 +222,8 @@ export class StateManager {
 	}
 
 	/**
-	 * Batch set method for task settings keys - updates cache immediately and schedules debounced persistence
+	 * Batch set method for task settings keys - updates that task's overlay
+	 * immediately and schedules debounced persistence.
 	 */
 	setTaskSettingsBatch(taskId: string, updates: Partial<Settings>): void {
 		if (!this.isInitialized) {
@@ -216,7 +231,7 @@ export class StateManager {
 		}
 
 		// Update cache in one go
-		Object.assign(this.taskStateCache, updates)
+		Object.assign(this.overlayFor(taskId), updates)
 
 		// Then track the keys for persistence
 		if (!this.pendingTaskState.has(taskId)) {
@@ -231,7 +246,28 @@ export class StateManager {
 	}
 
 	/**
-	 * Load task settings from disk into cache
+	 * Makes `taskId` the task whose overlay `getGlobalSettingsKey()` resolves
+	 * against (the conversation the task view is showing), and reconciles that
+	 * task's overlay with the settings file on disk. Pass undefined when no
+	 * conversation is focused (welcome view): reads then fall back to global
+	 * settings. Other conversations' overlays are left untouched.
+	 */
+	async focusTask(taskId: string | undefined): Promise<void> {
+		this.focusedTaskId = taskId
+		if (taskId && !this.loadedTaskSettings.has(taskId)) {
+			await this.loadTaskSettings(taskId)
+		}
+	}
+
+	/** The task whose overlay `getGlobalSettingsKey()` resolves against. */
+	getFocusedTaskId(): string | undefined {
+		return this.focusedTaskId
+	}
+
+	/**
+	 * Load task settings from disk into that task's overlay. Settings already in
+	 * the overlay (written this session, maybe still pending persistence) win
+	 * over the file, so a reload never clobbers a fresh change.
 	 */
 	async loadTaskSettings(taskId: string): Promise<void> {
 		if (!this.isInitialized) {
@@ -240,18 +276,25 @@ export class StateManager {
 
 		try {
 			const taskSettings = await readTaskSettingsFromStorage(taskId)
-			// Populate task cache with loaded settings
-			Object.assign(this.taskStateCache, taskSettings)
+			const overlay = this.taskStateCaches.get(taskId)
+			this.taskStateCaches.set(taskId, { ...(taskSettings as Partial<Settings>), ...overlay })
 		} catch (error) {
 			// If reading fails, just use empty cache
 			Logger.error("[StateManager] Failed to load task settings, defaulting to globally selected settings.", error)
+			if (!this.taskStateCaches.has(taskId)) {
+				this.taskStateCaches.set(taskId, {})
+			}
 		}
+		this.loadedTaskSettings.add(taskId)
 	}
 
 	/**
-	 * Clear task settings cache - ensures pending changes are persisted first
+	 * Drop task settings overlay(s) - ensures pending changes are persisted first.
+	 * With a task id, drops that conversation's overlay and unfocuses it if it was
+	 * the focused one (the conversation left the task view). Without one, drops
+	 * every overlay and unfocuses the task view.
 	 */
-	async clearTaskSettings(): Promise<void> {
+	async clearTaskSettings(taskId?: string): Promise<void> {
 		// If there are pending task settings, persist them first
 		if (this.pendingTaskState.size > 0) {
 			try {
@@ -264,8 +307,29 @@ export class StateManager {
 			}
 		}
 
-		this.taskStateCache = {}
+		if (taskId) {
+			this.taskStateCaches.delete(taskId)
+			this.loadedTaskSettings.delete(taskId)
+			this.pendingTaskState.delete(taskId)
+			if (this.focusedTaskId === taskId) {
+				this.focusedTaskId = undefined
+			}
+			return
+		}
+		this.taskStateCaches.clear()
+		this.loadedTaskSettings.clear()
+		this.focusedTaskId = undefined
 		this.pendingTaskState.clear()
+	}
+
+	/** The overlay for `taskId`, created on first write. */
+	private overlayFor(taskId: string): Partial<Settings> {
+		let overlay = this.taskStateCaches.get(taskId)
+		if (!overlay) {
+			overlay = {}
+			this.taskStateCaches.set(taskId, overlay)
+		}
+		return overlay
 	}
 
 	/**
@@ -410,14 +474,19 @@ export class StateManager {
 	/**
 	 * Convenience method for getting API configuration
 	 * Ensures cache is initialized if not already done
+	 *
+	 * `taskId` resolves the configuration as that conversation sees it (its own
+	 * model/provider overlay over global settings). Omitted, it resolves against
+	 * the focused conversation. Pass `undefined` explicitly to read global
+	 * defaults only (see getTaskSetting).
 	 */
-	getApiConfiguration(): ApiConfiguration {
+	getApiConfiguration(taskId?: string): ApiConfiguration {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
 		// Construct API configuration from cached component keys
-		return this.constructApiConfigurationFromCache()
+		return this.constructApiConfigurationFromCache(arguments.length > 0 ? taskId : this.focusedTaskId)
 	}
 
 	/**
@@ -429,8 +498,50 @@ export class StateManager {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
-		// Automatically categorize the API configuration keys
-		const { settingsUpdates, secretsUpdates } = Object.entries(apiConfiguration).reduce(
+		const { settingsUpdates, secretsUpdates } = this.categorizeApiConfiguration(apiConfiguration)
+
+		// Batch update settings (stored in global state)
+		if (Object.keys(settingsUpdates).length > 0) {
+			this.setRemoteConfigState(settingsUpdates)
+			this.setGlobalStateBatch(settingsUpdates)
+		}
+
+		// Batch update secrets
+		if (Object.keys(secretsUpdates).length > 0) {
+			this.setSecretsBatch(secretsUpdates)
+		}
+	}
+
+	/**
+	 * Sets an API configuration for one conversation only: model/provider (and
+	 * other settings) keys land in that task's overlay, so the conversation keeps
+	 * its own model without touching the global defaults new conversations start
+	 * from. Credentials are shared and still go to the (global) secrets cache.
+	 */
+	setApiConfigurationForTask(taskId: string, apiConfiguration: ApiConfiguration): void {
+		if (!this.isInitialized) {
+			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
+		}
+
+		const { settingsUpdates, secretsUpdates } = this.categorizeApiConfiguration(apiConfiguration)
+
+		// Remote config is org-managed policy for every conversation: a task-scoped
+		// write must never touch it, or the override would leak into every tab.
+		if (Object.keys(settingsUpdates).length > 0) {
+			this.setTaskSettingsBatch(taskId, settingsUpdates)
+		}
+
+		if (Object.keys(secretsUpdates).length > 0) {
+			this.setSecretsBatch(secretsUpdates)
+		}
+	}
+
+	/** Splits an API configuration into settings keys and secret keys. */
+	private categorizeApiConfiguration(apiConfiguration: ApiConfiguration): {
+		settingsUpdates: Partial<Settings>
+		secretsUpdates: Partial<Secrets>
+	} {
+		return Object.entries(apiConfiguration).reduce(
 			(acc, [key, value]) => {
 				if (key === undefined || value === undefined) {
 					return acc // Skip undefined values
@@ -448,37 +559,30 @@ export class StateManager {
 			},
 			{ settingsUpdates: {} as Partial<Settings>, secretsUpdates: {} as Partial<Secrets> },
 		)
-
-		// Batch update settings (stored in global state)
-		if (Object.keys(settingsUpdates).length > 0) {
-			this.setRemoteConfigState(settingsUpdates)
-			this.setGlobalStateBatch(settingsUpdates)
-		}
-
-		// Batch update secrets
-		if (Object.keys(secretsUpdates).length > 0) {
-			this.setSecretsBatch(secretsUpdates)
-		}
 	}
 
 	/**
 	 * Get method for global settings keys - reads from in-memory cache
-	 * Precedence: remote config > session override > task settings > global settings
+	 * Precedence: remote config > session override > focused task's overlay > global settings
 	 */
 	getGlobalSettingsKey<K extends keyof Settings>(key: K): Settings[K] {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
-		if (this.remoteConfigCache[key] !== undefined) {
-			return this.remoteConfigCache[key] as Settings[K]
+		return this.getSettingWithOverride(key)
+	}
+
+	/**
+	 * Get a settings key as one specific conversation sees it: remote config >
+	 * session override > that task's overlay > global settings. Pass undefined to
+	 * resolve against global settings only (a conversation that has not started
+	 * yet inherits the defaults).
+	 */
+	getTaskSetting<K extends keyof Settings>(taskId: string | undefined, key: K): Settings[K] {
+		if (!this.isInitialized) {
+			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
-		if (this.sessionOverrideCache[key] !== undefined) {
-			return this.sessionOverrideCache[key] as Settings[K]
-		}
-		if (this.taskStateCache[key] !== undefined) {
-			return this.taskStateCache[key]
-		}
-		return this.globalStateCache[key]
+		return this.getSettingWithOverride(key, taskId)
 	}
 
 	/**
@@ -531,6 +635,7 @@ export class StateManager {
 		// If there's an active task, reload its settings
 		if (currentTaskId) {
 			await this.loadTaskSettings(currentTaskId)
+			this.focusedTaskId = currentTaskId
 		}
 	}
 
@@ -556,7 +661,9 @@ export class StateManager {
 		this.globalStateCache = {} as GlobalStateAndSettings
 		this.secretsCache = {} as Secrets
 		this.workspaceStateCache = {} as LocalState
-		this.taskStateCache = {}
+		this.taskStateCaches.clear()
+		this.loadedTaskSettings.clear()
+		this.focusedTaskId = undefined
 		this.remoteConfigCache = {} as GlobalStateAndSettings
 		this.sessionOverrideCache = {}
 
@@ -667,8 +774,9 @@ export class StateManager {
 					return Promise.resolve()
 				}
 				const settingsToWrite: Record<string, any> = {}
+				const overlay = this.taskStateCaches.get(taskId)
 				for (const key of keys) {
-					const value = this.taskStateCache[key]
+					const value = overlay?.[key]
 					if (value !== undefined) {
 						settingsToWrite[key] = value
 					}
@@ -715,9 +823,15 @@ export class StateManager {
 
 	/**
 	 * Helper to get a setting value with override support
-	 * Precedence: remote config > session override > task settings > global settings
+	 * Precedence: remote config > session override > that task's overlay > global settings
+	 *
+	 * `taskId` defaults to the focused task. Pass undefined to resolve against
+	 * global settings only (see getTaskSetting).
 	 */
-	private getSettingWithOverride<K extends keyof Settings>(key: K): Settings[K] {
+	private getSettingWithOverride<K extends keyof Settings>(
+		key: K,
+		taskId: string | undefined = this.focusedTaskId,
+	): Settings[K] {
 		const remoteValue = this.remoteConfigCache[key]
 		if (remoteValue !== undefined) {
 			return remoteValue
@@ -725,7 +839,7 @@ export class StateManager {
 		if (this.sessionOverrideCache[key] !== undefined) {
 			return this.sessionOverrideCache[key]
 		}
-		const taskValue = this.taskStateCache[key]
+		const taskValue = taskId ? this.taskStateCaches.get(taskId)?.[key] : undefined
 		if (taskValue !== undefined) {
 			return taskValue
 		}
@@ -742,7 +856,7 @@ export class StateManager {
 	/**
 	 * Construct API configuration from cached component keys
 	 */
-	private constructApiConfigurationFromCache(): ApiConfiguration {
+	private constructApiConfigurationFromCache(taskId: string | undefined = this.focusedTaskId): ApiConfiguration {
 		// Build secrets object
 		const secrets = Object.fromEntries(SecretKeys.map((key) => [key, this.getSecret(key)])) as Secrets
 
@@ -755,7 +869,7 @@ export class StateManager {
 		}
 
 		// Build API handler settings object with task override support
-		const settings = Object.fromEntries(ApiHandlerSettingsKeys.map((key) => [key, this.getSettingWithOverride(key)]))
+		const settings = Object.fromEntries(ApiHandlerSettingsKeys.map((key) => [key, this.getSettingWithOverride(key, taskId)]))
 
 		return {
 			...secrets,

@@ -277,6 +277,10 @@ export class Controller {
 	set task(task: TaskProxy | undefined) {
 		const previous = this.focusedTask
 		this.focusedTask = task
+		// The task view's conversation is the one getGlobalSettingsKey() resolves
+		// against: switching tabs swaps in that tab's own settings overlay, so one
+		// conversation's model/mode/auto-approval never leaks into another.
+		void this.stateManager.focusTask(task?.taskId)
 		if (!task) {
 			if (previous) {
 				this.disposeRuntime(previous)
@@ -820,7 +824,7 @@ export class Controller {
 			setTurnPhase: (phase, anchorTs) => this.turnStateTracker.set(phase, anchorTs),
 			postStateToWebview: () => this.postStateToWebview(),
 			rebuilds: this.sessionRebuilds,
-			clearTaskSettings: () => this.stateManager.clearTaskSettings(),
+			clearTaskSettings: (taskId) => this.stateManager.clearTaskSettings(taskId),
 		})
 		this.taskStart = new SdkTaskStartCoordinator({
 			stateManager: this.stateManager,
@@ -2575,6 +2579,9 @@ export class Controller {
 		// tab we just left.
 		this.messageTranslatorState.getMinter().bumpEpoch()
 		this.task = runtime.task
+		// Swap the settings overlay to this tab's own before posting state, so the
+		// model/mode the webview shows is this conversation's, not the last tab's.
+		await this.stateManager.focusTask(taskId)
 		await this.postStateToWebview()
 	}
 

@@ -54,6 +54,13 @@ describe("auto-approve settings after New Task (#13260)", () => {
 	const makeTaskProxy = (taskId: string): TaskProxy =>
 		({ taskId, messageStateHandler: { clear: () => {} } }) as unknown as TaskProxy
 
+	// A task view is open on `taskId`: the proxy is installed and its settings
+	// overlay is the focused one (what the controller's `task` setter does).
+	const openTask = async (taskId: string) => {
+		task = makeTaskProxy(taskId)
+		await stateManager.focusTask(taskId)
+	}
+
 	const makeCoordinator = () =>
 		new SdkTaskControlCoordinator({
 			sessions: { endActiveSession: async () => {} },
@@ -114,7 +121,7 @@ describe("auto-approve settings after New Task (#13260)", () => {
 		// A task view is open (running or completed — the proxy stays installed
 		// either way) and the user unchecks "Edit files". The handler writes the
 		// setting to BOTH global state and the task overlay.
-		task = makeTaskProxy("task-1")
+		await openTask("task-1")
 		await clickCheckbox("editFiles", false)
 		expect(webviewSettings.actions.editFiles).toBe(false)
 
@@ -136,7 +143,7 @@ describe("auto-approve settings after New Task (#13260)", () => {
 
 	it("freezes forever if the overlay outlives the task view (the failure mode the fix prevents)", async () => {
 		// Same start: mid-task toggle populates the overlay.
-		task = makeTaskProxy("task-1")
+		await openTask("task-1")
 		await clickCheckbox("editFiles", false)
 		const versionAfterToggle = webviewSettings.version
 
