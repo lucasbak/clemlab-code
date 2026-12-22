@@ -43,15 +43,16 @@ export function ErrorRow({ text, pending, actions }: ErrorRowProps) {
 	const { message, details } = errorMessage(text)
 	return (
 		<div className={`row error-row${pending ? " pending" : ""}`}>
-			<div className="row-head static">
-				<span className="row-chevron">!</span>
+			<button
+				aria-expanded={details ? open : undefined}
+				className="row-head"
+				disabled={!details}
+				onClick={() => setOpen((value) => !value)}
+				type="button">
+				<span className="row-verb">Error</span>
 				<span className="row-detail">{message}</span>
-				{details ? (
-					<button className="link push" onClick={() => setOpen((value) => !value)} type="button">
-						{open ? "Hide details" : "Details"}
-					</button>
-				) : null}
-			</div>
+				{details ? <span className="row-chevron">{open ? "⌄" : "›"}</span> : null}
+			</button>
 			{open && details ? <pre className="code">{details}</pre> : null}
 			{pending ? (
 				<div className="row-actions">

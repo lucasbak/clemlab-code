@@ -25,10 +25,10 @@ export function SubagentPromptsRow({ prompts, pending, actions }: { prompts: str
 	return (
 		<div className={`row subagent-row${pending ? " pending" : ""}`}>
 			<div className="row-head static">
-				<span className="row-chevron">⚡</span>
 				<span className="row-verb">
 					{prompts.length === 1 ? "Launch subagent" : `Launch ${prompts.length} subagents`}
 				</span>
+				{pending ? <span className="row-stats">waiting</span> : null}
 				{actions.onOpenAgents ? (
 					<button className="link push" onClick={actions.onOpenAgents} type="button">
 						Agent map
@@ -92,24 +92,17 @@ export function SubagentStatusRow({ status, actions }: { status: ClineSaySubagen
 
 	return (
 		<div className="row subagent-row">
-			<div className="row-head static">
-				<button className="row-toggle" onClick={() => setOpen((value) => !value)} type="button">
-					<span className="row-chevron">{open ? "▾" : "▸"}</span>
-					{active ? (
-						<span className="spinner tiny" />
-					) : (
-						<StatusGlyph status={status.status === "failed" ? "failed" : "completed"} />
-					)}
-					<span className="row-verb">{active ? "Subagents running" : "Subagents"}</span>
-					<span className="row-detail">{summary}</span>
-				</button>
-				<span className="muted small">{extra.join(" · ")}</span>
-				{actions.onOpenAgents ? (
-					<button className="link push" onClick={actions.onOpenAgents} type="button">
-						Agent map
-					</button>
-				) : null}
-			</div>
+			<button aria-expanded={open} className="row-head" onClick={() => setOpen((value) => !value)} type="button">
+				<span className="row-verb">{active ? "Subagents running" : "Subagents"}</span>
+				<span className="row-detail">{summary}</span>
+				{extra.length > 0 ? <span className="row-stats">{extra.join(" · ")}</span> : null}
+				{active ? (
+					<span className="spinner tiny" />
+				) : (
+					<StatusGlyph status={status.status === "failed" ? "failed" : "completed"} />
+				)}
+				<span className="row-chevron">{open ? "⌄" : "›"}</span>
+			</button>
 			{open ? (
 				<div className="subagent-items">
 					{status.items.map((item) => (
@@ -126,6 +119,11 @@ export function SubagentStatusRow({ status, actions }: { status: ClineSaySubagen
 							<ItemDetails item={item} />
 						</div>
 					))}
+					{actions.onOpenAgents ? (
+						<button className="link" onClick={actions.onOpenAgents} type="button">
+							Open agent map
+						</button>
+					) : null}
 				</div>
 			) : null}
 		</div>

@@ -1010,7 +1010,8 @@ textarea:focus {
 .reasoning-row,
 .action-group,
 .subagent-row,
-.fallback-row {
+.fallback-row,
+.error-row {
 	position: relative;
 	padding-left: 20px;
 }
@@ -1020,7 +1021,8 @@ textarea:focus {
 .reasoning-row::before,
 .action-group::before,
 .subagent-row::before,
-.fallback-row::before {
+.fallback-row::before,
+.error-row::before {
 	content: "";
 	position: absolute;
 	left: 3px;
@@ -1035,7 +1037,8 @@ textarea:focus {
 .reasoning-row::after,
 .action-group::after,
 .subagent-row::after,
-.fallback-row::after {
+.fallback-row::after,
+.error-row::after {
 	content: "";
 	position: absolute;
 	left: 0;
@@ -1076,25 +1079,25 @@ textarea:focus {
 .option-btn {
 	width: 100%;
 	text-align: left;
-	padding: 8px 11px;
-	border-radius: 10px;
+	padding: 9px 12px;
+	border-radius: 12px;
 	border: 1px solid var(--border);
-	background: var(--panel);
+	background: var(--bg);
 	color: var(--text);
-	font-size: 12.5px;
+	font-size: 13px;
 	line-height: 1.4;
 	white-space: normal;
 }
 
 .option-btn.selected {
-	border-color: color-mix(in srgb, var(--link) 55%, transparent);
-	background: color-mix(in srgb, var(--link) 14%, transparent);
+	border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+	background: var(--accent-soft);
 	color: var(--text);
 	opacity: 1;
 }
 
 .question-row.pending .option-btn:not(:disabled) {
-	border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+	border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .command-row .row-detail {
@@ -1387,9 +1390,9 @@ pre.code.row {
 /* Errors + asks */
 .ask-row {
 	border: 1px solid var(--border);
-	border-radius: 12px;
-	padding: 13px 15px;
-	background: var(--bg-soft);
+	border-radius: 16px;
+	padding: 14px 16px;
+	background: var(--bg);
 }
 
 .ask-row.pending {
@@ -1399,28 +1402,20 @@ pre.code.row {
 
 .ask-title {
 	font-weight: 600;
-	font-size: 13px;
+	font-size: 14px;
+	letter-spacing: -0.01em;
 }
 
-.error-row {
-	border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-	background: color-mix(in srgb, var(--danger) 7%, transparent);
-	border-radius: 12px;
-	padding: 12px 14px;
+/* Errors read as a step row with a red dot; the payload toggle lives in the head. */
+.error-row::after {
+	background: var(--danger);
 }
 
-.fallback-row {
-	border-left: 2px solid var(--border);
-	padding-left: 12px;
+.error-row.pending::after {
+	background: var(--warn);
 }
 
 /* Subagents */
-.subagent-row {
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	padding: 11px 13px;
-	background: var(--bg-soft);
-}
 
 .subagent-items {
 	display: flex;
@@ -1454,12 +1449,20 @@ pre.code.row {
 	padding-left: 18px;
 }
 
+/* The agent-map link sits under the items, left-aligned with them. */
+.subagent-items .link {
+	align-self: flex-start;
+	text-align: left;
+}
+
 .subagent-prompt {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	font-size: 12.5px;
 	color: var(--text-soft);
-	padding: 2px 0 2px 18px;
-	border-left: 2px solid var(--border);
-	margin-left: 5px;
 }
 
 .subagent-result {
@@ -1472,6 +1475,29 @@ pre.code.row {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
+	margin: 2px 0 0;
+	padding-left: 18px;
+	font-size: 12.5px;
+	color: var(--text-soft);
+}
+
+/* Subagent status glyphs: ✓ green, ✕ red, ○ grey (running rows show a spinner). */
+.glyph {
+	flex: none;
+	font-size: 12px;
+	line-height: 1;
+}
+
+.glyph.status-completed {
+	color: var(--ok);
+}
+
+.glyph.status-failed {
+	color: var(--danger);
+}
+
+.glyph.status-pending {
+	color: var(--muted);
 }
 
 /* Attachments (composer + user rows) */
@@ -1993,7 +2019,7 @@ pre.code.row {
 	gap: 8px;
 	background: var(--warn-soft);
 	border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
-	border-radius: 12px;
+	border-radius: 16px;
 	padding: 8px 12px;
 }
 
