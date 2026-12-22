@@ -246,76 +246,106 @@ export interface RemoteNotifierOptions {
 	debounceMs?: number
 }
 
+interface PendingNotification {
+	event: NotifyEvent
+	previous: NotifierSnapshot
+	timer: ReturnType<typeof setTimeout>
+}
+
 /**
  * Debounces transitions and suppresses notifications the user does not need:
- * - the first snapshot after start is only a baseline (no notification for an
- *   ask that was already pending before the host started),
- * - a new task id resets the baseline,
+ * - the first snapshot of a conversation is only a baseline (no notification
+ *   for an ask that was already pending before the host started),
+ * - each conversation is tracked on its own key, so a background tab that
+ *   finishes while another tab is focused still notifies,
  * - an ask answered inside the debounce window (auto-approved tool, quick
  *   reply) never fires,
  * - nothing is sent while a paired device reports it is on screen.
  */
 export class RemoteNotifier {
-	private snapshot: NotifierSnapshot | null = null
-	private lastNotifiedKey: string | null = null
-	private pending?: { event: NotifyEvent; previous: NotifierSnapshot; timer: ReturnType<typeof setTimeout> }
+	private snapshots = new Map<string, NotifierSnapshot>()
+	private lastNotifiedKeys = new Map<string, string>()
+	private pending = new Map<string, PendingNotification>()
 
 	constructor(private readonly options: RemoteNotifierOptions) {}
 
 	observe(next: NotifierSnapshot): void {
-		const previous = this.snapshot
-		this.snapshot = next
-		if (!previous || previous.taskId !== next.taskId) {
-			this.cancelPending()
+		const key = next.taskId ?? ""
+		const previous = this.snapshots.get(key)
+		this.snapshots.set(key, next)
+		if (!previous) {
 			return
 		}
 		const event = classifyTransition(previous, next)
 		if (!event) {
 			return
 		}
-		if (event.key === this.lastNotifiedKey || event.key === this.pending?.event.key) {
+		const queued = this.pending.get(key)
+		if (event.key === this.lastNotifiedKeys.get(key) || event.key === queued?.event.key) {
 			return
 		}
-		this.cancelPending()
-		const pending = {
+		this.cancelPending(key)
+		const entry: PendingNotification = {
 			event,
 			previous,
-			timer: setTimeout(() => this.fire(pending), this.options.debounceMs ?? DEFAULT_DEBOUNCE_MS),
+			timer: setTimeout(() => this.fire(key, entry), this.options.debounceMs ?? DEFAULT_DEBOUNCE_MS),
 		}
-		pending.timer.unref?.()
-		this.pending = pending
+		entry.timer.unref?.()
+		this.pending.set(key, entry)
 	}
 
-	private fire(pending: { event: NotifyEvent; previous: NotifierSnapshot; timer: ReturnType<typeof setTimeout> }): void {
-		if (this.pending !== pending) {
+	private fire(key: string, entry: PendingNotification): void {
+		if (this.pending.get(key) !== entry) {
 			return
 		}
-		this.pending = undefined
-		const current = this.snapshot
+		this.pending.delete(key)
+		const current = this.snapshots.get(key)
 		if (!current) {
 			return
 		}
 		// Re-classify against the latest snapshot: the ask may have been answered
 		// (auto-approved tool, quick reply) inside the debounce window.
-		const confirmed = classifyTransition(pending.previous, current)
-		if (!confirmed || confirmed.key !== pending.event.key) {
+		const confirmed = classifyTransition(entry.previous, current)
+		if (!confirmed || confirmed.key !== entry.event.key) {
 			return
 		}
-		this.lastNotifiedKey = confirmed.key
+		this.lastNotifiedKeys.set(key, confirmed.key)
 		if (this.options.isSuppressed?.()) {
 			return
 		}
 		void Promise.resolve(this.options.send(confirmed)).catch(() => undefined)
 	}
 
-	dispose(): void {
-		this.cancelPending()
+	/** Drops one conversation that is no longer open (its tab closed). */
+	forget(taskId: string): void {
+		this.cancelPending(taskId)
+		this.snapshots.delete(taskId)
+		this.lastNotifiedKeys.delete(taskId)
 	}
 
-	private cancelPending(): void {
-		if (this.pending) {
-			clearTimeout(this.pending.timer)
-			this.pending = undefined
+	/** Keeps only the conversations still open, forgetting the ones that closed. */
+	prune(openTaskIds: readonly string[]): void {
+		const open = new Set(openTaskIds)
+		for (const key of [...this.snapshots.keys()]) {
+			if (!open.has(key)) {
+				this.forget(key)
+			}
+		}
+	}
+
+	dispose(): void {
+		for (const key of [...this.pending.keys()]) {
+			this.cancelPending(key)
+		}
+		this.snapshots.clear()
+		this.lastNotifiedKeys.clear()
+	}
+
+	private cancelPending(key: string): void {
+		const pending = this.pending.get(key)
+		if (pending) {
+			clearTimeout(pending.timer)
+			this.pending.delete(key)
 		}
 	}
 }

@@ -49,6 +49,7 @@ export function remoteConversationScope(service: string, method: string, message
 		case "cline.TaskService.proceedWhileRunningCommand":
 		case "cline.TaskService.clearTask":
 		case "cline.TaskService.editMessageAndRegenerate":
+		case "cline.TaskService.taskFeedback":
 		case "cline.StateService.togglePlanActModeProto":
 		case "cline.StateService.getSubagentRun":
 		case "cline.UiService.subscribeToPartialMessage":

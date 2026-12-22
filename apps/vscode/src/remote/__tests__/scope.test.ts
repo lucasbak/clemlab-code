@@ -33,6 +33,7 @@ describe("remoteConversationScope", () => {
 			["cline.TaskService", "cancelQueuedPrompt"],
 			["cline.TaskService", "clearTask"],
 			["cline.TaskService", "editMessageAndRegenerate"],
+			["cline.TaskService", "taskFeedback"],
 			["cline.StateService", "togglePlanActModeProto"],
 			["cline.UiService", "subscribeToPartialMessage"],
 		]) {
@@ -46,7 +47,6 @@ describe("remoteConversationScope", () => {
 
 	it("leaves host-level RPCs unscoped", () => {
 		expect(remoteConversationScope("cline.StateService", "subscribeToState", {})).toEqual({ kind: "host" })
-		expect(remoteConversationScope("cline.TaskService", "getTaskHistory", {})).toEqual({ kind: "host" })
-		expect(remoteConversationScope("cline.TaskService", "deleteAllTaskHistory", {})).toEqual({ kind: "host" })
+		expect(remoteConversationScope("cline.StateService", "getLatestState", {})).toEqual({ kind: "host" })
 	})
 })

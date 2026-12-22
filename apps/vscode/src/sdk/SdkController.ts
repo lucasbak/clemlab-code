@@ -2536,6 +2536,25 @@ export class Controller {
 	}
 
 	/**
+	 * Live state of one open conversation — focused or background — for
+	 * per-session observers such as the remote notifier: its title, turn phase
+	 * and transcript. Returns undefined when the conversation has no live
+	 * session.
+	 */
+	conversationState(taskId: string): { title?: string; phase: string; messages: ClineMessage[] } | undefined {
+		const runtime = this.runtimeFor(taskId)
+		if (!runtime) {
+			return undefined
+		}
+		const task = runtime.task
+		return {
+			title: task ? this.taskTitleFor(task) : undefined,
+			phase: runtime.turnState.currentPhase,
+			messages: task?.messageStateHandler?.getClineMessages?.() ?? [],
+		}
+	}
+
+	/**
 	 * Brings an open tab to the task view. A live session only changes focus —
 	 * the tab that loses focus keeps running in the background. A tab whose
 	 * session already ended is reopened from history instead.

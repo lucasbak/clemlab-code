@@ -186,15 +186,54 @@ describe("RemoteNotifier", () => {
 		notifier.dispose()
 	})
 
-	it("resets on a new task id", async () => {
+	it("tracks every conversation on its own key, so a background tab still notifies", async () => {
 		const sent: string[] = []
 		const notifier = new RemoteNotifier({
 			send: (event) => {
-				sent.push(event.key)
+				sent.push(`${event.taskId}:${event.key}`)
+			},
+			debounceMs: 5,
+		})
+		// Two open tabs: "a" is in the foreground, "b" runs in the background.
+		notifier.observe(snapshot(say(1, "text", "working"), { taskId: "a" }))
+		notifier.observe(snapshot(say(1, "text", "working"), { taskId: "b" }))
+		// "a" moves on (no notification), then "b" finishes in the background.
+		notifier.observe(snapshot(say(2, "text", "still working"), { taskId: "a" }))
+		notifier.observe(snapshot(say(2, "completion_result", "Done"), { taskId: "b" }))
+		await wait(30)
+		expect(sent).toEqual(["b:completed:2"])
+		notifier.dispose()
+	})
+
+	it("does not repeat a notification already sent for a conversation", async () => {
+		const sent: string[] = []
+		const notifier = new RemoteNotifier({
+			send: (event) => {
+				sent.push(`${event.taskId}:${event.key}`)
 			},
 			debounceMs: 5,
 		})
 		notifier.observe(snapshot(say(1, "text", "working"), { taskId: "a" }))
+		notifier.observe(snapshot(say(2, "completion_result", "Done"), { taskId: "a" }))
+		notifier.observe(snapshot(say(1, "text", "working"), { taskId: "b" }))
+		notifier.observe(snapshot(say(2, "completion_result", "Done"), { taskId: "b" }))
+		await wait(30)
+		expect(sent).toEqual(["a:completed:2", "b:completed:2"])
+		notifier.dispose()
+	})
+
+	it("forgets conversations that are no longer open", async () => {
+		const sent: string[] = []
+		const notifier = new RemoteNotifier({
+			send: (event) => {
+				sent.push(`${event.taskId}:${event.key}`)
+			},
+			debounceMs: 5,
+		})
+		notifier.observe(snapshot(say(1, "text", "working"), { taskId: "a" }))
+		notifier.observe(snapshot(say(1, "text", "working"), { taskId: "b" }))
+		notifier.prune(["a"])
+		// "b" was closed: it is a fresh baseline again, not a transition.
 		notifier.observe(snapshot(say(2, "completion_result", "Done"), { taskId: "b" }))
 		await wait(30)
 		expect(sent).toEqual([])

@@ -20,13 +20,19 @@ export const RemoteControlChip = () => {
 	const { remoteControl, openTasks } = useExtensionState()
 	const focusedTab = openTasks?.find((tab) => tab.focused)
 	const shared = focusedTab?.remote === true
+	const sharedCount = openTasks?.filter((tab) => tab.remote === true).length ?? 0
 	const armed = remoteControl?.armed ?? false
 	const devices = remoteControl?.connectedDevices ?? 0
 	const port = remoteControl?.port ?? 0
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 
-	const label = shared ? (devices > 0 ? `Remote · ${devices}` : `Remote :${port}`) : "Remote"
+	// The port is an implementation detail of the bridge; what the user cares
+	// about is how many conversations are switched on for remote devices. The dot
+	// next to the label says whether a device is attached right now.
+	const label = sharedCount > 0 ? `Remote · ${sharedCount}` : "Remote"
+	const deviceSummary = devices === 1 ? "1 device connected" : `${devices} devices connected`
+	const sharedSummary = sharedCount === 1 ? "1 conversation shared" : `${sharedCount} conversations shared`
 
 	const toggle = async () => {
 		if (!focusedTab || busy) {
@@ -48,9 +54,9 @@ export const RemoteControlChip = () => {
 	const title = error
 		? error
 		: shared
-			? `Remote control is on for this conversation${armed ? ` (bridge armed on port ${port})` : ""} — click to turn it off`
+			? `Remote control is on for this conversation${armed ? ` — bridge armed on port ${port}, ${deviceSummary}` : ""} (${sharedSummary}). Click to turn it off.`
 			: focusedTab
-				? "Share this conversation with paired remote devices"
+				? `Share this conversation with paired remote devices${sharedCount > 0 ? ` (${sharedSummary})` : ""}`
 				: "Start a task to share it with remote devices"
 
 	return (
@@ -59,7 +65,7 @@ export const RemoteControlChip = () => {
 				aria-busy={busy}
 				aria-label={
 					shared
-						? `Remote control is on for this conversation${armed ? ` on port ${port}` : ""} — turn it off`
+						? `Remote control is on for this conversation (${sharedSummary}${armed ? `, bridge armed on port ${port}, ${deviceSummary}` : ""}) — turn it off`
 						: "Share this conversation with paired remote devices"
 				}
 				aria-pressed={shared}

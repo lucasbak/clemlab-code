@@ -102,6 +102,22 @@ describe("SdkController — open tabs", () => {
 		])
 	})
 
+	it("reports a background tab's own title, phase and transcript", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "Fix the build" })
+		const tabB = makeRuntime("tab-b", { prompt: "Write docs" })
+		Object.assign(tabB.turnState, { currentPhase: "awaiting_followup" })
+		const { controller } = makeController([tabA, tabB], "tab-a")
+
+		const live = SdkController.prototype.conversationState.call(controller as never, "tab-b")
+
+		expect(live?.title).toBe("Write docs")
+		expect(live?.phase).toBe("awaiting_followup")
+		expect(live?.messages.some((message) => message.say === "task" && message.text === "Write docs")).toBe(true)
+		// Each tab answers for itself, and a task with no live session has no state.
+		expect(SdkController.prototype.conversationState.call(controller as never, "tab-a")?.title).toBe("Fix the build")
+		expect(SdkController.prototype.conversationState.call(controller as never, "missing")).toBeUndefined()
+	})
+
 	it("focuses a background tab without stopping or dropping the tab it left", async () => {
 		const tabA = makeRuntime("tab-a", { prompt: "first" })
 		const tabB = makeRuntime("tab-b", { prompt: "second" })

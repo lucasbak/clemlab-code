@@ -68,19 +68,36 @@ describe("RemoteControlChip", () => {
 		mocks.state.openTasks = [sharedTab({ remote: true })]
 		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 0 }
 		rerender(<RemoteControlChip />)
-		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote :8899")
+		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote · 1")
 
 		fireEvent.click(screen.getByTestId("remote-control-chip"))
 		await waitFor(() => expect(mocks.setTaskRemoteControl).toHaveBeenCalledTimes(2))
 		expect(mocks.setTaskRemoteControl.mock.calls[1][0]).toMatchObject({ taskId: "tab-1", enabled: false })
 	})
 
-	it("shows the device count once a phone is attached to the shared conversation", () => {
-		mocks.state.openTasks = [sharedTab({ remote: true })]
+	it("counts the conversations switched on, not the bridge port or the devices", () => {
+		mocks.state.openTasks = [
+			sharedTab({ remote: true }),
+			sharedTab({ id: "tab-2", focused: false, remote: true }),
+			sharedTab({ id: "tab-3", focused: false, remote: false }),
+		]
 		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 2 }
 		render(<RemoteControlChip />)
 
-		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote · 2")
+		const chip = screen.getByTestId("remote-control-chip")
+		expect(chip).toHaveTextContent("Remote · 2")
+		expect(chip).not.toHaveTextContent("8899")
+		expect(chip.getAttribute("title")).toContain("2 conversations shared")
+		expect(chip.getAttribute("title")).toContain("2 devices connected")
+	})
+
+	it("shows no count while no conversation is shared, even with the bridge armed", () => {
+		mocks.state.openTasks = [sharedTab({ remote: false })]
+		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 1 }
+		render(<RemoteControlChip />)
+
+		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote")
+		expect(screen.getByTestId("remote-control-chip")).not.toHaveTextContent("8899")
 	})
 
 	it("opens the pairing panel from the pair button only while the conversation is shared", () => {

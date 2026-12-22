@@ -9,6 +9,10 @@
  *  - StateService.updateAutoApprovalSettings, resetState, trustWorkspace, setWelcomeViewCompleted
  *  - every McpService, AccountService, CheckpointsService, FileService and WebService RPC
  *  - anything that opens editors, diffs, terminals or external UIs on the host
+ *  - the history RPCs (getTaskHistory, toggleTaskFavorite, deleteTasksWithIds,
+ *    deleteAllTaskHistory): they act on every conversation's metadata, not on one
+ *    shared conversation. The remote UI renders the shared-only `taskHistory` the
+ *    state frame carries (see state-frame.ts), so it needs none of them.
  */
 const ALLOWED_RPCS: Readonly<Record<string, readonly string[]>> = {
 	// getTaskMessages is the incremental transcript sync the remote UI uses instead of
@@ -26,10 +30,6 @@ const ALLOWED_RPCS: Readonly<Record<string, readonly string[]>> = {
 		"showTaskWithId",
 		"focusTask",
 		"closeTask",
-		"getTaskHistory",
-		"toggleTaskFavorite",
-		"deleteTasksWithIds",
-		"deleteAllTaskHistory",
 		"editMessageAndRegenerate",
 		"taskFeedback",
 	],

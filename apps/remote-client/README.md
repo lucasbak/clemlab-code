@@ -39,6 +39,10 @@ requests aimed at any other conversation are refused by the bridge.
   Control` stays up.
 - A conversation started from a paired device is shared from the start, so the
   device that created it can keep driving it.
+- The remote window is a mirror of the extension for the shared conversations
+  only: its tab strip, history list, focused-conversation state and RPC surface
+  cover exactly the conversations with the switch on. History and other
+  host-level RPCs are not exposed to paired devices.
 - The switch is a property of the live conversation: a window reload shares
   nothing until you switch a conversation on again.
 

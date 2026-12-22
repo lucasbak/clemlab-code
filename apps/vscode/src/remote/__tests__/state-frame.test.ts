@@ -156,4 +156,92 @@ describe("sanitizeStateFrame", () => {
 
 		expect(sanitizeStateFrame(response)).toBe(response)
 	})
+
+	it("keeps only the shared conversations in the task history", () => {
+		const response = stateFrame(
+			{
+				openTasks: [
+					{ id: "tab-a", title: "Shared one", status: "idle", focused: true, remote: true },
+					{ id: "tab-b", title: "Private one", status: "idle", focused: false, remote: false },
+				],
+				taskHistory: [
+					{ id: "tab-a", task: "Shared one", ts: 2 },
+					{ id: "old-private", task: "Private from yesterday", ts: 1 },
+				],
+				messagesOmitted: true,
+				messageCount: 3,
+			},
+			{ messagesOmitted: true, messageCount: 3 },
+		)
+
+		const sanitized = sanitizeStateFrame(response)
+		const state = JSON.parse((sanitized.message as Record<string, any>).stateJson)
+
+		expect(state.taskHistory).toEqual([{ id: "tab-a", task: "Shared one", ts: 2 }])
+		expect((sanitized.message as Record<string, any>).stateJson).not.toContain("Private from yesterday")
+	})
+
+	it("hides the focused conversation's state while that conversation is not shared", () => {
+		const response = stateFrame(
+			{
+				openTasks: [{ id: "tab-b", title: "Private one", status: "running", focused: true, remote: false }],
+				currentTaskItem: { id: "tab-b", task: "Private one" },
+				turnState: { phase: "streaming", seq: 4 },
+				queuedPrompts: [{ id: "p1", prompt: "Private follow-up" }],
+				subagentRuns: [{ id: "a1" }],
+				mode: "act",
+				messagesOmitted: true,
+				messageCount: 3,
+			},
+			{ messagesOmitted: true, messageCount: 3 },
+		)
+
+		const sanitized = sanitizeStateFrame(response)
+		const state = JSON.parse((sanitized.message as Record<string, any>).stateJson)
+
+		expect(state.openTasks).toEqual([])
+		expect(state.currentTaskItem).toBeUndefined()
+		expect(state.turnState).toBeUndefined()
+		expect(state.queuedPrompts).toBeUndefined()
+		expect(state.subagentRuns).toBeUndefined()
+		// Host-level settings stay: the remote UI needs the mode and model.
+		expect(state.mode).toBe("act")
+		expect((sanitized.message as Record<string, any>).stateJson).not.toContain("Private")
+	})
+
+	it("keeps the focused conversation's state when that conversation is shared", () => {
+		const response = stateFrame(
+			{
+				openTasks: [
+					{ id: "tab-a", title: "Shared one", status: "running", focused: true, remote: true },
+					{ id: "tab-b", title: "Private one", status: "idle", focused: false, remote: false },
+				],
+				currentTaskItem: { id: "tab-a", task: "Shared one" },
+				turnState: { phase: "streaming" },
+				messagesOmitted: true,
+				messageCount: 3,
+			},
+			{ messagesOmitted: true, messageCount: 3 },
+		)
+
+		const state = JSON.parse((sanitizeStateFrame(response).message as Record<string, any>).stateJson)
+
+		expect(state.openTasks).toEqual([{ id: "tab-a", title: "Shared one", status: "running", focused: true, remote: true }])
+		expect(state.currentTaskItem).toEqual({ id: "tab-a", task: "Shared one" })
+		expect(state.turnState).toEqual({ phase: "streaming" })
+	})
+
+	it("leaves a host without openTasks alone", () => {
+		const response = stateFrame(
+			{
+				currentTaskItem: { id: "t1", task: "Legacy host task" },
+				taskHistory: [{ id: "t1", task: "Legacy host task", ts: 1 }],
+				messagesOmitted: true,
+				messageCount: 3,
+			},
+			{ messagesOmitted: true, messageCount: 3 },
+		)
+
+		expect(sanitizeStateFrame(response)).toBe(response)
+	})
 })

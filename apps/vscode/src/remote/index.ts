@@ -276,10 +276,11 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	})
 	disposables.push({ dispose: () => setRemoteControlExposure(undefined) })
 
-	// Task-finished / needs-input notifications. The notifier observes the same
-	// coalesced state pushes the webview receives (addStateUpdateListener) and fans
-	// out to every device that enabled Web Push; the transcript is read from the
-	// live task because large snapshots omit it (state-envelope.ts).
+	// Task-finished / needs-input notifications. Every open conversation — focused
+	// or background — feeds the notifier from its own runtime (onSessionEvent), so
+	// a shared tab that finishes while another tab is focused still notifies; each
+	// conversation is tracked under its own id. Notifications fan out to every
+	// device that enabled Web Push.
 	const notifier = new RemoteNotifier({
 		send: async (event) => {
 			// Push only for conversations the user shared with remote devices:
@@ -311,14 +312,36 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 		{ dispose: () => notifier.dispose() },
 		{
 			dispose: addStateUpdateListener((state) => {
-				const live = controller.task?.messageStateHandler?.getClineMessages?.()
-				notifier.observe(snapshotFromState(state, live && live.length > 0 ? live : undefined))
+				// A closed tab is gone for good: drop what the notifier held for it.
+				notifier.prune((state.openTasks ?? []).map((tab) => tab.id))
 				// A conversation switch can flip without the bridge changing state
 				// (another conversation is still shared), so the shared count in the
 				// status bar is refreshed from the pushes the webview already gets.
 				if (sharedConversationCount() !== lastSharedCount) {
 					updateStatusBar()
 				}
+			}),
+		},
+		{
+			// Per-conversation notifications: every open tab, focused or background,
+			// reports its own transcript and turn phase. Only shared conversations
+			// notify (the send hook re-checks the switch as well).
+			dispose: controller.onSessionEvent((_messages, event) => {
+				const taskId = event.payload.sessionId
+				if (!controller.isRemoteControlEnabled(taskId)) {
+					return
+				}
+				const live = controller.conversationState(taskId)
+				if (!live) {
+					return
+				}
+				notifier.observe(
+					snapshotFromState({
+						currentTaskItem: { id: taskId, task: live.title },
+						clineMessages: live.messages,
+						turnState: { phase: live.phase },
+					}),
+				)
 			}),
 		},
 	)
