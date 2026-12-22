@@ -14,8 +14,12 @@ interface ComposerProps {
 	project?: string
 	/** True while the socket is down and the app is retrying. */
 	reconnecting?: boolean
+	/** True while a foreground terminal command is running: the agent can be told to proceed with its partial output. */
+	foregroundCommandRunning?: boolean
 	onToggleMode: () => void
 	onStop: () => void
+	/** Detaches the running foreground command and lets the agent continue (webview: "Proceed while running"). */
+	onProceedWhileRunning?: () => void
 	/** Uploads one picked/dropped file to the host; rejects with a readable message. */
 	onUploadFile: (file: File) => Promise<UploadedFile>
 	onSubmitText: (text: string, attachments: UploadedFile[]) => void
@@ -34,8 +38,10 @@ export function Composer({
 	autoApprove,
 	project,
 	reconnecting,
+	foregroundCommandRunning,
 	onToggleMode,
 	onStop,
+	onProceedWhileRunning,
 	onUploadFile,
 	onSubmitText,
 	onRespond,
@@ -267,6 +273,16 @@ export function Composer({
 						{model ? <span className="meta-model">{model}</span> : null}
 					</div>
 					<div className="composer-actions">
+						{foregroundCommandRunning && onProceedWhileRunning ? (
+							<button
+								className="foot-btn proceed"
+								disabled={busy}
+								onClick={onProceedWhileRunning}
+								title="Let the agent continue with the command's output so far; the command keeps running in the terminal"
+								type="button">
+								Proceed while running
+							</button>
+						) : null}
 						{running ? (
 							<button className="stop-btn" disabled={busy} onClick={onStop} title="Stop the task" type="button">
 								■

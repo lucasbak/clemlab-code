@@ -488,7 +488,19 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	}, [client, run, state?.mode])
 
 	const stopTask = useCallback(() => {
-		void run(() => client.request("cline.TaskService", "cancelTask", {}))
+		void run(async () => {
+			// Stopping a task that has a background terminal command cancels that
+			// command first, as the sidebar's cancel does: otherwise it keeps
+			// running on the host after the task is gone.
+			if (state?.backgroundCommandRunning) {
+				await client.request("cline.TaskService", "cancelBackgroundCommand", {})
+			}
+			await client.request("cline.TaskService", "cancelTask", {})
+		})
+	}, [client, run, state?.backgroundCommandRunning])
+
+	const proceedWhileRunning = useCallback(() => {
+		void run(() => client.request("cline.TaskService", "proceedWhileRunningCommand", {}))
 	}, [client, run])
 
 	const cancelQueued = useCallback(
@@ -738,9 +750,11 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				<Composer
 					autoApprove={approvalChips.length > 0}
 					busy={busy}
+					foregroundCommandRunning={focusedShared && Boolean(state?.foregroundCommandRunning)}
 					hasActiveTask={Boolean(activeTask) && draftTab === null && focusedShared}
 					mode={state?.mode}
 					model={modelLabel(state)}
+					onProceedWhileRunning={proceedWhileRunning}
 					onRespond={(responseType, text, attachments) => void respond(responseType, text, attachments)}
 					onStop={stopTask}
 					onSubmitText={handleSubmitText}

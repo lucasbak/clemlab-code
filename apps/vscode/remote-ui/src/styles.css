@@ -1723,6 +1723,17 @@ pre.code.row {
 	color: var(--text-soft);
 }
 
+/* "Proceed while running": the action offered while a foreground command runs,
+   crimson like the composer's other primary controls. */
+.foot-btn.proceed {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.foot-btn.proceed:hover:not(:disabled) {
+	background: var(--accent-soft);
+}
+
 .send-btn {
 	display: inline-flex;
 	align-items: center;
