@@ -276,6 +276,15 @@ export class Controller {
 
 	set task(task: TaskProxy | undefined) {
 		const previous = this.focusedTask
+		if (previous?.taskId !== task?.taskId) {
+			// The task view is moving to (or from) a different conversation: a new
+			// tab, a history open, a resume, a close. Bump the replica fence before
+			// the install so the snapshot that follows makes clients replace the
+			// transcript they hold instead of merging the two conversations' rows —
+			// `seq` is process-wide, so the new conversation's rows would otherwise
+			// look like newer rows of the one the client still shows.
+			this.messageMinter.bumpEpoch()
+		}
 		this.focusedTask = task
 		// The task view's conversation is the one getGlobalSettingsKey() resolves
 		// against: switching tabs swaps in that tab's own settings overlay, so one
@@ -847,6 +856,13 @@ export class Controller {
 				const runtime = this.runtimeFor(task.taskId)
 				runtime?.translator.clearTurnOutcome()
 				runtime?.turnState.set("streaming")
+				// A task a paired device starts is shared from the first snapshot, so
+				// the device that asked for it sees it stream instead of an unshared
+				// tab for the whole session startup (shareIfRemoteOriginated covers
+				// starts that install their task through another path).
+				if (runtime && this.remoteOriginatedTasks > 0) {
+					runtime.remoteControlEnabled = true
+				}
 			},
 			onAskResponse: (text, images, files) => this.askResponse(text, images, files),
 			onCancelTask: () => this.cancelTask(),
@@ -2584,11 +2600,10 @@ export class Controller {
 			return
 		}
 		this.sessions.focusSession(taskId)
-		// A tab switch replaces the transcript the webview shows. Bumping the fence
-		// first makes the snapshot that follows replace it wholesale instead of
-		// merging the two tabs' rows, and drops partials still in flight for the
-		// tab we just left.
-		this.messageTranslatorState.getMinter().bumpEpoch()
+		// Installing the other tab's task bumps the replica fence (see the `task`
+		// setter), so the snapshot that follows replaces the transcript clients
+		// show instead of merging the two tabs' rows, and drops partials still in
+		// flight for the tab we just left.
 		this.task = runtime.task
 		// Swap the settings overlay to this tab's own before posting state, so the
 		// model/mode the webview shows is this conversation's, not the last tab's.

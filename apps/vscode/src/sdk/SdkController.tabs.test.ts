@@ -55,16 +55,25 @@ function makeSession(sessionId: string, isRunning: boolean) {
 
 function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: string) {
 	const sessions = runtimes.map((runtime) => makeSession(runtime.sessionId, true))
+	// Production has ONE process-wide minter: every runtime's translator hands out
+	// the same instance, so a fence bump from any tab moves the one epoch. Share it
+	// here too, so `tabX.minter.bumpEpoch` observes bumps made through the view.
+	const sharedMinter = runtimes[0]?.minter ?? { bumpEpoch: vi.fn(() => 2) }
+	for (const runtime of runtimes) {
+		runtime.minter = sharedMinter
+		runtime.translator = { getMinter: () => sharedMinter }
+	}
 	const controller = Object.assign(Object.create(SdkController.prototype), {
 		runtimes: new Map(runtimes.map((runtime) => [runtime.sessionId, runtime])),
 		focusedTask: runtimes.find((runtime) => runtime.sessionId === focusedId)?.task,
+		messageMinter: sharedMinter,
+		idleTranslator: { getMinter: () => sharedMinter },
 		sessions: {
 			listSessions: () => sessions,
 			getSession: (sessionId: string) => sessions.find((session) => session.sessionId === sessionId),
-			focusSession: vi.fn((sessionId: string) => {
-				controller.focusedTask = runtimes.find((runtime) => runtime.sessionId === sessionId)?.task
-				return true
-			}),
+			// The sessions module owns which session is active; it does not move the
+			// task view — the `task` setter does (see SdkController.focusTask).
+			focusSession: vi.fn((_sessionId: string) => true),
 			endSession: vi.fn(async (sessionId: string) => {
 				const index = sessions.findIndex((session) => session.sessionId === sessionId)
 				if (index >= 0) {
@@ -135,6 +144,29 @@ describe("SdkController — open tabs", () => {
 		expect(tabA.messages.dispose).not.toHaveBeenCalled()
 		expect(controller.runtimes.has("tab-a")).toBe(true)
 		expect(controller.sessions.endSession).not.toHaveBeenCalled()
+	})
+
+	it("bumps the replica fence when another conversation takes the view", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const { controller } = makeController([tabA, tabB], "tab-a")
+
+		// A new tab (TaskService.newTask with newTab) installs its task through the
+		// same setter. Without the bump the client keeps the old transcript and
+		// merges the new conversation's rows into it (seq is process-wide).
+		controller.task = tabB.task
+
+		expect(controller.focusedTask).toBe(tabB.task)
+		expect(tabB.minter.bumpEpoch).toHaveBeenCalledTimes(1)
+	})
+
+	it("does not bump the fence when the same conversation is re-installed", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([tabA], "tab-a")
+
+		controller.task = tabA.task
+
+		expect(tabA.minter.bumpEpoch).not.toHaveBeenCalled()
 	})
 
 	it("does nothing when the tab is already focused", async () => {

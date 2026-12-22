@@ -92,6 +92,12 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	// moves, otherwise a delta of messages with seq > the newest seq we have.
 	const transcriptRef = useRef<ClineMessage[]>([])
 	const transcriptEpochRef = useRef<number | null>(null)
+	// Conversation the transcript and partials above belong to (the focused tab's
+	// task id). A host bumps the epoch when the view moves to another
+	// conversation, but an older host does not bump it when a new tab starts one,
+	// so the id is tracked too: a change forces a full refetch and drops the
+	// partials of the conversation we just left.
+	const conversationIdRef = useRef<string | undefined>(undefined)
 	const transcriptTargetRef = useRef<{ epoch: number; messageCount: number } | null>(null)
 	const transcriptSyncRef = useRef({ inFlight: false, rerun: false, forceFull: false })
 	// `${epoch}:${want}:${have}` of the last completeness retry, so a persistent
@@ -248,6 +254,18 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					}
 					const messagesOmitted = message?.messagesOmitted === true || parsed.messagesOmitted === true
 					const snapshotEpoch = numberOr(message?.messagesEpoch, parsed.epoch, 0)
+					const conversationId = parsed.currentTaskItem?.id
+					if (conversationIdRef.current !== conversationId) {
+						// The focused conversation changed: everything held belongs to the
+						// one we just left. Forget its epoch (so the next sync refetches
+						// the transcript from scratch and replaces it instead of merging
+						// two conversations' rows) and drop its partials.
+						conversationIdRef.current = conversationId
+						transcriptEpochRef.current = null
+						syncedSnapshotEpochRef.current = null
+						completenessRef.current.retriedKey = ""
+						setPartials((current) => (Object.keys(current).length === 0 ? current : {}))
+					}
 					if (!hasSharedFocusedConversation(parsed)) {
 						// Nothing about the focused conversation reaches this device: drop
 						// the transcript held for it and stop fetching. A shared
@@ -513,6 +531,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const openTask = useCallback(
 		(id: string) => {
 			setSidebarOpen(false)
+			setDraftTab(null)
 			void run(() => client.request("cline.TaskService", "showTaskWithId", { value: id }))
 		},
 		[client, run],
@@ -531,14 +550,21 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 	// Tab bar actions.
 	useEffect(() => {
-		// The first send focuses a different session, or the user switched tabs:
-		// either way the draft is over.
-		if (draftTab && focusedTabId !== draftTab.afterFocusedTabId) {
+		// The first send focuses the new conversation, or the user switched tabs:
+		// either way the draft is over. A frame that carries no focused tab (the
+		// host is mid-switch) is not a switch — clearing the draft on it would
+		// silently turn the next send into a message for the conversation the
+		// draft was started away from.
+		if (!draftTab || focusedTabId === undefined || draftTab.afterFocusedTabId === undefined) {
+			return
+		}
+		if (focusedTabId !== draftTab.afterFocusedTabId) {
 			setDraftTab(null)
 		}
 	}, [draftTab, focusedTabId])
 	const focusTab = useCallback(
 		(id: string) => {
+			setDraftTab(null)
 			void run(() => client.request("cline.TaskService", "focusTask", { value: id }))
 		},
 		[client, run],

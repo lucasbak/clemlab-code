@@ -202,6 +202,8 @@ interface BridgeController {
 	isRemoteControlEnabled: (taskId?: string) => boolean
 	runRemoteOriginatedTask: <T>(fn: () => Promise<T>) => Promise<T>
 	onSessionEvent: (listener: (messages: any[], event: { payload: { sessionId: string } }) => void) => () => void
+	/** The task view's task: the conversation a paired device is looking at. */
+	task?: { taskId: string }
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -633,6 +635,7 @@ describe("RemoteBridge", () => {
 		const ctx = await setup()
 		try {
 			ctx.controller.isRemoteControlEnabled = (taskId?: string) => taskId === "tab-shared"
+			ctx.controller.task = { taskId: "tab-shared" }
 			const token = await ctx.pairDevice()
 			const client = new TestClient(ctx.port)
 			await client.open()
@@ -662,6 +665,44 @@ describe("RemoteBridge", () => {
 			expect(frame.grpc_response.is_streaming).toBe(true)
 			expect(frame.grpc_response.message.text).toBe("shared words")
 			// Nothing from the unshared conversation reached the device.
+			await expect(client.next(300)).rejects.toThrow()
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("does not stream a background shared conversation's partials into the focused transcript", async () => {
+		const ctx = await setup()
+		try {
+			// Both tabs are shared, but the device is looking at one of them: the
+			// client merges partials into the transcript it shows, so the other
+			// tab's in-flight rows would land in the wrong conversation.
+			ctx.controller.isRemoteControlEnabled = (taskId?: string) => taskId === "tab-focused" || taskId === "tab-bg"
+			ctx.controller.task = { taskId: "tab-focused" }
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			await client.next()
+
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.UiService",
+					method: "subscribeToPartialMessage",
+					message: {},
+					request_id: "p2",
+					is_streaming: true,
+				},
+			})
+			await new Promise((resolve) => setTimeout(resolve, 100))
+
+			ctx.emitSessionEvent("tab-bg", [{ ts: 1, type: "say", say: "text", text: "background thinking", partial: true }])
+			ctx.emitSessionEvent("tab-focused", [{ ts: 2, type: "say", say: "text", text: "focused thinking", partial: true }])
+
+			const frame = await client.next()
+			expect(frame.grpc_response.message.text).toBe("focused thinking")
 			await expect(client.next(300)).rejects.toThrow()
 			client.close()
 		} finally {

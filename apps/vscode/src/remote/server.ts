@@ -917,24 +917,31 @@ export class RemoteBridge {
 	}
 
 	/**
-	 * Streams the in-flight messages of the conversations shared with a paired
-	 * device.
+	 * Streams the in-flight messages of the conversation a paired device is
+	 * looking at.
 	 *
 	 * `UiService.subscribeToPartialMessage` is a host-wide broadcast: it forwards
 	 * every session's partials to every subscriber (the webview's own subscription
 	 * relies on that), so a remote socket cannot use it directly — a paired device
 	 * would see the live text of conversations the user did not share. The bridge
 	 * listens to the session events itself instead and forwards a conversation
-	 * only while its remote-control switch is on. A device that connects while
-	 * nothing is shared therefore gets an idle stream instead of a denial, and
-	 * starts streaming as soon as the host shares a conversation.
+	 * only while its remote-control switch is on AND it is the focused one: the
+	 * device merges partials into the single transcript it shows, so a background
+	 * tab's in-flight rows would land in another conversation's transcript (the
+	 * webview's own bridge listener scopes the same way). A device that connects
+	 * while nothing is shared therefore gets an idle stream instead of a denial,
+	 * and starts streaming as soon as the host shares and focuses a conversation.
 	 */
 	private subscribeSharedPartials(ws: WebSocket, state: SocketState, request: GrpcRequest): void {
 		const controller = this.deps.getController()
 		const requestId = request.request_id
 		const unsubscribe = controller.onSessionEvent((messages, event) => {
 			// The SDK session id is the conversation (task) id.
-			if (!controller.isRemoteControlEnabled(event.payload.sessionId)) {
+			const sessionId = event.payload.sessionId
+			if (!controller.isRemoteControlEnabled(sessionId)) {
+				return
+			}
+			if (controller.task?.taskId !== sessionId) {
 				return
 			}
 			for (const message of messages) {
