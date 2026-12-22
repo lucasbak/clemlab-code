@@ -4,31 +4,26 @@ import { EmptyRequest } from "@shared/proto/cline/common"
 import type { Worktree } from "@shared/proto/cline/worktree"
 import { TrackWorktreeViewOpenedRequest } from "@shared/proto/cline/worktree"
 import { isClineManagedProvider } from "@shared/utils/cline"
-import { GitBranch, Sparkles } from "lucide-react"
+import { GitBranch } from "lucide-react"
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import RunningCloudTasks from "@/components/cloud/RunningCloudTasks"
 import { TaskTargetPanel } from "@/components/cloud/TaskTargetPanel"
-import BannerCarousel, { BannerData } from "@/components/common/BannerCarousel"
+import BannerCarousel from "@/components/common/BannerCarousel"
 import WhatsNewModal from "@/components/common/WhatsNewModal"
 import HistoryPreview from "@/components/history/HistoryPreview"
 import { useApiConfigurationHandlers } from "@/components/settings/utils/useApiConfigurationHandlers"
-import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import HomeHeader from "@/components/welcome/HomeHeader"
 import { SuggestedTasks } from "@/components/welcome/SuggestedTasks"
 import CreateWorktreeModal from "@/components/worktrees/CreateWorktreeModal"
 import { useClineAuth } from "@/context/ClineAuthContext"
 import { useExtensionState } from "@/context/ExtensionStateContext"
-import { useClinePassPromo } from "@/hooks/useClinePassPromo"
 import { useClineProviderCapabilities } from "@/hooks/useClineProviderCapabilities"
 import { AccountServiceClient, StateServiceClient, UiServiceClient, WorktreeServiceClient } from "@/services/grpc-client"
 import { convertBannerData } from "@/utils/bannerUtils"
 import { getCurrentPlatform } from "@/utils/platformUtils"
 import { getSessionDismissedBannerIds, markBannerDismissedForSession } from "@/utils/sessionBannerDismissals"
 import { WelcomeSectionProps } from "../../types/chatTypes"
-
-// Shares the legacy extension's banner id so a dismissal there carries over here.
-const CLINE_PASS_PROMO_BANNER_ID = "cline-pass-home-promo-v2"
 
 /** Banner actions that sign users in to Cline or switch them to a Cline provider. isClineUserOnly is audience targeting, not content. */
 export function pushesClineProvider(banner: BannerCardData): boolean {
@@ -101,7 +96,6 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 		[isClineCommercialBanner, welcomeBanners],
 	)
 	const { handleFieldsChange } = useApiConfigurationHandlers()
-	const { isClinePassEnabled, isUsingClinePass, openSubscribePage, switchToClinePassProvider } = useClinePassPromo()
 	// Seeded from the session-scoped record so dismissals survive unmounts.
 	const [dismissedLocalBanners, setDismissedLocalBanners] = useState<Set<string>>(() => getSessionDismissedBannerIds())
 
@@ -137,6 +131,10 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 	 */
 	const isBannerDismissed = useCallback(
 		(bannerId: string): boolean => {
+			// Hidden immediately on click, without waiting for the persisted state round-trip.
+			if (dismissedLocalBanners.has(bannerId)) {
+				return true
+			}
 			// Check if banner is in the dismissed banners list (new approach)
 			if (
 				dismissedBanners?.some((dismissed: { bannerId: string; dismissedAt: number }) => dismissed.bannerId === bannerId)
@@ -156,7 +154,13 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 			}
 			return false
 		},
-		[dismissedBanners, lastDismissedInfoBannerVersion, lastDismissedModelBannerVersion, lastDismissedCliBannerVersion],
+		[
+			dismissedLocalBanners,
+			dismissedBanners,
+			lastDismissedInfoBannerVersion,
+			lastDismissedModelBannerVersion,
+			lastDismissedCliBannerVersion,
+		],
 	)
 
 	/**
@@ -266,55 +270,6 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 	}, [])
 
 	/**
-	 * Promotional banner for ClinePass. Shown until dismissed, and only while
-	 * promotions are enabled and the user isn't already on ClinePass.
-	 */
-	const clinePassPromoBanner = useMemo((): BannerData | undefined => {
-		if (
-			!isClinePassEnabled ||
-			isUsingClinePass ||
-			isBannerDismissed(CLINE_PASS_PROMO_BANNER_ID) ||
-			dismissedLocalBanners.has(CLINE_PASS_PROMO_BANNER_ID)
-		) {
-			return undefined
-		}
-
-		return {
-			id: CLINE_PASS_PROMO_BANNER_ID,
-			icon: <Sparkles className="size-4 text-[var(--vscode-charts-yellow)]" />,
-			title: "Try ClinePass",
-			description: (
-				<div className="flex flex-col gap-2">
-					<p className="m-0">
-						A monthly subscription for the latest open-weights models, at much lower cost than paying for direct API
-						access.
-					</p>
-					<div>
-						<Button onClick={openSubscribePage} size="sm">
-							Get ClinePass
-						</Button>
-					</div>
-					<button
-						className="w-fit cursor-pointer border-0 bg-transparent p-0 text-left text-xs text-[var(--vscode-textLink-foreground)] underline hover:text-[var(--vscode-textLink-activeForeground,var(--vscode-textLink-foreground))]"
-						onClick={() => void switchToClinePassProvider()}
-						type="button">
-						Switch to ClinePass provider to access subscription.
-					</button>
-				</div>
-			),
-			onDismiss: () => handleBannerDismiss(CLINE_PASS_PROMO_BANNER_ID),
-		}
-	}, [
-		isClinePassEnabled,
-		isUsingClinePass,
-		isBannerDismissed,
-		dismissedLocalBanners,
-		openSubscribePage,
-		switchToClinePassProvider,
-		handleBannerDismiss,
-	])
-
-	/**
 	 * Build array of active banners for carousel
 	 * Combines hardcoded banners (bannerConfig) with dynamic banners from extension state
 	 */
@@ -337,9 +292,9 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 				}),
 			)
 
-		// ClinePass promo leads, then extension state banners, then hardcoded banners
-		return [...(clinePassPromoBanner ? [clinePassPromoBanner] : []), ...extensionStateBanners, ...hardcodedBanners]
-	}, [bannerConfig, banners, clineUser, handleBannerAction, handleBannerDismiss, clinePassPromoBanner, isClineCommercialBanner])
+		// Extension state banners lead, then hardcoded banners
+		return [...extensionStateBanners, ...hardcodedBanners]
+	}, [bannerConfig, banners, clineUser, handleBannerAction, handleBannerDismiss, isClineCommercialBanner])
 
 	return (
 		<div className="flex flex-col flex-1 w-full min-h-0 p-0 m-0">

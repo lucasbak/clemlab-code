@@ -15,8 +15,8 @@ vi.mock("../providers/GenericProviderSettings", () => ({
 	GenericProviderSettings: vi.fn((props) => <div data-testid="generic-provider-settings">{props.providerName}</div>),
 }))
 
-// ClinePassHint pulls in useClinePassPromo (auth context, grpc clients); these
-// tests exercise provider forms, so keep the promo surface inert.
+// The Cline provider settings pull in the Cline auth context and grpc clients;
+// these tests exercise provider forms, so keep the provider surface inert.
 vi.mock("../providers/ClineProvider", () => ({ ClineProvider: () => <div data-testid="cline-provider-settings" /> }))
 
 vi.mock("@/hooks/useClinePassPromo", () => ({

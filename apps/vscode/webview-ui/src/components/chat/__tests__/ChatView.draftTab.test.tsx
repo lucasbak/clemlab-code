@@ -103,7 +103,6 @@ vi.mock("../chat-view/components/layout/InputSection", () => ({
 	),
 }))
 vi.mock("../../menu/Navbar", () => ({ Navbar: () => null }))
-vi.mock("../../common/ClineProviderStageNotice", () => ({ default: () => null }))
 
 import ChatView from "../ChatView"
 

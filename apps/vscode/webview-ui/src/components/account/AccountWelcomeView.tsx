@@ -4,7 +4,6 @@ import { useClineSignIn } from "@/context/ClineAuthContext"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useClineProviderCapabilities } from "@/hooks/useClineProviderCapabilities"
 import ClineLogoVariable from "../../assets/ClineLogoVariable"
-import { ClinePassWelcomeCallout } from "./ClinePassCard"
 
 // export const AccountWelcomeView = () => (
 // 	<div className="flex flex-col items-center pr-3 gap-2.5">
@@ -23,8 +22,6 @@ export const AccountWelcomeView = () => {
 					? "Sign up for an account to get access to the latest models, billing dashboard to view usage and credits, and more upcoming features."
 					: "Sign in to your Cline account to view usage and billing."}
 			</p>
-
-			<ClinePassWelcomeCallout />
 
 			<VSCodeButton className="w-full mb-4" disabled={isLoginLoading} onClick={handleSignIn}>
 				{canSignUp ? "Sign up with Cline" : "Sign in to Cline"}

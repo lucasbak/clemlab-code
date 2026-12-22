@@ -7,7 +7,6 @@ vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: vi.fn() }
 vi.mock("@/context/ClineAuthContext", () => ({
 	useClineSignIn: () => ({ isLoginLoading: false, authStatusMessage: null, handleSignIn: vi.fn() }),
 }))
-vi.mock("../ClinePassCard", () => ({ ClinePassWelcomeCallout: () => null }))
 
 function renderWith(stage?: "paused") {
 	vi.mocked(useExtensionState).mockReturnValue({

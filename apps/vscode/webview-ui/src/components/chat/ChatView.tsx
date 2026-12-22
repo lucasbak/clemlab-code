@@ -9,7 +9,6 @@ import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
 import { FileServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
-import ClineProviderStageNotice from "../common/ClineProviderStageNotice"
 import { Navbar } from "../menu/Navbar"
 // Import utilities and hooks from the new structure
 import {
@@ -422,7 +421,6 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		<ChatLayout isHidden={isHidden}>
 			<div className="flex flex-col flex-1 overflow-hidden">
 				{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
-				<ClineProviderStageNotice />
 				<TaskTabs
 					draftTabOpen={draftTabOpen}
 					onClose={closeTask}
