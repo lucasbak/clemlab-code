@@ -201,6 +201,7 @@ interface SetupOptions {
 interface BridgeController {
 	isRemoteControlEnabled: (taskId?: string) => boolean
 	runRemoteOriginatedTask: <T>(fn: () => Promise<T>) => Promise<T>
+	onSessionEvent: (listener: (messages: any[], event: { payload: { sessionId: string } }) => void) => () => void
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -224,11 +225,19 @@ async function setup(options: SetupOptions = {}) {
 	const push = options.push ? new PushService({ devices, secrets }) : undefined
 	const { dispatch, calls, cancelled } = createDispatcher()
 	const port = await getFreePort()
+	// Listeners the bridge registers for the partial-message stream.
+	const sessionListeners = new Set<(messages: any[], event: { payload: { sessionId: string } }) => void>()
 	// True unless a test simulates a conversation whose switch is off;
 	// `runRemoteOriginatedTask` is a passthrough unless a test wraps it.
 	const controller: BridgeController = {
 		isRemoteControlEnabled: (_taskId?: string) => true,
 		runRemoteOriginatedTask: async <T>(fn: () => Promise<T>): Promise<T> => fn(),
+		onSessionEvent: (listener) => {
+			sessionListeners.add(listener)
+			return () => {
+				sessionListeners.delete(listener)
+			}
+		},
 	}
 	const deps = {
 		getController: () => controller as any,
@@ -261,6 +270,12 @@ async function setup(options: SetupOptions = {}) {
 		cancelled,
 		controller,
 		pairDevice,
+		/** Delivers one translated session event to every listener the bridge registered. */
+		emitSessionEvent: (sessionId: string, messages: any[]) => {
+			for (const listener of sessionListeners) {
+				listener(messages, { payload: { sessionId } })
+			}
+		},
 		/** A second bridge sharing the same deps, to exercise port contention. */
 		createBridge: () => new RemoteBridge(deps),
 		cleanup: async () => {
@@ -608,6 +623,46 @@ describe("RemoteBridge", () => {
 			const ok = await client.next()
 			expect(ok.grpc_response.message).toEqual({ ok: true })
 			expect(wrapped).toEqual(["enter"])
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("streams partial messages only for conversations that are shared", async () => {
+		const ctx = await setup()
+		try {
+			ctx.controller.isRemoteControlEnabled = (taskId?: string) => taskId === "tab-shared"
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			await client.next()
+
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.UiService",
+					method: "subscribeToPartialMessage",
+					message: {},
+					request_id: "p1",
+					is_streaming: true,
+				},
+			})
+			// The bridge serves the stream itself: the host-wide broadcast would
+			// hand the device every session's in-flight text.
+			await new Promise((resolve) => setTimeout(resolve, 100))
+			expect(ctx.calls.length).toBe(0)
+
+			ctx.emitSessionEvent("tab-private", [{ ts: 1, type: "say", say: "text", text: "private words", partial: true }])
+			ctx.emitSessionEvent("tab-shared", [{ ts: 2, type: "say", say: "text", text: "shared words", partial: true }])
+
+			const frame = await client.next()
+			expect(frame.grpc_response.request_id).toBe("p1")
+			expect(frame.grpc_response.is_streaming).toBe(true)
+			expect(frame.grpc_response.message.text).toBe("shared words")
+			// Nothing from the unshared conversation reached the device.
+			await expect(client.next(300)).rejects.toThrow()
 			client.close()
 		} finally {
 			await ctx.cleanup()

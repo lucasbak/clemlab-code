@@ -7,6 +7,7 @@ import type { Duplex } from "node:stream"
 import { type RawData, WebSocket, WebSocketServer } from "ws"
 import type { Controller } from "@/core/controller/index"
 import type { ExtensionMessage, GrpcResponse } from "@/shared/ExtensionMessage"
+import { convertClineMessageToProto } from "@/shared/proto-conversions/cline-message"
 import { Logger } from "@/shared/services/Logger"
 import type { GrpcCancel, GrpcRequest } from "@/shared/WebviewMessage"
 import { isRpcAllowed } from "./allowlist"
@@ -152,6 +153,8 @@ interface SocketState {
 	deviceName?: string
 	remoteAddress?: string
 	requestIds: Set<string>
+	/** Partial-message streams this socket opened, by request id (see subscribeSharedPartials). */
+	partialSubscriptions: Map<string, () => void>
 	alive: boolean
 	/** Last `presence` report from the app (whether it is on screen). */
 	visible?: boolean
@@ -687,6 +690,7 @@ export class RemoteBridge {
 			authenticated: false,
 			remoteAddress: req.socket.remoteAddress,
 			requestIds: new Set(),
+			partialSubscriptions: new Map(),
 			alive: true,
 		}
 		this.sockets.set(ws, state)
@@ -712,6 +716,10 @@ export class RemoteBridge {
 				this.deps.dispatch.cancelRequest(requestId)
 			}
 			state.requestIds.clear()
+			for (const unsubscribe of state.partialSubscriptions.values()) {
+				unsubscribe()
+			}
+			state.partialSubscriptions.clear()
 			if (state.authenticated) {
 				void this.deps.audit.write("disconnect", {
 					deviceId: state.deviceId,
@@ -799,6 +807,11 @@ export class RemoteBridge {
 			case "grpc_request_cancel": {
 				const cancel = message.grpc_request_cancel
 				state.requestIds.delete(cancel.request_id)
+				const unsubscribe = state.partialSubscriptions.get(cancel.request_id)
+				if (unsubscribe) {
+					unsubscribe()
+					state.partialSubscriptions.delete(cancel.request_id)
+				}
 				await this.deps.audit.write("cancel", { deviceId: state.deviceId, requestId: cancel.request_id })
 				await this.deps.dispatch.handleGrpcRequestCancel(this.postMessageFor(ws), cancel)
 				return
@@ -877,6 +890,13 @@ export class RemoteBridge {
 			})
 		}
 
+		// The partial-message stream is a host-wide broadcast, so the bridge serves
+		// it itself and forwards only the shared conversations.
+		if (request.service === "cline.UiService" && request.method === "subscribeToPartialMessage") {
+			this.subscribeSharedPartials(ws, state, request)
+			return
+		}
+
 		try {
 			const post = this.postMessageFor(ws)
 			// A task a paired device starts is shared with remote devices from the
@@ -894,6 +914,41 @@ export class RemoteBridge {
 			state.requestIds.delete(request.request_id)
 			respondWithError(error)
 		}
+	}
+
+	/**
+	 * Streams the in-flight messages of the conversations shared with a paired
+	 * device.
+	 *
+	 * `UiService.subscribeToPartialMessage` is a host-wide broadcast: it forwards
+	 * every session's partials to every subscriber (the webview's own subscription
+	 * relies on that), so a remote socket cannot use it directly — a paired device
+	 * would see the live text of conversations the user did not share. The bridge
+	 * listens to the session events itself instead and forwards a conversation
+	 * only while its remote-control switch is on. A device that connects while
+	 * nothing is shared therefore gets an idle stream instead of a denial, and
+	 * starts streaming as soon as the host shares a conversation.
+	 */
+	private subscribeSharedPartials(ws: WebSocket, state: SocketState, request: GrpcRequest): void {
+		const controller = this.deps.getController()
+		const requestId = request.request_id
+		const unsubscribe = controller.onSessionEvent((messages, event) => {
+			// The SDK session id is the conversation (task) id.
+			if (!controller.isRemoteControlEnabled(event.payload.sessionId)) {
+				return
+			}
+			for (const message of messages) {
+				void this.send(ws, {
+					type: "grpc_response",
+					grpc_response: {
+						message: convertClineMessageToProto(message),
+						request_id: requestId,
+						is_streaming: true,
+					},
+				})
+			}
+		})
+		state.partialSubscriptions.set(requestId, unsubscribe)
 	}
 
 	/** Adapts the webview postMessage channel to this socket. */

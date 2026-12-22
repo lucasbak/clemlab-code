@@ -6,6 +6,7 @@ import {
 	type ExtensionState,
 	findPendingAsk,
 	hasNothingShared,
+	hasSharedFocusedConversation,
 	isAgentRunning,
 	isTurnRunning,
 	maxMessageSeq,
@@ -245,7 +246,20 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					}
 					const messagesOmitted = message?.messagesOmitted === true || parsed.messagesOmitted === true
 					const snapshotEpoch = numberOr(message?.messagesEpoch, parsed.epoch, 0)
-					if (messagesOmitted) {
+					if (!hasSharedFocusedConversation(parsed)) {
+						// Nothing about the focused conversation reaches this device: drop
+						// the transcript held for it and stop fetching. A shared
+						// conversation brings its own epoch and refetches from scratch.
+						transcriptTargetRef.current = null
+						transcriptEpochRef.current = null
+						syncedSnapshotEpochRef.current = null
+						completenessRef.current.retriedKey = ""
+						if (transcriptRef.current.length > 0) {
+							applyTranscript([])
+						}
+						setPartials((current) => (Object.keys(current).length === 0 ? current : {}))
+						setIncomplete(null)
+					} else if (messagesOmitted) {
 						if (transcriptEpochRef.current !== null && transcriptEpochRef.current !== snapshotEpoch) {
 							// New conversation: partials from the old one are meaningless.
 							setPartials({})
@@ -382,13 +396,17 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	// the field, so only an explicit empty list means "nothing shared".
 	const sharedTabs = state?.openTasks
 	const nothingShared = hasNothingShared(state)
+	// The bridge forwards the focused conversation only while it is shared with
+	// this device (src/remote/state-frame.ts drops `currentTaskItem` otherwise),
+	// so a frame without one has no conversation here to see or drive.
+	const focusedShared = hasSharedFocusedConversation(state)
 	// Tab bar data. A tab whose session already ended is reopened from history
 	// by focusTask on the host, so no special case is needed for it.
 	const openTabs = sharedTabs ?? []
 	const focusedTabId = openTabs.find((tab) => tab.focused)?.id
 	// Nothing about the focused conversation is ours to see while it is unshared:
 	// no ask bar, no badge, no status.
-	const ask = nothingShared ? null : pendingAsk
+	const ask = focusedShared ? pendingAsk : null
 
 	// Icon badge on the installed app while the agent is blocked on an ask.
 	useEffect(() => {
@@ -399,10 +417,11 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const history = state?.taskHistory ?? []
 	const runs = useMemo(() => agentRuns(state, messages), [state, messages])
 	const runningAgents = runs.filter((item) => isAgentRunning(item.status)).length
-	const taskRunning = !nothingShared && isTurnRunning(state, messages, Boolean(activeTask))
+	const taskRunning = focusedShared && isTurnRunning(state, messages, Boolean(activeTask))
 	const approvalChips = autoApprovalChips(state)
 	const project = projectName(activeTask?.cwdOnTaskInitialization)
-	const status = nothingShared
+	// `nothingShared` implies `!focusedShared`, so one branch covers both.
+	const status = !focusedShared
 		? "Not shared"
 		: pendingAsk
 			? "Needs you"
@@ -438,8 +457,9 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const handleSubmitText = useCallback(
 		(text: string, attachments: UploadedFile[] = []) => {
 			// A drafted tab starts a new conversation; so does a host with nothing
-			// shared, because the focused conversation is not ours to answer into.
-			const startsNewTab = draftTab !== null || nothingShared
+			// shared — or with a focused conversation that is not ours to answer
+			// into — because the focused conversation is not shared with us.
+			const startsNewTab = draftTab !== null || !focusedShared
 			if (!startsNewTab && (pendingAsk || activeTask)) {
 				void respond("messageResponse", text, attachments)
 				return
@@ -456,7 +476,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				}),
 			)
 		},
-		[activeTask, client, draftTab, nothingShared, pendingAsk, respond, run],
+		[activeTask, client, draftTab, focusedShared, pendingAsk, respond, run],
 	)
 
 	const toggleMode = useCallback(() => {
@@ -485,14 +505,14 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 	const startNewTask = useCallback(() => {
 		setSidebarOpen(false)
-		if (nothingShared) {
+		if (!focusedShared) {
 			// `clearTask` acts on the focused conversation, which is not shared:
 			// draft a new tab instead. The task it starts is shared with us.
 			setDraftTab({ afterFocusedTabId: focusedTabId })
 			return
 		}
 		void run(() => client.request("cline.TaskService", "clearTask", {}))
-	}, [client, focusedTabId, nothingShared, run])
+	}, [client, focusedShared, focusedTabId, run])
 
 	// Tab bar actions.
 	useEffect(() => {
@@ -671,6 +691,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 								a new one.
 							</span>
 						</div>
+					) : !focusedShared ? (
+						<div className="draft-tab" role="status">
+							<span className="draft-tab-title">No shared conversation is focused</span>
+							<span className="draft-tab-hint">
+								Pick one of the shared conversations above, or send a prompt to start a new one.
+							</span>
+						</div>
 					) : (
 						<>
 							<Transcript
@@ -695,7 +722,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				<Composer
 					autoApprove={approvalChips.length > 0}
 					busy={busy}
-					hasActiveTask={Boolean(activeTask) && draftTab === null && !nothingShared}
+					hasActiveTask={Boolean(activeTask) && draftTab === null && focusedShared}
 					mode={state?.mode}
 					model={modelLabel(state)}
 					onRespond={(responseType, text, attachments) => void respond(responseType, text, attachments)}

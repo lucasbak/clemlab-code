@@ -52,8 +52,13 @@ export function remoteConversationScope(service: string, method: string, message
 		case "cline.TaskService.taskFeedback":
 		case "cline.StateService.togglePlanActModeProto":
 		case "cline.StateService.getSubagentRun":
-		case "cline.UiService.subscribeToPartialMessage":
 			return { kind: "focused" }
+		// Host-wide broadcast of every session's in-flight messages. The bridge
+		// serves this one itself and forwards only the conversations that are
+		// shared (see RemoteBridge.subscribeSharedPartials), so it is not tied to
+		// one conversation here.
+		case "cline.UiService.subscribeToPartialMessage":
+			return { kind: "host" }
 		// Transcript of a named task, or of the focused one when no id is given.
 		case "cline.StateService.getTaskMessages": {
 			const taskId = requestField(message, "taskId")

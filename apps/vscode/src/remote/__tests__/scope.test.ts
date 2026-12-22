@@ -35,7 +35,6 @@ describe("remoteConversationScope", () => {
 			["cline.TaskService", "editMessageAndRegenerate"],
 			["cline.TaskService", "taskFeedback"],
 			["cline.StateService", "togglePlanActModeProto"],
-			["cline.UiService", "subscribeToPartialMessage"],
 		]) {
 			expect(remoteConversationScope(service, method, {})).toEqual({ kind: "focused" })
 		}
@@ -48,5 +47,8 @@ describe("remoteConversationScope", () => {
 	it("leaves host-level RPCs unscoped", () => {
 		expect(remoteConversationScope("cline.StateService", "subscribeToState", {})).toEqual({ kind: "host" })
 		expect(remoteConversationScope("cline.StateService", "getLatestState", {})).toEqual({ kind: "host" })
+		// The partial-message stream is a host-wide broadcast; the bridge filters
+		// it per conversation itself (see RemoteBridge.subscribeSharedPartials).
+		expect(remoteConversationScope("cline.UiService", "subscribeToPartialMessage", {})).toEqual({ kind: "host" })
 	})
 })

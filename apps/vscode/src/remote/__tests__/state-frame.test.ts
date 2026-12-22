@@ -231,6 +231,42 @@ describe("sanitizeStateFrame", () => {
 		expect(state.turnState).toEqual({ phase: "streaming" })
 	})
 
+	it("reports no transcript count while the focused conversation is not shared", () => {
+		const response = stateFrame(
+			{
+				openTasks: [{ id: "tab-b", title: "Private one", status: "running", focused: true, remote: false }],
+				currentTaskItem: { id: "tab-b", task: "Private one" },
+				messagesOmitted: true,
+				messageCount: 42,
+			},
+			{ messagesOmitted: true, messageCount: 42 },
+		)
+
+		const sanitized = sanitizeStateFrame(response)
+		const message = sanitized.message as Record<string, any>
+		const state = JSON.parse(message.stateJson)
+
+		// Even the length of an unshared transcript is its own: a count here would
+		// also make the remote UI ask for a transcript it may not read.
+		expect(message.messageCount).toBe(0)
+		expect(state.messageCount).toBe(0)
+		expect(state.messagesOmitted).toBe(true)
+	})
+
+	it("keeps the transcript count when the focused conversation is shared", () => {
+		const response = stateFrame(
+			{
+				openTasks: [{ id: "tab-a", title: "Shared one", status: "running", focused: true, remote: true }],
+				currentTaskItem: { id: "tab-a", task: "Shared one" },
+				messagesOmitted: true,
+				messageCount: 42,
+			},
+			{ messagesOmitted: true, messageCount: 42 },
+		)
+
+		expect((sanitizeStateFrame(response).message as Record<string, any>).messageCount).toBe(42)
+	})
+
 	it("leaves a host without openTasks alone", () => {
 		const response = stateFrame(
 			{

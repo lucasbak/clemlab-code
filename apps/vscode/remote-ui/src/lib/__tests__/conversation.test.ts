@@ -6,6 +6,7 @@ import {
 	findPendingAsk,
 	formatRelativeTime,
 	hasNothingShared,
+	hasSharedFocusedConversation,
 	isTurnRunning,
 	mergeFetchedMessages,
 	mergeMessages,
@@ -197,6 +198,29 @@ describe("hasNothingShared", () => {
 		// Hosts that predate the per-conversation switch never send openTasks.
 		expect(hasNothingShared({} as ExtensionState)).toBe(false)
 		expect(hasNothingShared(null)).toBe(false)
+	})
+})
+
+describe("hasSharedFocusedConversation", () => {
+	test("follows the currentTaskItem the bridge only forwards while shared", () => {
+		// The bridge drops currentTaskItem for a focused conversation that is not
+		// shared, and keeps it when it is.
+		const shared = {
+			currentTaskItem: { id: "t1", task: "Shared" },
+			openTasks: [{ focused: true, id: "t1", remote: true, status: "running", title: "Shared" }],
+		} as unknown as ExtensionState
+		const otherTabShared = {
+			openTasks: [{ focused: false, id: "t2", remote: true, status: "idle", title: "Other" }],
+		} as unknown as ExtensionState
+		expect(hasSharedFocusedConversation(shared)).toBe(true)
+		expect(hasSharedFocusedConversation(otherTabShared)).toBe(false)
+		expect(hasSharedFocusedConversation({ openTasks: [] } as ExtensionState)).toBe(false)
+	})
+
+	test("takes a host without the field at its word", () => {
+		expect(hasSharedFocusedConversation({ currentTaskItem: { id: "t1" } } as unknown as ExtensionState)).toBe(true)
+		expect(hasSharedFocusedConversation({} as ExtensionState)).toBe(true)
+		expect(hasSharedFocusedConversation(null)).toBe(true)
 	})
 })
 

@@ -94,9 +94,31 @@ const FOCUSED_CONVERSATION_KEYS = [
 	"queuedPrompts",
 	"subagentRuns",
 	"backgroundCommandRunning",
+	"backgroundCommandTaskId",
 	"foregroundCommandRunning",
+	"lastCompletedCommandTs",
+	"checkpointRestoreInput",
 	"currentCloudTask",
 ] as const
+
+/**
+ * Whether the focused conversation is shared with remote devices, or undefined
+ * when the frame carries no `openTasks` (a host that predates the per-conversation
+ * switch, whose frames are forwarded as they are).
+ *
+ * `openTasks` is the only place a frame says which conversations are shared and
+ * which one is focused, so every focused-conversation filter reads it.
+ */
+export function focusedConversationShared(state: Record<string, unknown>): boolean | undefined {
+	const tabs = state.openTasks
+	if (!Array.isArray(tabs)) {
+		return undefined
+	}
+	return tabs.some((tab) => {
+		const entry = tab as { focused?: unknown; remote?: unknown } | undefined
+		return entry?.focused === true && entry.remote === true
+	})
+}
 
 /**
  * Drops the focused conversation's own state when that conversation is not
@@ -109,15 +131,7 @@ const FOCUSED_CONVERSATION_KEYS = [
  * Returns true when something was removed.
  */
 export function hideUnsharedFocusedConversation(state: Record<string, unknown>): boolean {
-	const tabs = state.openTasks
-	if (!Array.isArray(tabs)) {
-		return false
-	}
-	const focusedShared = tabs.some((tab) => {
-		const entry = tab as { focused?: unknown; remote?: unknown } | undefined
-		return entry?.focused === true && entry.remote === true
-	})
-	if (focusedShared) {
+	if (focusedConversationShared(state) !== false) {
 		return false
 	}
 	let removed = false
@@ -155,8 +169,9 @@ function sharedConversationIds(state: Record<string, unknown>): Set<string> | un
  * (`clineMessages`) from any `State` frame before it is forwarded over the
  * bridge, remove provider secrets from `apiConfiguration`, hide the task tabs
  * that are not shared with remote devices — and the history rows and focused
- * conversation state that belong to them — and set the envelope flags
- * (`messagesOmitted` / `messageCount` / `messagesEpoch`) so the remote UI
+ * conversation state that belong to them (with its transcript count, which is
+ * zeroed while the focused conversation is not shared) — and set the envelope
+ * flags (`messagesOmitted` / `messageCount` / `messagesEpoch`) so the remote UI
  * always fetches the transcript through `StateService.getTaskMessages`.
  *
  * The host already omits the transcript when it would exceed the inline budget
@@ -192,10 +207,11 @@ export function sanitizeStateFrame(response: GrpcResponse): GrpcResponse {
 	const removedSecrets = redactSecretConfigKeys(state)
 	// Order matters: the history and focused-conversation filters read the tabs'
 	// `remote` flags, so they run before the tab list itself is filtered.
+	const focusedShared = focusedConversationShared(state)
 	const filteredHistory = filterSharedHistory(state)
 	const hiddenFocused = hideUnsharedFocusedConversation(state)
 	const removedTabs = filterSharedTabs(state)
-	const changed = removedSecrets > 0 || filteredHistory || hiddenFocused || removedTabs
+	const changed = removedSecrets > 0 || filteredHistory || hiddenFocused || removedTabs || focusedShared === false
 	const epoch = toFiniteNumber(message.messagesEpoch) ?? toFiniteNumber(state.epoch) ?? 0
 
 	// Transcript already omitted by the host: only re-serialize when we redacted
@@ -206,9 +222,10 @@ export function sanitizeStateFrame(response: GrpcResponse): GrpcResponse {
 		}
 		// The envelope and the state JSON can disagree (one may carry a stale 0);
 		// the larger count is the useful one for the remote UI's completeness guard.
+		// An unshared focused conversation reports 0: even its length is its own.
 		const envelopeCount = toFiniteNumber(message.messageCount) ?? 0
 		const stateCount = toFiniteNumber(state.messageCount) ?? 0
-		const messageCount = Math.max(envelopeCount, stateCount)
+		const messageCount = focusedShared === false ? 0 : Math.max(envelopeCount, stateCount)
 		state.messagesOmitted = true
 		state.messageCount = messageCount
 		return {
@@ -224,7 +241,7 @@ export function sanitizeStateFrame(response: GrpcResponse): GrpcResponse {
 	}
 
 	const inlineMessages = Array.isArray(state.clineMessages) ? state.clineMessages : []
-	const messageCount = inlineMessages.length
+	const messageCount = focusedShared === false ? 0 : inlineMessages.length
 	state.clineMessages = []
 	state.messagesOmitted = true
 	state.messageCount = messageCount

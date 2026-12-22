@@ -931,3 +931,21 @@ export function attachmentCountLabel(count: number | undefined): string | undefi
 export function hasNothingShared(state: ExtensionState | null | undefined): boolean {
 	return Array.isArray(state?.openTasks) && state.openTasks.length === 0
 }
+
+/**
+ * Whether the frame carries a conversation this device may see and drive.
+ *
+ * The bridge forwards the focused conversation only while it is shared with
+ * remote devices: `currentTaskItem` and the focused conversation's state are
+ * dropped otherwise, and its transcript count is zeroed (see
+ * src/remote/state-frame.ts). A frame that lists `openTasks` without a
+ * `currentTaskItem` therefore means the focused conversation is not shared — or
+ * the host has none — and there is nothing to fetch. A host that predates the
+ * per-conversation switch omits `openTasks` and is taken at its word.
+ */
+export function hasSharedFocusedConversation(state: ExtensionState | null | undefined): boolean {
+	if (!Array.isArray(state?.openTasks)) {
+		return true
+	}
+	return state?.currentTaskItem !== undefined
+}
