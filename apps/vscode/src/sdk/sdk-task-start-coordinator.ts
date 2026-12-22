@@ -97,6 +97,10 @@ export class SdkTaskStartCoordinator {
 			return await this.options.sessions.trackSessionStart(async () => {
 				const cwd = await this.options.getWorkspaceRoot()
 				const mode = this.getCurrentMode()
+				// The new conversation's id is allocated up front so its session is
+				// built against its own (empty) settings overlay — it starts from the
+				// global defaults, never from the tab that happens to be focused.
+				const requestedSessionId = createSessionId()
 				Logger.log(`[SdkController] Building session config: mode=${mode}, cwd=${cwd}`)
 				const config = await this.options.sessionConfigBuilder.build({
 					prompt,
@@ -104,6 +108,7 @@ export class SdkTaskStartCoordinator {
 					files,
 					historyItem,
 					taskSettings,
+					taskId: requestedSessionId,
 					cwd,
 					mode,
 				})
@@ -139,7 +144,7 @@ export class SdkTaskStartCoordinator {
 					return undefined
 				}
 
-				taskSessionId = config.sessionId?.trim() || createSessionId()
+				taskSessionId = config.sessionId?.trim() || requestedSessionId
 				const configWithSessionId = {
 					...config,
 					sessionId: taskSessionId,
@@ -177,6 +182,10 @@ export class SdkTaskStartCoordinator {
 					task.taskId = startResult.sessionId
 					taskSessionId = startResult.sessionId
 				}
+				// This conversation's tools were built for `mode`; record it as the
+				// conversation's own mode so the tab keeps it when another tab is
+				// focused or the global mode changes later.
+				this.options.stateManager.setTaskSettings(taskSessionId, "mode", mode)
 
 				const newHistoryItem = this.options.createHistoryItemFromSession(
 					taskSessionId,
@@ -229,9 +238,11 @@ export class SdkTaskStartCoordinator {
 			// workspace root instead.
 			const storedCwd = historyItem.cwdOnTaskInitialization
 			const cwd = storedCwd && (await isDirectory(storedCwd)) ? storedCwd : await this.options.getWorkspaceRoot()
+			const taskMode = this.options.stateManager.getTaskSetting(taskId, "mode")
 			const config = await this.options.sessionConfigBuilder.build({
 				cwd,
-				mode: "act",
+				mode: taskMode === "plan" ? "plan" : "act",
+				taskId,
 			})
 
 			const tempManager = await this.options.createTempSessionHost()

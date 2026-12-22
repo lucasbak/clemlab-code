@@ -207,6 +207,7 @@ describe("SdkModeCoordinator", () => {
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({
 			cwd: "/workspace",
 			mode: "plan",
+			taskId: "old-session",
 		})
 		expect(options.buildStartSessionInput).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "old-session" }), {
 			cwd: "/workspace",
@@ -945,6 +946,13 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			getGlobalSettingsKey: vi.fn((key: string) => state[key as "mode"]),
 			setGlobalState: vi.fn(async (key: string, value: string) => {
 				state[key as "mode"] = value as "act" | "plan"
+			}),
+			// A conversation's own mode lives in its task overlay; these tests track
+			// a single conversation, so it writes through to the same `state.mode`.
+			setTaskSettings: vi.fn((_taskId: string, key: string, value: string) => {
+				if (key === "mode") {
+					state.mode = value as "act" | "plan"
+				}
 			}),
 		} as unknown as StateManager,
 		sessions: {

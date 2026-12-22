@@ -133,7 +133,11 @@ describe("SdkSessionConfigChangeCoordinator", () => {
 		expect(options.rebuilds.request).toHaveBeenCalledWith(reason, expect.any(Function))
 		await runScheduledRebuild()
 
-		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/workspace", mode: "plan" })
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({
+			cwd: "/workspace",
+			mode: "plan",
+			taskId: "old-session",
+		})
 		expect(options.loadInitialMessages).toHaveBeenCalledWith(activeSession.sdkHost, "old-session")
 		expect(options.buildStartSessionInput).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "old-session" }), {
 			cwd: "/workspace",

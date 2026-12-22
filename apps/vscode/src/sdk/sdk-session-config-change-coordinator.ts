@@ -93,7 +93,7 @@ export class SdkSessionConfigChangeCoordinator {
 			const cwd = await this.options.getWorkspaceRoot()
 			const modeValue = this.options.stateManager.getGlobalSettingsKey("mode")
 			const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
-			const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
+			const config = await this.options.sessionConfigBuilder.build({ cwd, mode, taskId: oldSessionId })
 			config.sessionId = oldSessionId
 
 			const initialMessages = await this.options.loadInitialMessages(oldManager, oldSessionId)

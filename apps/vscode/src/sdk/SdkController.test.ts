@@ -638,7 +638,7 @@ describe("hasWorkspaceCheckpointForMessage", () => {
 			},
 			taskHistory: { findHistoryItem: async () => undefined },
 			getWorkspaceRoot: async () => "C:/work",
-			stateManager: { getGlobalSettingsKey: () => "act" },
+			stateManager: { getGlobalSettingsKey: () => "act", getTaskSetting: () => "act" },
 			sessionConfigBuilder: { build: async () => ({ providerId: "anthropic", apiKey: "key", modelId: "model" }) },
 			resolveContextMentions: async (text: string) => text,
 		})
@@ -696,7 +696,7 @@ describe("hasWorkspaceCheckpointForMessage", () => {
 			},
 			taskHistory: { findHistoryItem: async () => undefined },
 			getWorkspaceRoot: async () => "C:/work",
-			stateManager: { getGlobalSettingsKey: () => "act" },
+			stateManager: { getGlobalSettingsKey: () => "act", getTaskSetting: () => "act" },
 			sessionConfigBuilder: { build: async () => ({ providerId: "anthropic", apiKey: "key", modelId: "model" }) },
 			resolveContextMentions: async (text: string) => text,
 			postStateToWebview: async () => undefined,
@@ -989,7 +989,7 @@ describe("Cline provider retirement", () => {
 			},
 			getWorkspaceRoot: async () => "/workspace",
 			taskHistory: { findHistoryItem: async () => undefined },
-			stateManager: { getGlobalSettingsKey: () => "act" },
+			stateManager: { getGlobalSettingsKey: () => "act", getTaskSetting: () => "act" },
 			// No API key: without the retirement check this would prompt for Cline sign-in.
 			sessionConfigBuilder: { build: async () => ({ providerId: "cline", modelId: "m", apiKey: "" }) },
 			emitClineAuthErrorWithTelemetry,

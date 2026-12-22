@@ -48,6 +48,13 @@ const mocks = vi.hoisted(() => {
 				}
 				return undefined
 			}),
+			// A conversation's settings resolve through its own task overlay; these
+			// tests exercise one conversation, so it delegates to the global lookup.
+			getTaskSetting: vi.fn((_taskId: string | undefined, key: string) =>
+				(key as string) === "subagentsEnabled" || key === "useAutoCondense" || key === "preferredLanguage"
+					? mocks.stateManager.getGlobalSettingsKey(key)
+					: undefined,
+			),
 			setGlobalStateBatch: vi.fn(),
 			setGlobalState: vi.fn(),
 			setSecret: vi.fn(),

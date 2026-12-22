@@ -81,6 +81,20 @@ export class SdkModeCoordinator {
 	constructor(private readonly options: SdkModeCoordinatorOptions) {}
 
 	/**
+	 * Records `mode` as the open conversation's own mode (its task overlay) when a
+	 * session exists, or as the global default when none does (welcome view). Each
+	 * conversation therefore keeps its own Plan/Act state: toggling one tab never
+	 * flips another.
+	 */
+	private setModeSetting(mode: Mode, sessionId?: string): void {
+		if (sessionId) {
+			this.options.stateManager.setTaskSettings(sessionId, "mode", mode)
+		} else {
+			this.options.stateManager.setGlobalState("mode", mode)
+		}
+	}
+
+	/**
 	 * Returns (and clears) the pending mode-switch notice when the outbound
 	 * message targets the session the switch was recorded for; otherwise leaves
 	 * it pending — mode is a global setting, so the notice stays valid for the
@@ -123,14 +137,23 @@ export class SdkModeCoordinator {
 	}
 
 	private async performTogglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent): Promise<boolean> {
-		const currentMode = this.options.stateManager.getGlobalSettingsKey("mode")
 		const activeSession = this.options.sessions.getActiveSession()
+		// The mode the focused conversation is actually on (its own mode), falling
+		// back to the setting when no session is open.
+		const currentMode = activeSession?.mode ?? this.options.stateManager.getGlobalSettingsKey("mode")
 		// Cloud sessions are Act-only; the webview disables the toggle, this
 		// guards the keyboard shortcut and any other caller.
 		if (activeSession?.sdkHost && "isCloud" in activeSession.sdkHost) {
 			return false
 		}
 		if (currentMode === modeToSwitchTo && (activeSession?.mode ?? modeToSwitchTo) === modeToSwitchTo) {
+			if (activeSession) {
+				// Only the setting had drifted from the session's own mode (a stale
+				// tab overlay): record the mode the session actually runs under so
+				// the toggle stays coherent, then repaint.
+				this.setModeSetting(modeToSwitchTo, activeSession.sessionId)
+				await this.options.postStateToWebview()
+			}
 			return false
 		}
 
@@ -172,7 +195,7 @@ export class SdkModeCoordinator {
 			return continuationSent && hasUserContent
 		}
 
-		this.options.stateManager.setGlobalState("mode", modeToSwitchTo)
+		this.setModeSetting(modeToSwitchTo)
 		await this.options.postStateToWebview()
 		return false
 	}
@@ -208,7 +231,7 @@ export class SdkModeCoordinator {
 		// the toggle coherent with the session's tools, and it is the "from" side
 		// of the mode notice.
 		const previousMode = activeSession?.mode ?? this.options.stateManager.getGlobalSettingsKey("mode")
-		this.options.stateManager.setGlobalState("mode", newMode)
+		this.setModeSetting(newMode, activeSession?.sessionId)
 
 		if (!activeSession) {
 			await this.options.postStateToWebview()
@@ -247,7 +270,7 @@ export class SdkModeCoordinator {
 		// still in flight, keep the session, which gets the prompt when the turn
 		// ends, and the mode it was built for.
 		if (!(await this.options.sessions.waitForTurnSend(activeSession))) {
-			this.options.stateManager.setGlobalState("mode", previousMode)
+			this.setModeSetting(previousMode, activeSession.sessionId)
 			await this.options.postStateToWebview()
 			return false
 		}
@@ -261,6 +284,7 @@ export class SdkModeCoordinator {
 			const config = await this.options.sessionConfigBuilder.build({
 				cwd,
 				mode: newMode,
+				taskId: oldSessionId,
 			})
 			Logger.log(
 				`[SdkController] Mode rebuild config: mode=${newMode}, provider=${config.providerId}, model=${config.modelId}, hasApiKey=${!!config.apiKey}`,
@@ -273,7 +297,7 @@ export class SdkModeCoordinator {
 				)
 				// The session still runs with the old mode's tools, so roll the
 				// setting back to keep the UI toggle coherent with it.
-				this.options.stateManager.setGlobalState("mode", previousMode)
+				this.setModeSetting(previousMode, activeSession.sessionId)
 				this.options.emitClineAuthError()
 				await this.options.postStateToWebview()
 				return false
@@ -297,7 +321,7 @@ export class SdkModeCoordinator {
 				// session took over (or none is left), the superseding flow owns the
 				// mode now and the setting must not be clobbered.
 				if (this.options.sessions.getActiveSession() === activeSession) {
-					this.options.stateManager.setGlobalState("mode", previousMode)
+					this.setModeSetting(previousMode, activeSession.sessionId)
 				}
 				await this.options.postStateToWebview()
 				return false
@@ -367,7 +391,7 @@ export class SdkModeCoordinator {
 				// The old session is still the active one and still has the old
 				// mode's tools; leaving the setting flipped would show a toggle
 				// that disagrees with what the agent can actually do.
-				this.options.stateManager.setGlobalState("mode", previousMode)
+				this.setModeSetting(previousMode, activeSession.sessionId)
 			}
 			if (continuationSent) {
 				// The continuation is already running on the rebuilt session; the

@@ -77,6 +77,7 @@ describe("SdkTaskStartCoordinator", () => {
 			files: ["a.ts"],
 			historyItem: undefined,
 			taskSettings: undefined,
+			taskId: expect.any(String),
 			cwd: "/workspace",
 			mode: "act",
 		})
@@ -267,7 +268,7 @@ describe("SdkTaskStartCoordinator", () => {
 		expect(options.taskHistory.findHistoryItem).toHaveBeenCalledWith("task-1")
 		expect(isDirectory).toHaveBeenCalledWith("/task-cwd")
 		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
-		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act", taskId: "task-1" })
 		expect(options.createTempSessionHost).toHaveBeenCalledOnce()
 		expect(options.loadInitialMessages).toHaveBeenCalledWith(tempHost, "task-1")
 		expect(tempHost.dispose).toHaveBeenCalledWith("readMessages")
@@ -300,7 +301,7 @@ describe("SdkTaskStartCoordinator", () => {
 
 		expect(isDirectory).toHaveBeenCalledWith("/missing-task-cwd")
 		expect(options.getWorkspaceRoot).toHaveBeenCalledOnce()
-		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/workspace", mode: "act" })
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/workspace", mode: "act", taskId: "task-1" })
 	})
 
 	it("shows retirement guidance, not Cline sign-in, when a resume is blocked", async () => {
@@ -357,6 +358,8 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	const options = {
 		stateManager: {
 			getGlobalSettingsKey: vi.fn(() => input.mode ?? "act"),
+			getTaskSetting: vi.fn((_taskId: string, key: string) => (key === "mode" ? (input.mode ?? "act") : undefined)),
+			setTaskSettings: vi.fn(),
 		} as unknown as StateManager,
 		sessions: {
 			startNewSession: vi.fn((startInput?: { config?: { sessionId?: string } }) => ({

@@ -77,6 +77,13 @@ export interface SessionConfigInput {
 	historyItem?: HistoryItem
 	/** Task-specific settings overrides */
 	taskSettings?: Partial<Settings>
+	/**
+	 * The task/conversation this session belongs to. Settings are resolved
+	 * against that task's own overlay (model, mode, sub-agents, …), so a session
+	 * always builds with its own conversation's choices — and a brand-new task id
+	 * (not in the overlay map yet) resolves against the global defaults.
+	 */
+	taskId?: string
 	/** Working directory */
 	cwd: string
 	/** Workspace root */
@@ -907,7 +914,10 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 
 	try {
 		const stateManager = StateManager.get()
-		apiConfig = stateManager.getApiConfiguration()
+		// Resolve this conversation's own configuration: its task overlay shadows
+		// global settings for the model/provider keys, so two open tabs can run on
+		// different models at the same time.
+		apiConfig = stateManager.getApiConfiguration(input.taskId)
 
 		// Resolve the provider for the current mode. State written by older
 		// builds or other hosts may carry SDK catalog spellings (e.g.
@@ -1069,7 +1079,7 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 	// Inject preferred language instructions when a non-default language is selected.
 	// Mirrors classic src/core/task/index.ts preferredLanguage handling.
 	try {
-		const preferredLanguageRaw = StateManager.get().getGlobalSettingsKey("preferredLanguage")
+		const preferredLanguageRaw = StateManager.get().getTaskSetting(input.taskId, "preferredLanguage")
 		const preferredLanguage = getLanguageKey(preferredLanguageRaw as LanguageDisplay | undefined)
 		if (preferredLanguage && preferredLanguage !== DEFAULT_LANGUAGE_SETTINGS) {
 			systemPrompt = `${systemPrompt}\n\n# Preferred Language\n\nSpeak in ${preferredLanguage}.`
@@ -1081,9 +1091,9 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 	const stateManager = StateManager.get()
 	// Auto compact is on by default; keep this fallback aligned with the
 	// `useAutoCondense` default in shared/storage/state-keys.ts.
-	const globalUseAutoCondense = stateManager.getGlobalSettingsKey("useAutoCondense") ?? true
+	const globalUseAutoCondense = stateManager.getTaskSetting(input.taskId, "useAutoCondense") ?? true
 	const compactionStrategy = readCompactionStrategyGlobally()
-	const enableCheckpoints = stateManager.getGlobalSettingsKey("enableCheckpointsSetting") ?? true
+	const enableCheckpoints = stateManager.getTaskSetting(input.taskId, "enableCheckpointsSetting") ?? true
 	const useAutoCondense = input.taskSettings?.useAutoCondense ?? globalUseAutoCondense
 
 	// Core resolves providers against the SDK registry, which uses the SDK's

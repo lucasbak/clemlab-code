@@ -2148,8 +2148,13 @@ export class Controller {
 				sessionRecord?.workspaceRoot?.trim() ||
 				historyItem?.cwdOnTaskInitialization?.trim() ||
 				fallbackCwd
-			const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
-			const config = await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle })
+			const mode = this.stateManager.getTaskSetting(currentTask.taskId, "mode") === "plan" ? "plan" : "act"
+			const config = await this.sessionConfigBuilder.build({
+				cwd,
+				mode,
+				prompt: historyTitle,
+				taskId: currentTask.taskId,
+			})
 			assertClineProviderAvailable(config.providerId)
 			if (usesClineAccountAuth(config.providerId) && !config.apiKey) {
 				this.emitClineAuthErrorWithTelemetry(editedText)
@@ -2270,11 +2275,13 @@ export class Controller {
 		}
 
 		const cwd = await this.getWorkspaceRoot()
-		const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
+		const mode = this.stateManager.getTaskSetting(currentTask.taskId, "mode") === "plan" ? "plan" : "act"
 		const firstUserMessage = currentMessages.find(isVisibleCheckpointUserMessage)
 		const restoredText = target?.message.text ?? ""
 		const historyTitle = checkpointRunCount === 1 ? restoredText : firstUserMessage?.text || restoredText
-		const config = restoreMessages ? await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle }) : undefined
+		const config = restoreMessages
+			? await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle, taskId: currentTask.taskId })
+			: undefined
 		if (config && usesClineAccountAuth(config.providerId) && !config.apiKey) {
 			this.emitClineAuthErrorWithTelemetry(restoredText)
 			return
