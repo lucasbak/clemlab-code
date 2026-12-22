@@ -56,8 +56,12 @@ export function ToolRow({ tool, partial, pending, actions }: ToolRowProps) {
 
 	return (
 		<div className={`row tool-row${pending ? " pending" : ""}`}>
-			<button className="row-head" disabled={!hasDetails} onClick={() => setOpen((value) => !value)} type="button">
-				<span className="row-chevron">{hasDetails ? (open ? "▾" : "▸") : "·"}</span>
+			<button
+				aria-expanded={hasDetails ? open : undefined}
+				className="row-head"
+				disabled={!hasDetails}
+				onClick={() => setOpen((value) => !value)}
+				type="button">
 				<span className="row-verb">{label}</span>
 				{detail ? (
 					<span className="row-detail mono">
@@ -65,9 +69,10 @@ export function ToolRow({ tool, partial, pending, actions }: ToolRowProps) {
 						{base}
 					</span>
 				) : null}
-				{range ? <span className="muted small mono">{range}</span> : null}
+				{range ? <span className="row-stats mono">{range}</span> : null}
 				{stats ? <span className="row-stats mono">{stats}</span> : null}
 				{partial ? <span className="spinner tiny" /> : null}
+				{hasDetails ? <span className="row-chevron">{open ? "⌄" : "›"}</span> : null}
 			</button>
 			{open && diffLines.length > 0 ? <DiffView lines={diffLines} /> : null}
 			{open && diffLines.length === 0 && tool.content ? <pre className="code">{tool.content}</pre> : null}

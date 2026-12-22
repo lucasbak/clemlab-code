@@ -11,10 +11,11 @@ export function ReasoningRow({ text, partial }: ReasoningRowProps) {
 	const body = text?.trim() ?? ""
 	return (
 		<div className="row reasoning-row">
-			<button className="row-head" onClick={() => setOpen((value) => !value)} type="button">
-				<span className="row-chevron">{open ? "▾" : "▸"}</span>
+			<button aria-expanded={open} className="row-head" onClick={() => setOpen((value) => !value)} type="button">
 				<span className="row-verb">{partial ? "Thinking…" : "Thought"}</span>
-				{partial ? <span className="spinner tiny" /> : <span className="muted small">{body.length} chars</span>}
+				{partial ? <span className="spinner tiny" /> : null}
+				{partial ? null : <span className="row-stats push">{body.length} chars</span>}
+				<span className="row-chevron">{open ? "⌄" : "›"}</span>
 			</button>
 			{open ? <div className="reasoning-body">{body || "(empty)"}</div> : null}
 		</div>

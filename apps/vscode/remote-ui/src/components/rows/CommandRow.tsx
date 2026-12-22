@@ -9,30 +9,38 @@ interface CommandRowProps {
 	actions: RowActions
 }
 
-// Keep command output to a few lines so the transcript stays scannable on a phone.
-const COLLAPSED_LINES = 4
-
+/**
+ * A shell command as one step row: "Bash  git status  6 lines ›". Output stays
+ * collapsed behind the row head (as in the redesign) so a long transcript stays
+ * scannable; tapping the row opens the full output.
+ */
 export function CommandRow({ command, output, partial, pending, actions }: CommandRowProps) {
 	const [expanded, setExpanded] = useState(false)
 	const lines = output ? output.replace(/\n$/, "").split("\n") : []
-	const visible = expanded ? lines : lines.slice(-COLLAPSED_LINES)
-	const hidden = lines.length - visible.length
+	const hasOutput = lines.length > 0
 
 	return (
 		<div className={`row command-row${pending ? " pending" : ""}`}>
-			<div className="row-head static">
-				<span className="row-chevron">$</span>
+			<button
+				aria-expanded={hasOutput ? expanded : undefined}
+				className="row-head"
+				disabled={!hasOutput}
+				onClick={() => setExpanded((value) => !value)}
+				title={command || "(empty command)"}
+				type="button">
+				<span className="row-verb">Bash</span>
 				<span className="row-detail mono">{command || "(empty command)"}</span>
 				{partial ? <span className="spinner tiny" /> : null}
-			</div>
-			{lines.length > 0 ? (
+				{hasOutput ? (
+					<span className="row-stats">
+						{lines.length} line{lines.length === 1 ? "" : "s"}
+					</span>
+				) : null}
+				{hasOutput ? <span className="row-chevron">{expanded ? "⌄" : "›"}</span> : null}
+			</button>
+			{expanded && hasOutput ? (
 				<div className="command-output">
-					{hidden > 0 ? (
-						<button className="link" onClick={() => setExpanded(true)} type="button">
-							Show all {lines.length} lines ({hidden} hidden)
-						</button>
-					) : null}
-					<pre className="code">{visible.join("\n")}</pre>
+					<pre className="code">{lines.join("\n")}</pre>
 				</div>
 			) : null}
 			{pending ? (

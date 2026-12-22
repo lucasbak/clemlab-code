@@ -13,12 +13,10 @@ export function FallbackRow({ label, text }: FallbackRowProps) {
 	const body = parsed ? JSON.stringify(parsed, null, 2) : (text ?? "")
 	return (
 		<div className="row fallback-row">
-			<button className="row-head" onClick={() => setOpen((value) => !value)} type="button">
-				<span className="row-chevron">{open ? "▾" : "▸"}</span>
+			<button aria-expanded={open} className="row-head" onClick={() => setOpen((value) => !value)} type="button">
 				<span className="row-verb">{label}</span>
-				{!open && body ? (
-					<span className="muted small mono ellipsis">{body.replace(/\s+/g, " ").slice(0, 120)}</span>
-				) : null}
+				{!open && body ? <span className="row-preview mono">{body.replace(/\s+/g, " ").slice(0, 120)}</span> : null}
+				<span className="row-chevron">{open ? "⌄" : "›"}</span>
 			</button>
 			{open ? <pre className="code">{body || "(empty)"}</pre> : null}
 		</div>

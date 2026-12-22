@@ -197,27 +197,7 @@ export function Composer({
 				</div>
 			) : null}
 
-			<div className="composer-pill">
-				<button
-					aria-label="Attach files"
-					className="icon-btn attach-btn"
-					disabled={busy}
-					onClick={() => fileInputRef.current?.click()}
-					title="Attach files"
-					type="button">
-					⊕
-				</button>
-				<input
-					className="attach-input"
-					multiple
-					onChange={(event) => {
-						const files = Array.from(event.target.files ?? [])
-						event.target.value = ""
-						void addFiles(files)
-					}}
-					ref={fileInputRef}
-					type="file"
-				/>
+			<div className="composer-box">
 				<textarea
 					onChange={(event) => setText(event.target.value)}
 					onKeyDown={(event) => {
@@ -242,53 +222,69 @@ export function Composer({
 					rows={1}
 					value={text}
 				/>
-				<div className="composer-actions">
-					<button
-						className={`chip-button ${mode === "plan" ? "plan" : "act"}`}
-						disabled={busy}
-						onClick={onToggleMode}
-						title="Toggle Plan/Act mode"
-						type="button">
-						{mode === "plan" ? "Plan" : "Act"}
-					</button>
-					{running ? (
+				<div className="composer-foot">
+					<div className="composer-tools">
 						<button
-							className="icon-btn stop-btn"
+							aria-label="Attach files"
+							className="icon-btn attach-btn"
 							disabled={busy}
-							onClick={onStop}
-							title="Stop the task"
+							onClick={() => fileInputRef.current?.click()}
+							title="Attach files"
 							type="button">
-							■
+							+
 						</button>
-					) : null}
-					{showsText ? (
+						<input
+							className="attach-input"
+							multiple
+							onChange={(event) => {
+								const files = Array.from(event.target.files ?? [])
+								event.target.value = ""
+								void addFiles(files)
+							}}
+							ref={fileInputRef}
+							type="file"
+						/>
 						<button
-							aria-label={plan ? "Reply" : "Send"}
-							className="send-btn"
-							disabled={!canSend}
-							onClick={submit}
-							title={plan ? "Reply" : "Send"}
+							className={`foot-btn ${mode === "plan" ? "plan" : "act"}`}
+							disabled={busy}
+							onClick={onToggleMode}
+							title="Toggle Plan/Act mode"
 							type="button">
-							↑
+							{mode === "plan" ? "Plan" : "Act"}
 						</button>
-					) : null}
+						{project ? (
+							<span className="meta-chip optional" title={project}>
+								{project}
+							</span>
+						) : null}
+						<span className="meta-chip" title="Remote Control">
+							<span className={`meta-dot${reconnecting ? " offline" : ""}`} />
+							Remote
+						</span>
+						<span className={`meta-chip optional ${autoApprove ? "auto" : "manual"}`} title="Auto-approval">
+							{autoApprove ? "Auto" : "Manual"}
+						</span>
+						{model ? <span className="meta-model">{model}</span> : null}
+					</div>
+					<div className="composer-actions">
+						{running ? (
+							<button className="stop-btn" disabled={busy} onClick={onStop} title="Stop the task" type="button">
+								■
+							</button>
+						) : null}
+						{showsText ? (
+							<button
+								aria-label={plan ? "Reply" : "Send"}
+								className="send-btn"
+								disabled={!canSend}
+								onClick={submit}
+								title={plan ? "Reply" : "Send"}
+								type="button">
+								↑
+							</button>
+						) : null}
+					</div>
 				</div>
-			</div>
-
-			<div className="composer-meta">
-				{project ? (
-					<span className="meta-chip optional" title={project}>
-						{project}
-					</span>
-				) : null}
-				<span className="meta-chip" title="Remote Control">
-					<span className={`meta-dot${reconnecting ? " offline" : ""}`} />
-					Remote Control
-				</span>
-				<span className={`meta-chip optional ${autoApprove ? "auto" : "manual"}`} title="Auto-approval">
-					{autoApprove ? "Auto" : "Manual"}
-				</span>
-				{model ? <span className="meta-model mono">{model}</span> : null}
 			</div>
 		</div>
 	)

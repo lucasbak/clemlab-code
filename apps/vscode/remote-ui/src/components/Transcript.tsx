@@ -49,7 +49,6 @@ function ActionGroup({ rows, summary, open, onToggle, actions }: ActionGroupProp
 	return (
 		<div className={`action-group${open ? " open" : ""}${summary.running ? " running" : ""}`}>
 			<button aria-expanded={open} className="group-head" onClick={onToggle} type="button">
-				{summary.running ? <span className="pulse-dot" /> : <span className="group-bullet">·</span>}
 				<span className="group-label">
 					{summary.running && summary.liveCommand ? `Running ${summary.liveCommand}` : summary.label}
 				</span>
@@ -78,7 +77,7 @@ function ActionGroup({ rows, summary, open, onToggle, actions }: ActionGroupProp
 	)
 }
 
-/** Bottom status line while the agent is working ("● Running a command"). */
+/** Bottom status line while the agent works: "••• Running a command 11s". */
 function RunningRow({ messages }: { messages: ClineMessage[] }) {
 	const tail = messages[messages.length - 1]
 	const kind = tail?.type === "say" ? tail.say : undefined
@@ -94,10 +93,23 @@ function RunningRow({ messages }: { messages: ClineMessage[] }) {
 	} else if (kind === "api_req_started") {
 		label = "Waiting for the model"
 	}
+	// The elapsed clock ticks once a second; the tail's `ts` is when the current
+	// step started, so a long command counts up from when it began.
+	const [now, setNow] = useState(() => Date.now())
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 1000)
+		return () => clearInterval(timer)
+	}, [])
+	const seconds = tail ? Math.max(0, Math.round((now - tail.ts) / 1000)) : 0
 	return (
-		<div className="running-row">
-			<span className="pulse-dot" />
-			<span>{label}</span>
+		<div className="running-row" role="status">
+			<span aria-hidden="true" className="running-dots">
+				<i />
+				<i />
+				<i />
+			</span>
+			<span className="running-label">{label}…</span>
+			{seconds >= 1 ? <span className="running-time">{seconds}s</span> : null}
 		</div>
 	)
 }

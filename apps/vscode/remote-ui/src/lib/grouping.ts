@@ -180,6 +180,28 @@ export function summarizeActions(rows: ClineMessage[]): ActionGroupSummary {
 }
 
 /**
+ * Added/removed lines across every file edit in the transcript — the header's
+ * "+3.2k −19" chip. Counts the same rows and diffs as the action groups.
+ */
+export function transcriptDiffTotals(messages: ClineMessage[]): { adds: number; removes: number } {
+	let adds = 0
+	let removes = 0
+	for (const message of messages) {
+		if (kindOf(message) !== "tool") {
+			continue
+		}
+		const tool = parseSayTool(message)
+		if (!tool || !tool.path || !FILE_TOOLS.has(tool.tool)) {
+			continue
+		}
+		const stats = diffStats(tool.diff)
+		adds += stats.adds
+		removes += stats.removes
+	}
+	return { adds, removes }
+}
+
+/**
  * Groups the transcript. `pendingAskTs` keeps the ask the extension is blocked on
  * out of a collapsed run so its buttons are always visible.
  *

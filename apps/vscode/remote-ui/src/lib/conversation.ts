@@ -625,6 +625,17 @@ export function formatTokens(count: number | undefined): string {
 	return `${value}`
 }
 
+/** Compact count for tight chips: 950 → "950", 3200 → "3.2k", 1500000 → "1.5M". */
+export function formatCompactCount(count: number): string {
+	if (count >= 1_000_000) {
+		return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`
+	}
+	if (count >= 1_000) {
+		return `${(count / 1_000).toFixed(1).replace(/\.0$/, "")}k`
+	}
+	return `${count}`
+}
+
 export function formatCost(cost: number | undefined): string {
 	const value = cost ?? 0
 	if (value === 0) {
@@ -894,6 +905,21 @@ export function formatRelativeTime(ts: number | undefined, now: number = Date.no
 	}
 	try {
 		return new Date(ts).toLocaleDateString()
+	} catch {
+		return ""
+	}
+}
+
+/**
+ * Wall-clock stamp under a user bubble ("8:53 AM"), like the desktop client.
+ * Returns "" for a missing timestamp or an environment without Intl.
+ */
+export function formatClockTime(ts: number | undefined): string {
+	if (!ts || !Number.isFinite(ts)) {
+		return ""
+	}
+	try {
+		return new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
 	} catch {
 		return ""
 	}

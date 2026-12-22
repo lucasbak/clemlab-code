@@ -1,26 +1,30 @@
 :root {
 	color-scheme: light dark;
-	/* Light theme: neutral paper, warm primary action, blue links. */
+	/* Light theme (paper): white page, near-black text, grey user bubbles and
+	   inline code chips, crimson as the one accent (composer border, stop,
+	   active controls) and green for finished steps. */
 	--bg: #ffffff;
-	--bg-soft: #f7f7f5;
-	--panel: #f4f4f2;
-	--panel-2: #ececea;
-	--border: #e6e6e3;
-	--border-strong: #d4d4d0;
-	--text: #1a1a1a;
-	--text-soft: #4a4a48;
-	--muted: #7a7a76;
-	--accent: #c9663f;
-	--accent-soft: #fdf1ec;
-	--link: #2563eb;
-	--danger: #dc2626;
+	--bg-soft: #fafafa;
+	--panel: #f4f4f5;
+	--panel-2: #ececee;
+	--border: #e6e6e9;
+	--border-strong: #d6d6da;
+	--text: #111113;
+	--text-soft: #3f3f46;
+	--muted: #71717a;
+	--accent: #b91c1c;
+	--accent-strong: #991b1b;
+	--accent-soft: #fef2f2;
+	--link: #b91c1c;
+	--danger: #b91c1c;
 	--ok: #16a34a;
 	--warn: #b45309;
 	--warn-soft: #fef3c7;
 	--plan: #7c3aed;
-	--code-bg: #f7f7f5;
+	--code-bg: #f4f4f5;
+	--rail: #e4e4e7;
 	--scrim: rgba(0, 0, 0, 0.32);
-	--shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+	--shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	--sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -28,25 +32,28 @@
 @media (prefers-color-scheme: dark) {
 	:root {
 		color-scheme: dark;
-		/* Dark theme: neutral near-black, warm primary action, blue links. */
-		--bg: #0d0d0f;
-		--bg-soft: #131316;
-		--panel: #17171a;
-		--panel-2: #202024;
-		--border: #232327;
-		--border-strong: #2f2f34;
-		--text: #ececee;
-		--text-soft: #c6c6cb;
-		--muted: #8a8a90;
-		--accent: #d97757;
-		--accent-soft: #2a1a12;
-		--link: #5b9dff;
-		--danger: #ef4444;
+		/* Dark theme: same structure, neutral near-black paper with a lighter
+		   crimson so the accent still reads on dark. */
+		--bg: #0b0b0d;
+		--bg-soft: #101013;
+		--panel: #1b1b1f;
+		--panel-2: #26262c;
+		--border: #26262c;
+		--border-strong: #38383f;
+		--text: #f4f4f5;
+		--text-soft: #c4c4cc;
+		--muted: #8b8b94;
+		--accent: #ef4444;
+		--accent-strong: #dc2626;
+		--accent-soft: #2a1215;
+		--link: #f87171;
+		--danger: #f87171;
 		--ok: #22c55e;
 		--warn: #eab308;
 		--warn-soft: #33280d;
 		--plan: #c4a5fb;
-		--code-bg: #101013;
+		--code-bg: #17171b;
+		--rail: #2a2a30;
 		--scrim: rgba(0, 0, 0, 0.55);
 		--shadow: none;
 	}
@@ -229,21 +236,6 @@ textarea:focus {
 .chip.auto {
 	color: var(--ok);
 	border-color: color-mix(in srgb, var(--ok) 30%, transparent);
-}
-
-.chip-button {
-	border-radius: 999px;
-	padding: 4px 11px;
-	font-size: 12px;
-	background: var(--bg);
-}
-
-.chip-button.plan {
-	color: var(--plan);
-}
-
-.chip-button.act {
-	color: var(--accent);
 }
 
 .spinner {
@@ -604,20 +596,21 @@ textarea:focus {
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	align-items: center;
 	gap: 10px;
-	padding: 12px 20px;
+	padding: 14px 20px 12px;
 	border-bottom: 1px solid var(--border);
 	background: var(--bg);
 }
 
 .chat-head-title {
 	min-width: 0;
-	text-align: center;
+	text-align: left;
 }
 
 .chat-title {
-	font-size: 14.5px;
-	font-weight: 600;
-	letter-spacing: -0.01em;
+	font-size: 16px;
+	font-weight: 650;
+	letter-spacing: -0.015em;
+	line-height: 1.25;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -626,7 +619,7 @@ textarea:focus {
 .chat-sub {
 	display: flex;
 	align-items: center;
-	justify-content: center;
+	justify-content: flex-start;
 	gap: 8px;
 	margin-top: 3px;
 	font-size: 12px;
@@ -640,35 +633,48 @@ textarea:focus {
 	white-space: nowrap;
 }
 
+/* Borderless meta text, like the composer's "• Agents" chip: the dot carries the
+   state and the label stays quiet. */
 .status-pill {
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
-	padding: 1px 8px;
-	border-radius: 999px;
-	font-size: 11.5px;
-	border: 1px solid var(--border);
-	background: var(--bg-soft);
-	color: var(--text-soft);
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	font-size: 12px;
+	background: transparent;
+	color: var(--muted);
 	white-space: nowrap;
 }
 
 .status-pill.working {
 	color: var(--accent);
-	border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-	background: var(--accent-soft);
 }
 
 .status-pill.needs {
 	color: var(--warn);
-	border-color: color-mix(in srgb, var(--warn) 35%, transparent);
-	background: var(--warn-soft);
 }
 
 .chat-head-actions {
 	display: flex;
 	align-items: center;
 	gap: 2px;
+}
+
+/* Task totals chip: "+3.2k −19" in a hairline pill, like the redesign's header. */
+.diff-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	margin-right: 4px;
+	padding: 3px 8px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	font-size: 12px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 .conn-badge.reconnecting {
@@ -697,10 +703,10 @@ textarea:focus {
 	/* Full width: the conversation is the page, not a centred column. */
 	width: 100%;
 	max-width: none;
-	padding: 14px 18px 24px;
+	padding: 16px 20px 28px;
 	display: flex;
 	flex-direction: column;
-	gap: 7px;
+	gap: 8px;
 }
 
 .empty-hint {
@@ -722,13 +728,59 @@ textarea:focus {
 	z-index: 5;
 }
 
+/* Status line under the transcript: "••• Discombobulating… 11s" */
 .running-row {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	font-size: 12.5px;
-	color: var(--muted);
+	font-size: 13.5px;
+	color: var(--text);
 	padding: 2px 0;
+}
+
+.running-label {
+	font-weight: 600;
+}
+
+.running-time {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	font-size: 12.5px;
+}
+
+.running-dots {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	flex: none;
+}
+
+.running-dots i {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--accent);
+	animation: dot-bounce 1.1s ease-in-out infinite;
+}
+
+.running-dots i:nth-child(2) {
+	animation-delay: 0.15s;
+}
+
+.running-dots i:nth-child(3) {
+	animation-delay: 0.3s;
+}
+
+@keyframes dot-bounce {
+	0%,
+	100% {
+		opacity: 0.3;
+		transform: translateY(0);
+	}
+	50% {
+		opacity: 1;
+		transform: translateY(-1.5px);
+	}
 }
 
 /* Rows */
@@ -739,8 +791,8 @@ textarea:focus {
 }
 
 .text-row .md {
-	font-size: 13px;
-	line-height: 1.55;
+	font-size: 14.5px;
+	line-height: 1.6;
 	color: var(--text);
 }
 
@@ -760,21 +812,77 @@ textarea:focus {
 	font-weight: 600;
 }
 
+/* User prompt: right-aligned grey bubble (as in the redesign), with the clock
+   time under it. Long prompts collapse behind a chevron in the bubble. */
 .user-row {
 	align-items: flex-end;
+	gap: 4px;
 }
 
 .user-bubble {
+	position: relative;
 	max-width: 88%;
 	background: var(--panel);
-	border: 1px solid var(--border);
-	border-radius: 14px 14px 4px 14px;
-	padding: 8px 12px;
+	border: 0;
+	border-radius: 16px 16px 6px 16px;
+	padding: 10px 14px;
+}
+
+.user-bubble.has-toggle {
+	padding-right: 34px;
 }
 
 .user-bubble .md {
-	font-size: 12.8px;
+	font-size: 14px;
 	line-height: 1.5;
+}
+
+.user-bubble.collapsed {
+	max-height: 7.5em;
+	overflow: hidden;
+}
+
+.user-bubble.collapsed::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 2.2em;
+	background: linear-gradient(to bottom, transparent, var(--panel));
+	pointer-events: none;
+}
+
+.user-expand {
+	position: absolute;
+	top: 50%;
+	right: 8px;
+	transform: translateY(-50%);
+	z-index: 1;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-soft);
+	font-size: 13px;
+	line-height: 1;
+}
+
+.user-expand:hover:not(:disabled) {
+	background: var(--panel-2);
+}
+
+.user-time {
+	align-self: flex-end;
+	font-size: 11.5px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 /* Per-message action row: relative time + copy, under assistant text. Kept as a
@@ -818,59 +926,137 @@ textarea:focus {
 	white-space: nowrap;
 }
 
+/* Step rows: a dot on the left, a hairline rail joining consecutive steps, the
+   label + detail on one line and the meta pinned right — "Bash  read the plug's
+   identity   6 lines ›". */
 .row-head {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: 8px;
 	width: 100%;
 	text-align: left;
 	border: 0;
 	background: transparent;
 	padding: 2px 0;
-	font-size: 12.5px;
-	color: var(--muted);
+	font-size: 13.5px;
+	color: var(--text-soft);
 	min-width: 0;
 }
 
 .row-head:hover:not(:disabled) {
 	background: transparent;
-	color: var(--text-soft);
+	color: var(--text);
 }
 
 .row-head.static {
 	cursor: default;
 }
 
-.row-chevron {
-	flex: none;
-	width: 10px;
-	font-size: 10px;
-	color: var(--muted);
-}
-
 .row-verb {
 	flex: none;
 	color: var(--text-soft);
+	font-weight: 400;
 }
 
 .row-detail {
+	flex: 1;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	color: var(--text-soft);
+	color: var(--text);
+	font-weight: 600;
+}
+
+/* The directory part of a path stays quiet so the file name reads first. */
+.row-detail .muted {
+	font-weight: 400;
+}
+
+.row-preview {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted);
+	font-size: 12px;
 }
 
 .row-stats {
 	flex: none;
-	font-size: 11.5px;
+	font-size: 12px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.row-chevron {
+	flex: none;
+	margin-left: 2px;
+	font-size: 12px;
 	color: var(--muted);
 }
 
 .row-actions {
 	display: flex;
 	gap: 8px;
-	padding: 4px 0 2px 18px;
+	padding: 4px 0 2px 20px;
+}
+
+/* The rail: each step draws its own dot and a hairline down to the next row, so
+   a run of steps reads as one connected sequence. */
+.tool-row,
+.command-row,
+.reasoning-row,
+.action-group,
+.subagent-row,
+.fallback-row {
+	position: relative;
+	padding-left: 20px;
+}
+
+.tool-row::before,
+.command-row::before,
+.reasoning-row::before,
+.action-group::before,
+.subagent-row::before,
+.fallback-row::before {
+	content: "";
+	position: absolute;
+	left: 3px;
+	top: 10px;
+	bottom: -8px;
+	width: 1px;
+	background: var(--rail);
+}
+
+.tool-row::after,
+.command-row::after,
+.reasoning-row::after,
+.action-group::after,
+.subagent-row::after,
+.fallback-row::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 7px;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--ok);
+}
+
+/* Grey dot for rows that carry no result (thinking, unknown payloads); amber
+   while the row is the ask the extension is blocked on. */
+.reasoning-row::after,
+.fallback-row::after {
+	background: var(--border-strong);
+}
+
+.tool-row.pending::after,
+.command-row.pending::after,
+.action-group.running::after {
+	background: var(--warn);
 }
 
 .pending-hint {
@@ -944,31 +1130,25 @@ textarea:focus {
 .group-head {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: 8px;
 	width: 100%;
 	text-align: left;
 	border: 0;
 	background: transparent;
 	padding: 2px 0;
-	font-size: 12.5px;
-	color: var(--muted);
+	font-size: 13.5px;
+	color: var(--text);
 }
 
 .group-head:hover {
 	background: transparent;
-	color: var(--text-soft);
-}
-
-.group-bullet {
-	width: 7px;
-	text-align: center;
-	color: var(--border-strong);
-	font-size: 16px;
-	line-height: 1;
+	color: var(--text);
 }
 
 .group-label {
+	flex: 1;
 	min-width: 0;
+	font-weight: 600;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -976,7 +1156,7 @@ textarea:focus {
 
 .group-meta {
 	flex: none;
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--muted);
 	white-space: nowrap;
 }
@@ -991,16 +1171,16 @@ textarea:focus {
 .group-chevron {
 	flex: none;
 	color: var(--muted);
-	font-size: 13px;
+	font-size: 12px;
 }
 
 .group-body {
 	display: flex;
 	flex-direction: column;
-	gap: 7px;
+	gap: 8px;
 	margin: 6px 0 2px 3px;
 	padding-left: 13px;
-	border-left: 1px solid var(--border);
+	border-left: 1px solid var(--rail);
 }
 
 /* Dividers */
@@ -1037,42 +1217,47 @@ textarea:focus {
 }
 
 .md p {
-	margin: 0 0 6px;
+	margin: 0 0 10px;
 }
 
 .md h1,
 .md h2,
 .md h3,
 .md h4 {
-	margin: 10px 0 5px;
+	margin: 16px 0 8px;
 	line-height: 1.3;
-	font-weight: 650;
+	font-weight: 700;
+	letter-spacing: -0.01em;
 }
 
 .md h1 {
-	font-size: 15.5px;
+	font-size: 17px;
 }
 
 .md h2 {
-	font-size: 14.5px;
+	font-size: 16px;
 }
 
 .md h3 {
-	font-size: 13.5px;
+	font-size: 15px;
 }
 
 .md ul,
 .md ol {
-	margin: 0 0 6px;
-	padding-left: 16px;
+	margin: 0 0 10px;
+	padding-left: 20px;
 }
 
 .md li {
-	margin: 2px 0;
+	margin: 3px 0;
 }
 
 .md li > p {
 	margin: 0;
+}
+
+.md strong {
+	font-weight: 650;
 }
 
 .md a {
@@ -1089,8 +1274,8 @@ textarea:focus {
 	font-size: 0.88em;
 	background: var(--code-bg);
 	border: 1px solid var(--border);
-	border-radius: 5px;
-	padding: 1px 5px;
+	border-radius: 6px;
+	padding: 2px 6px;
 }
 
 .md pre {
@@ -1372,16 +1557,14 @@ pre.code.row {
 }
 
 .attach-btn {
-	width: 32px;
-	height: 32px;
+	width: 30px;
+	height: 30px;
 	flex: none;
-	margin-bottom: 1px;
 	font-size: 18px;
-	color: var(--muted);
+	color: var(--text-soft);
 }
 
-.composer.dragging .composer-pill {
-	border-color: var(--accent);
+.composer.dragging .composer-box {
 	border-style: dashed;
 	background: var(--accent-soft);
 }
@@ -1401,14 +1584,15 @@ pre.code.row {
 	object-fit: cover;
 }
 
-/* Composer */
+/* Composer: one rounded card with a crimson border, the textarea on top and a
+   footer row of controls inside it (attach · mode · project · remote · auto ·
+   model … stop · send), like the redesign. */
 .composer {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	padding: 10px 22px 14px;
-	padding-bottom: max(14px, env(safe-area-inset-bottom));
-	border-top: 1px solid var(--border);
+	padding: 10px 22px 16px;
+	padding-bottom: max(16px, env(safe-area-inset-bottom));
 	background: var(--bg);
 }
 
@@ -1419,50 +1603,65 @@ pre.code.row {
 	margin-right: auto;
 }
 
-.composer-pill {
+.composer-box {
 	display: flex;
-	align-items: flex-end;
-	gap: 8px;
-	border: 1px solid var(--border-strong);
-	border-radius: 14px;
-	padding: 8px 8px 8px 12px;
-	background: var(--panel);
+	flex-direction: column;
+	gap: 6px;
+	border: 1.5px solid var(--accent);
+	border-radius: 16px;
+	padding: 12px 12px 8px 14px;
+	background: var(--bg);
 	box-shadow: var(--shadow);
 }
 
-.composer-pill:focus-within {
-	border-color: var(--accent);
+.composer-box:focus-within {
 	box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.composer-pill textarea {
+.composer-box textarea {
 	border: 0;
 	background: transparent;
-	padding: 6px 0;
+	padding: 2px 0 6px;
 	resize: none;
-	min-height: 30px;
+	min-height: 26px;
 	max-height: 168px;
-	font-size: 13.8px;
+	font-size: 14.5px;
 	line-height: 1.5;
 	box-shadow: none;
 }
 
-.composer-pill textarea:focus {
+.composer-box textarea:focus {
 	box-shadow: none;
 }
 
 /*
  * iOS Safari/WKWebView magnifies the whole page when a focused text field has a
- * computed font-size below 16px. The composer is 13.8px, so tapping it zoomed
+ * computed font-size below 16px. The composer is 14.5px, so tapping it zoomed
  * the viewport ~16% and made everything — transcript included — look bigger
  * than the CSS says. Keep text fields at 16px on iOS only (Android does not
  * do this, so desktop and Android keep the compact sizes).
  */
 @supports (-webkit-touch-callout: none) {
-	.composer-pill textarea,
+	.composer-box textarea,
 	.field input {
 		font-size: 16px;
 	}
+}
+
+.composer-foot {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.composer-tools {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
 }
 
 .composer-actions {
@@ -1470,21 +1669,46 @@ pre.code.row {
 	align-items: center;
 	gap: 6px;
 	flex: none;
-	padding-bottom: 2px;
+}
+
+.foot-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	padding: 5px 7px;
+	font-size: 12.5px;
+	color: var(--text-soft);
+	white-space: nowrap;
+}
+
+.foot-btn:hover:not(:disabled) {
+	background: var(--panel);
+}
+
+.foot-btn.plan {
+	color: var(--plan);
+}
+
+.foot-btn.act {
+	color: var(--text-soft);
 }
 
 .send-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 32px;
-	height: 32px;
+	width: 34px;
+	height: 34px;
 	padding: 0;
 	border-radius: 10px;
 	border: 0;
 	background: var(--accent);
 	color: #fff;
-	font-size: 15px;
+	font-size: 16px;
 	line-height: 1;
 }
 
@@ -1494,39 +1718,42 @@ pre.code.row {
 }
 
 .stop-btn {
-	width: 32px;
-	height: 32px;
-	border-radius: 50%;
-	border: 1px solid var(--border-strong);
-	color: var(--danger);
-	font-size: 11px;
-}
-
-.composer-meta {
-	display: flex;
+	display: inline-flex;
 	align-items: center;
-	gap: 6px;
-	padding: 0 4px;
-	font-size: 12px;
-	color: var(--muted);
-	min-width: 0;
-	overflow: hidden;
+	justify-content: center;
+	width: 34px;
+	height: 34px;
+	padding: 0;
+	border-radius: 10px;
+	border: 0;
+	background: var(--accent-strong);
+	color: #fff;
+	font-size: 10px;
+	line-height: 1;
 }
 
+.stop-btn:hover:not(:disabled) {
+	background: var(--accent-strong);
+	filter: brightness(1.1);
+}
+
+/* Meta text inside the composer footer: borderless, muted, dot-led — the
+   "• Agents" chip of the redesign. */
 .meta-chip {
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	padding: 2px 9px;
-	font-size: 11.5px;
-	color: var(--text-soft);
-	background: var(--bg-soft);
+	border: 0;
+	border-radius: 0;
+	padding: 0;
+	font-size: 12px;
+	color: var(--muted);
+	background: transparent;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	max-width: 160px;
+	flex: none;
 }
 
 .meta-chip .meta-dot {
@@ -1542,22 +1769,12 @@ pre.code.row {
 }
 
 .meta-model {
-	margin-left: auto;
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
 	color: var(--text-soft);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-
-.meta-model::before {
-	content: "";
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--link);
 	flex: none;
 }
 
@@ -2253,9 +2470,8 @@ pre.code.row {
 		padding-bottom: max(14px, env(safe-area-inset-bottom));
 	}
 
-	.composer-pill {
-		gap: 4px;
-		padding: 6px 6px 6px 8px;
+	.composer-box {
+		padding: 10px 10px 6px 12px;
 	}
 
 	.composer-actions {
@@ -2269,14 +2485,14 @@ pre.code.row {
 
 @media (max-width: 520px) {
 	.chat-title {
-		font-size: 14px;
+		font-size: 15px;
 	}
 
 	.text-row .md {
-		font-size: 12.5px;
+		font-size: 14px;
 	}
 
-	.composer-meta .meta-chip.optional {
+	.composer-tools .meta-chip.optional {
 		display: none;
 	}
 }

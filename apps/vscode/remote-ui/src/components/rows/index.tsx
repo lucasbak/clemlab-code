@@ -1,8 +1,9 @@
-import { memo } from "react"
+import { memo, useState } from "react"
 import {
 	type ClineCompactionInfo,
 	type ClineMessage,
 	type ClineSubagentUsageInfo,
+	formatClockTime,
 	parseApiReqInfo,
 	parseCommandText,
 	parseJson,
@@ -62,6 +63,40 @@ function UserAttachments({ images, files }: { images?: string[]; files?: string[
 	)
 }
 
+// A prompt longer than this many lines (or characters) starts collapsed, with a
+// chevron in the bubble to open it — the redesign's long-prompt affordance.
+const USER_PROMPT_COLLAPSE_LINES = 8
+const USER_PROMPT_COLLAPSE_CHARS = 600
+
+/** The user's prompt: a right-aligned bubble with the clock time under it. */
+function UserRow({ message }: { message: ClineMessage }) {
+	const text = message.text ?? ""
+	const collapsible = text.length > USER_PROMPT_COLLAPSE_CHARS || text.split("\n").length > USER_PROMPT_COLLAPSE_LINES
+	const [open, setOpen] = useState(!collapsible)
+	const collapsed = collapsible && !open
+	const time = formatClockTime(message.ts)
+	return (
+		<div className="row user-row">
+			<div className={`user-bubble${collapsible ? " has-toggle" : ""}${collapsed ? " collapsed" : ""}`}>
+				<Markdown text={text} />
+				<UserAttachments files={message.files} images={message.images} />
+				{collapsible ? (
+					<button
+						aria-expanded={open}
+						aria-label={open ? "Collapse prompt" : "Expand prompt"}
+						className="user-expand"
+						onClick={() => setOpen((value) => !value)}
+						title={open ? "Collapse" : "Expand"}
+						type="button">
+						{open ? "⌃" : "⌄"}
+					</button>
+				) : null}
+			</div>
+			{time ? <span className="user-time">{time}</span> : null}
+		</div>
+	)
+}
+
 function SayRow({ message, pending, actions }: MessageRowProps) {
 	const text = message.text
 	const partial = message.partial
@@ -75,14 +110,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 			)
 		case "task":
 		case "user_feedback":
-			return (
-				<div className="row user-row">
-					<div className="user-bubble">
-						<Markdown text={text ?? ""} />
-						<UserAttachments files={message.files} images={message.images} />
-					</div>
-				</div>
-			)
+			return <UserRow message={message} />
 		case "reasoning":
 			return <ReasoningRow partial={partial} text={text} />
 		case "tool": {

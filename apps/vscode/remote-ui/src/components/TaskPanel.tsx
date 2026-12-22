@@ -5,6 +5,7 @@ import {
 	type ClineMessage,
 	type ExtensionState,
 	findPendingAsk,
+	formatCompactCount,
 	hasNothingShared,
 	hasSharedFocusedConversation,
 	isAgentRunning,
@@ -16,6 +17,7 @@ import {
 	planForAsk,
 	projectName,
 } from "../lib/conversation"
+import { transcriptDiffTotals } from "../lib/grouping"
 import { PlanActMode } from "../lib/protocol"
 import { ensureSubscription, registerServiceWorker, reportSubscription, setAppBadge } from "../lib/push"
 import type { RemoteClient, WelcomeInfo } from "../lib/remote-client"
@@ -416,6 +418,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const plan = useMemo(() => (ask ? planForAsk(ask.ask) : null), [ask])
 	const history = state?.taskHistory ?? []
 	const runs = useMemo(() => agentRuns(state, messages), [state, messages])
+	const diffTotals = useMemo(() => transcriptDiffTotals(messages), [messages])
 	const runningAgents = runs.filter((item) => isAgentRunning(item.status)).length
 	const taskRunning = focusedShared && isTurnRunning(state, messages, Boolean(activeTask))
 	const approvalChips = autoApprovalChips(state)
@@ -642,6 +645,19 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						</div>
 					</div>
 					<div className="chat-head-actions">
+						{diffTotals.adds + diffTotals.removes > 0 ? (
+							<span
+								className="diff-chip"
+								data-testid="diff-chip"
+								title={`${diffTotals.adds} added, ${diffTotals.removes} removed`}>
+								{diffTotals.adds > 0 ? (
+									<span className="plus">+{formatCompactCount(diffTotals.adds)}</span>
+								) : null}
+								{diffTotals.removes > 0 ? (
+									<span className="minus">−{formatCompactCount(diffTotals.removes)}</span>
+								) : null}
+							</span>
+						) : null}
 						<button
 							className="icon-btn agents-btn"
 							onClick={() => setAgentsOpen(true)}

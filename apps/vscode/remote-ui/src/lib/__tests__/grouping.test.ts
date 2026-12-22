@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { type ClineMessage, parseSayTool } from "../conversation"
-import { groupTranscript, summarizeActions } from "../grouping"
+import { groupTranscript, summarizeActions, transcriptDiffTotals } from "../grouping"
 
 const say = (ts: number, kind: string, text?: string, extra: Partial<ClineMessage> = {}): ClineMessage => ({
 	ts,
@@ -146,6 +146,32 @@ describe("summarizeActions", () => {
 		const summary = summarizeActions([command(1, "npm test", { partial: true })])
 		expect(summary.running).toBe(true)
 		expect(summary.liveCommand).toBe("npm test")
+	})
+})
+
+describe("transcriptDiffTotals", () => {
+	test("sums added and removed lines across edited and created files", () => {
+		const totals = transcriptDiffTotals([
+			say(1, "task", "do the thing"),
+			tool(2, { tool: "editedExistingFile", path: "/repo/a.ts", diff: "@@\n-old\n+new\n+more\n" }),
+			tool(3, { tool: "newFileCreated", path: "/repo/b.ts", diff: "+++\n+one\n" }),
+			tool(4, { tool: "readFile", path: "/repo/c.ts" }),
+			command(5, "npm test"),
+		])
+		expect(totals).toEqual({ adds: 3, removes: 1 })
+	})
+
+	test("counts a deleted file's removed lines and skips payloads without a path", () => {
+		const totals = transcriptDiffTotals([
+			tool(1, { tool: "fileDeleted", path: "/repo/gone.ts", diff: "-a\n-b\n" }),
+			tool(2, { tool: "editedExistingFile", diff: "+orphan\n" }),
+			tool(3, { tool: "webFetch", path: "" }),
+		])
+		expect(totals).toEqual({ adds: 0, removes: 2 })
+	})
+
+	test("returns zeros for an empty transcript", () => {
+		expect(transcriptDiffTotals([])).toEqual({ adds: 0, removes: 0 })
 	})
 })
 

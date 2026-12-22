@@ -4,6 +4,8 @@ import {
 	type ClineMessage,
 	type ExtensionState,
 	findPendingAsk,
+	formatClockTime,
+	formatCompactCount,
 	formatRelativeTime,
 	hasNothingShared,
 	hasSharedFocusedConversation,
@@ -250,6 +252,34 @@ describe("parseAskQuestion", () => {
 
 	test("treats a JSON object without a question string as plain text", () => {
 		expect(parseAskQuestion('{"options":["A"]}')).toEqual({ question: '{"options":["A"]}', options: [] })
+	})
+})
+
+describe("formatCompactCount", () => {
+	test("keeps small counts as-is", () => {
+		expect(formatCompactCount(0)).toBe("0")
+		expect(formatCompactCount(19)).toBe("19")
+		expect(formatCompactCount(950)).toBe("950")
+	})
+
+	test("shortens thousands and millions with one decimal", () => {
+		expect(formatCompactCount(1000)).toBe("1k")
+		expect(formatCompactCount(3200)).toBe("3.2k")
+		expect(formatCompactCount(1500000)).toBe("1.5M")
+	})
+})
+
+describe("formatClockTime", () => {
+	test("returns an empty string without a timestamp", () => {
+		expect(formatClockTime(undefined)).toBe("")
+		expect(formatClockTime(0)).toBe("")
+		expect(formatClockTime(Number.NaN)).toBe("")
+	})
+
+	test("renders the wall-clock time of a timestamp", () => {
+		const stamp = formatClockTime(Date.UTC(2026, 0, 2, 8, 53))
+		expect(stamp).not.toBe("")
+		expect(stamp).toMatch(/\d{1,2}:\d{2}/)
 	})
 })
 
