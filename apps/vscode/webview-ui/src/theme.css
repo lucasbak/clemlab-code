@@ -49,11 +49,18 @@
 	--color-menu-border: var(--vscode-menu-border);
 	--color-menu-shadow: var(--vscode-menu-shadow);
 	--color-preformat: var(--vscode-textPreformat-foreground, #f78383);
-	/* Warm brand accent shared with the remote-control UI (#d97757). `--color-accent`
+	/* Crimson brand accent shared with the remote-control UI (#b91c1c). `--color-accent`
 	   already maps to the neutral shadcn `--accent`, so the brand lives in its own token. */
-	--color-brand: #d97757;
+	--color-brand: #b91c1c;
+	--color-brand-strong: #991b1b;
 	--color-brand-foreground: #ffffff;
-	--color-brand-soft: color-mix(in srgb, #d97757 14%, transparent);
+	--color-brand-soft: color-mix(in srgb, #b91c1c 12%, transparent);
+	/* Neutral surface behind the user's prompt bubble, as in the remote UI. */
+	--color-bubble: color-mix(in srgb, var(--vscode-editor-background) 86%, var(--vscode-foreground) 14%);
+	--color-bubble-foreground: var(--vscode-foreground);
+	/* Hairline that joins consecutive transcript steps, as in the remote UI. */
+	--color-rail: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+	--color-step: var(--vscode-charts-green, #16a34a);
 	--color-link: var(--vscode-textLink-foreground);
 	--color-link-hover: var(--vscode-textLink-activeForeground);
 	--color-list-hover: var(--vscode-list-hoverBackground);
@@ -264,6 +271,19 @@
 	--sidebar-accent-foreground: oklch(0.985 0 0);
 	--sidebar-border: oklch(1 0 0 / 10%);
 	--sidebar-ring: oklch(0.556 0 0);
+	/* Lighter crimson keeps the accent legible on dark surfaces, mirroring the
+	   remote UI's dark tokens (`#ef4444`). */
+	--color-brand: #ef4444;
+	--color-brand-strong: #dc2626;
+	--color-brand-soft: color-mix(in srgb, #ef4444 16%, transparent);
+}
+
+/* VS Code tags the body with `vscode-dark` for dark themes; mirror the `.dark`
+   accent there so the crimson stays legible inside the editor webview. */
+body.vscode-dark {
+	--color-brand: #ef4444;
+	--color-brand-strong: #dc2626;
+	--color-brand-soft: color-mix(in srgb, #ef4444 16%, transparent);
 }
 
 @layer utilities {

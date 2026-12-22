@@ -108,8 +108,22 @@ const ChatRow = memo(
 		// This allows us to detect changes without causing re-renders
 		const prevHeightRef = useRef(0)
 
+		// Step rows (tool / command / reasoning) draw a status dot joined by a
+		// hairline rail, the same way the remote UI's transcript does.
+		const isStepRow =
+			message.ask === "tool" ||
+			message.ask === "command" ||
+			message.say === "tool" ||
+			message.say === "command" ||
+			message.say === "reasoning"
+
 		const [chatrow, { height }] = useSize(
-			<div className="relative pt-2.5 px-4">
+			<div
+				className={cn(
+					"relative pt-2.5 px-4",
+					isStepRow && "step-row",
+					isStepRow && message.partial && "step-row-pending",
+				)}>
 				<ChatRowContent {...props} />
 			</div>,
 		)

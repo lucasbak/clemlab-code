@@ -252,3 +252,43 @@ vscode-dropdown::part(listbox) {
 	animation: none !important;
 	transition: none !important;
 }
+
+/* Composer card: the crimson-bordered input box shared with the remote UI. */
+.composer-card {
+	transition:
+		border-color 120ms ease,
+		box-shadow 120ms ease;
+}
+
+.composer-card:focus-within {
+	box-shadow: 0 0 0 3px var(--color-brand-soft);
+}
+
+/* Step rows: a status dot in the gutter joined by a hairline rail, matching the
+   remote UI's transcript. Consecutive tool/command/reasoning rows read as one
+   sequence because each row draws its own segment of the rail. */
+.step-row::before {
+	content: "";
+	position: absolute;
+	left: 7px;
+	top: 0;
+	bottom: 0;
+	width: 1px;
+	background: var(--color-rail);
+}
+
+.step-row::after {
+	content: "";
+	position: absolute;
+	left: 4px;
+	top: 15px;
+	width: 7px;
+	height: 7px;
+	border-radius: 9999px;
+	background: var(--color-step);
+	box-shadow: 0 0 0 2px var(--vscode-sidebar-background, var(--vscode-editor-background));
+}
+
+.step-row-pending::after {
+	background: var(--color-warning, #f59e0b);
+}

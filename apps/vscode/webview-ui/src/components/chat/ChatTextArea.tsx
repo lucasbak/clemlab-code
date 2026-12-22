@@ -1447,7 +1447,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			.replace(/.$/, (match) => match.toUpperCase())
 
 		return (
-			<div>
+			<div className="composer-card mx-2 mb-2 rounded-2xl border border-brand bg-input-background">
 				<div
 					className="relative flex transition-colors ease-in-out duration-100 px-3.5 py-2.5"
 					onDragEnter={handleDragEnter}
@@ -1626,7 +1626,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							<button
 								aria-label="Send message"
 								className={cn(
-									"flex items-center justify-center size-6 rounded-full border-0 p-0 transition-colors",
+									"flex items-center justify-center size-7 rounded-[9px] border-0 p-0 transition-colors",
 									sendingDisabled
 										? "bg-muted text-description cursor-not-allowed opacity-60"
 										: "bg-brand text-brand-foreground cursor-pointer hover:opacity-90",

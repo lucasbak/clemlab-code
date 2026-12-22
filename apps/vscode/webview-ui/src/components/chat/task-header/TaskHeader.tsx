@@ -219,7 +219,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({
 							)}
 							{!!diffStats && (diffStats.additions > 0 || diffStats.deletions > 0) && (
 								<div
-									className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 font-mono text-xs shrink-0"
+									className="inline-flex items-center gap-1 rounded-lg border border-border-panel px-1.5 font-semibold tabular-nums text-xs shrink-0"
 									data-testid="task-diff-chip"
 									title={`${diffStats.additions} added, ${diffStats.deletions} removed`}>
 									{diffStats.additions > 0 && <span className="text-success">+{diffStats.additions}</span>}

@@ -142,7 +142,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 		<button
 			aria-busy={workspaceRestorePending || undefined}
 			aria-disabled={workspaceRestoreAvailability.state !== "available" || undefined}
-			className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-2 py-1 rounded-xs border border-vscode-button-border bg-transparent text-badge-foreground cursor-pointer disabled:opacity-60 aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-busy:cursor-progress text-xs"
+			className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-2 py-1 rounded-xs border border-vscode-button-border bg-transparent text-bubble-foreground cursor-pointer disabled:opacity-60 aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-busy:cursor-progress text-xs"
 			disabled={!!savingMode}
 			onClick={() => handleSave(true)}
 			type="button">
@@ -155,7 +155,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 
 	return (
 		<div
-			className={`group relative p-2.5 my-1 text-badge-foreground rounded-xs ${
+			className={`group relative ml-auto max-w-[88%] p-2.5 my-1 text-bubble-foreground rounded-2xl ${
 				messageTs && !isEditing ? "cursor-pointer pr-8" : ""
 			}`}
 			onClick={messageTs && !isEditing ? startEditing : undefined}
@@ -171,7 +171,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 			}
 			role={messageTs && !isEditing ? "button" : undefined}
 			style={{
-				backgroundColor: "var(--vscode-badge-background)",
+				backgroundColor: "var(--color-bubble)",
 				whiteSpace: "pre-line",
 				wordWrap: "break-word",
 			}}
@@ -183,7 +183,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 					<TooltipTrigger asChild>
 						<button
 							aria-label="Edit and regenerate from this message"
-							className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-80 hover:opacity-100 bg-transparent border-0 text-badge-foreground cursor-pointer p-1"
+							className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-80 hover:opacity-100 bg-transparent border-0 text-bubble-foreground cursor-pointer p-1"
 							onClick={(event) => {
 								event.stopPropagation()
 								startEditing()
@@ -214,7 +214,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 					{errorMessage && <div className="text-xs text-(--vscode-errorForeground)">{errorMessage}</div>}
 					<div className="flex items-center justify-between gap-1.5">
 						<button
-							className="shrink-0 whitespace-nowrap px-1 py-1 rounded-xs border-0 bg-transparent text-badge-foreground/80 hover:text-badge-foreground cursor-pointer text-xs"
+							className="shrink-0 whitespace-nowrap px-1 py-1 rounded-xs border-0 bg-transparent text-bubble-foreground/80 hover:text-bubble-foreground cursor-pointer text-xs"
 							disabled={!!savingMode}
 							onClick={cancelEditing}
 							type="button">
@@ -226,7 +226,7 @@ const UserMessage: React.FC<UserMessageProps> = ({ text, images, files, messageT
 								<TooltipTrigger asChild>
 									<span className="inline-flex shrink-0">
 										<button
-											className="whitespace-nowrap px-2 py-1 rounded-xs border border-vscode-button-border bg-transparent text-badge-foreground cursor-pointer disabled:opacity-60 text-xs"
+											className="whitespace-nowrap px-2 py-1 rounded-xs border border-vscode-button-border bg-transparent text-bubble-foreground cursor-pointer disabled:opacity-60 text-xs"
 											disabled={!!savingMode}
 											onClick={() => handleSave(false)}
 											type="button">
