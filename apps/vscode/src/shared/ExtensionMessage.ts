@@ -102,6 +102,13 @@ export interface ExtensionState {
 	 */
 	queuedPrompts?: QueuedPrompt[]
 	/**
+	 * The open tabs of the task view, in the order they were opened: the focused
+	 * session plus every background session that is still live. Each background
+	 * tab keeps running while another tab is shown, so the tab bar reads its
+	 * status from here rather than from the focused transcript.
+	 */
+	openTasks?: OpenTaskTab[]
+	/**
 	 * Monotonic version of this state snapshot. The webview applies a snapshot only if its
 	 * stateVersion is newer than the last applied, so stale/out-of-order state pushes are
 	 * ignored. Stamped by the extension. Optional for classic/legacy.
@@ -246,6 +253,30 @@ export interface QueuedPrompt {
 	prompt: string
 	delivery: "queue" | "steer"
 	attachmentCount: number
+}
+
+/**
+ * One open tab in the task view (see ExtensionState.openTasks).
+ *
+ * `status` drives the tab bar's indicator:
+ * - `running`     — the session is streaming a turn
+ * - `needs-input` — a tool approval or ask_question is waiting for the user
+ * - `idle`        — open, with nothing in flight
+ */
+export interface OpenTaskTab {
+	/** Session/task id the tab is addressed by. */
+	id: string
+	/** The first user prompt of the tab's transcript, for the tab label. */
+	title: string
+	status: "running" | "needs-input" | "idle"
+	/** True for the tab whose session the task view is showing. */
+	focused: boolean
+	/**
+	 * This conversation's own remote-control switch: true while paired remote
+	 * devices may see and drive it. Remote devices never receive tabs with this
+	 * false (the bridge filters them out, see src/remote/state-frame.ts).
+	 */
+	remote: boolean
 }
 
 export interface ClineMessage {
@@ -458,7 +489,8 @@ export interface ClineApiReqInfo {
  */
 export interface ClineCompactionInfo {
 	status: "started" | "completed" | "skipped" | "failed" | "cancelled"
-	mode: "auto" | "manual"
+	/** `overflow_recovery` is the compaction the runtime runs after the provider rejected an over-window request. */
+	mode: "auto" | "manual" | "overflow_recovery"
 	tokensBefore?: number
 	tokensAfter?: number
 	messagesBefore?: number

@@ -30,7 +30,7 @@ import type { ChatContent } from "@shared/ChatContent"
 import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/ClineAccount"
 import { CLOUD_CREATION_UNCONFIRMED_ERROR_CODE, CLOUD_SESSION_MODE, isCloudSessionId } from "@shared/cloud/cloud-sessions"
 import { mentionRegexGlobal } from "@shared/context-mentions"
-import type { ClineApiReqInfo, ClineMessage, ExtensionState } from "@shared/ExtensionMessage"
+import type { ClineApiReqInfo, ClineMessage, ExtensionState, OpenTaskTab } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { DeleteAllTaskHistoryCount, type GetTaskHistoryRequest, TaskHistoryArray, TaskResponse } from "@shared/proto/cline/task"
 import type { Settings } from "@shared/storage/state-keys"
@@ -47,6 +47,7 @@ import { WorkspaceRootManager } from "@/core/workspace/WorkspaceRootManager"
 import { HostProvider } from "@/hosts/host-provider"
 import { VscodeTerminalManager } from "@/hosts/vscode/terminal/VscodeTerminalManager"
 import { ExtensionRegistryInfo } from "@/registry"
+import { ensureRemoteControlArmed, releaseRemoteControlArm } from "@/remote/exposure"
 import { OcaAuthService } from "@/services/auth/oca/OcaAuthService"
 import { UrlContentFetcher } from "@/services/browser/UrlContentFetcher"
 import { CloudSessionsService } from "@/services/cloud/CloudSessionsService"
@@ -91,9 +92,14 @@ import { SdkCompactionCoordinator } from "./sdk-compaction-coordinator"
 import { SdkDiffEditCoordinator } from "./sdk-diff-edit-coordinator"
 import { SdkFollowupCoordinator } from "./sdk-followup-coordinator"
 import { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
-import { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
+import { SdkInteractionCoordinator, type SdkInteractionSink } from "./sdk-interaction-coordinator"
 import { SdkMcpCoordinator } from "./sdk-mcp-coordinator"
-import { nextTranscriptTs, SdkMessageCoordinator, type SessionEventListener } from "./sdk-message-coordinator"
+import {
+	nextTranscriptTs,
+	SdkMessageCoordinator,
+	type SdkMessageSink,
+	type SessionEventListener,
+} from "./sdk-message-coordinator"
 import { SdkModeCoordinator } from "./sdk-mode-coordinator"
 import { SdkProviderChangeCoordinator } from "./sdk-provider-change-coordinator"
 import { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
@@ -115,6 +121,7 @@ import {
 	type SdkUserMessage,
 } from "./sdk-user-message-mapping"
 import { readCurrentMessages } from "./session-host"
+import { FocusedInteractionSink, FocusedMessageSink, type SessionRuntime } from "./session-runtime"
 import { buildDisabledWorkflowNames, expandSlashCommands } from "./slash-command-expansion"
 import { StatePostDebouncer } from "./state-post-debouncer"
 import { SubagentRegistry } from "./subagent-registry"
@@ -208,13 +215,27 @@ interface CloudTarget {
 // ---------------------------------------------------------------------------
 
 export class Controller {
+	// Per-session conversation state, keyed by session id. The task view shows
+	// the focused one; the others are background tabs that keep running.
+	private readonly runtimes = new Map<string, SessionRuntime>()
+	// The task view's task (the focused tab). Its runtime owns the transcript,
+	// translator, turn state and pending interactions for that session.
+	private focusedTask?: TaskProxy
+	// Depth of in-flight RPCs that came from a paired remote device (see
+	// runRemoteOriginatedTask). A task started while it is > 0 is shared with
+	// remote devices from the start.
+	private remoteOriginatedTasks = 0
+	private readonly messageMinter: MessageIdMinter
+	private readonly idleTranslator: MessageTranslatorState
+	private readonly idleTurnState: TurnStateTracker
+	// Stable sinks handed to the coordinators, which are built once before any
+	// task exists. Each call resolves the focused session's coordinator.
+	private readonly messageSink: FocusedMessageSink
+	private readonly interactionSink: FocusedInteractionSink
+	private readonly sessionEventListeners = new Set<SessionEventListener>()
 	// SDK session state and the coordinators that drive it.
-	private messageTranslatorState: MessageTranslatorState
-	private turnStateTracker!: TurnStateTracker
-	private messages: SdkMessageCoordinator
 	private sessions: SdkSessionLifecycle
 	private sessionRebuilds: SdkSessionRebuildScheduler
-	private interactions: SdkInteractionCoordinator
 	private diffEdits: SdkDiffEditCoordinator
 	private sessionConfigBuilder: SdkSessionConfigBuilder
 	private taskHistory: SdkTaskHistory
@@ -244,9 +265,161 @@ export class Controller {
 	// Bridges SDK events to the webview's gRPC streams.
 	private grpcBridge: WebviewGrpcBridge
 
-	// Presents the Task interface that gRPC handlers expect, delegating to the
-	// active SDK session.
-	task?: TaskProxy
+	/**
+	 * Presents the Task interface that gRPC handlers expect: the focused
+	 * session's TaskProxy. Assigning installs (or clears) the task view; the
+	 * session's runtime is created on first install.
+	 */
+	get task(): TaskProxy | undefined {
+		return this.focusedTask
+	}
+
+	set task(task: TaskProxy | undefined) {
+		const previous = this.focusedTask
+		this.focusedTask = task
+		if (!task) {
+			if (previous) {
+				this.disposeRuntime(previous)
+			}
+			return
+		}
+		this.ensureRuntime(task)
+		if (previous && previous !== task && !this.sessions.getSession?.(previous.taskId)) {
+			// The view moved on from a task whose session is gone (history open,
+			// rebuild, edited message, checkpoint restore): drop its runtime. A
+			// still-live session keeps its runtime so the tab streams in the background.
+			this.disposeRuntime(previous)
+		}
+	}
+
+	/** The focused session's runtime, or undefined when no task is shown. */
+	private get focusedRuntime(): SessionRuntime | undefined {
+		return this.runtimeFor(this.focusedTask?.taskId)
+	}
+
+	/** The runtime that owns `sessionId`'s transcript — focused or background. */
+	private runtimeFor(sessionId: string | undefined): SessionRuntime | undefined {
+		if (!sessionId) {
+			return undefined
+		}
+		const direct = this.runtimes.get(sessionId)
+		if (direct) {
+			return direct
+		}
+		// A start whose returned id differed from the requested one re-keys the task
+		// proxy; re-key the registry entry too so the map stays the source of truth.
+		for (const runtime of this.runtimes.values()) {
+			if (runtime.task.taskId === sessionId) {
+				this.runtimes.delete(runtime.sessionId)
+				runtime.sessionId = sessionId
+				this.runtimes.set(sessionId, runtime)
+				return runtime
+			}
+		}
+		return undefined
+	}
+
+	/** The focused session's message translator (the idle one when no task is shown). */
+	private get messageTranslatorState(): MessageTranslatorState {
+		return this.focusedRuntime?.translator ?? this.idleTranslator
+	}
+
+	/** The focused session's authoritative turn state. */
+	private get turnStateTracker(): TurnStateTracker {
+		return this.focusedRuntime?.turnState ?? this.idleTurnState
+	}
+
+	/** Message channel for the focused session (the coordinators' stable sink). */
+	private get messages(): SdkMessageSink {
+		return this.messageSink
+	}
+
+	/** Interaction channel for the focused session (approvals, ask_question). */
+	private get interactions(): SdkInteractionSink {
+		return this.interactionSink
+	}
+
+	/** The interaction coordinator for `sessionId`, defaulting to the focused session. */
+	private interactionsFor(sessionId: string | undefined): SdkInteractionSink {
+		return this.runtimeFor(sessionId)?.interactions ?? this.interactionSink
+	}
+
+	/**
+	 * Creates the conversation state for a task: its own translator, turn-state
+	 * tracker, message coordinator and interaction coordinator, all sharing the
+	 * process-wide minter so message ids never collide across tabs.
+	 */
+	private createRuntime(task: TaskProxy): SessionRuntime {
+		const sessionId = task.taskId
+		const translator = new MessageTranslatorState(
+			this.messageMinter,
+			() => this.getSessionProviderId(sessionId) ?? this.getActiveProviderId(),
+			() => this.getDisplayedTaskMode(),
+			() => this.lastKnownWorkspaceRoot,
+			() => this.getTaskModelId() ?? this.getSessionModelId(sessionId),
+		)
+		const turnState = new TurnStateTracker(this.messageMinter)
+		const messages = new SdkMessageCoordinator({
+			// Resolve through the registry so a re-installed proxy for this session
+			// (rebuild, restore, history open) writes to the current transcript
+			// instead of the one this runtime was created with.
+			getTask: () => this.runtimeFor(sessionId)?.task ?? task,
+			getMinter: () => this.messageMinter,
+		})
+		const interactions = new SdkInteractionCoordinator({
+			messages,
+			getSessionId: () => task.taskId,
+			postStateToWebview: () => this.postStateToWebview(),
+			// Share the process-wide id/seq/epoch authority so interaction-minted ids
+			// (tool-approval asks, ask_question, user_feedback) never collide with
+			// translator-minted ids — in this tab or any other.
+			getMinter: () => this.messageMinter,
+			setTurnPhase: (phase, anchorTs) => turnState.set(phase, anchorTs),
+			// Open the diff editor preview before the approval buttons render.
+			onToolApprovalAsk: (request) => this.diffEdits.openForApproval(request.toolCallId, request.toolName, request.input),
+			recordApprovedToolMessage: (toolCallId, messageTs) => translator.recordApprovedToolMessageTs(toolCallId, messageTs),
+			recordDeniedToolApproval: (toolCallId, toolName, reason) => {
+				translator.recordDeniedToolApproval(toolCallId, toolName, reason)
+				// A denied edit's executor never runs, so close its diff preview here. Covers
+				// manual Reject and clearPending (task cancel/abort) in one place.
+				void this.diffEdits.discardPreview(toolCallId)
+			},
+			shouldAutoApproveTool: (request) => {
+				const autoApprovalSettings = this.stateManager.getGlobalSettingsKey("autoApprovalSettings")
+				return autoApprovalSettings ? isToolAutoApproved(request.toolName, autoApprovalSettings) : false
+			},
+			getCwd: () => this.lastKnownWorkspaceRoot,
+		})
+		return { sessionId, task, translator, turnState, messages, interactions, remoteControlEnabled: false }
+	}
+
+	/** Returns the task's runtime, creating it (and wiring event listeners) on first use. */
+	private ensureRuntime(task: TaskProxy): SessionRuntime {
+		const existing = this.runtimeFor(task.taskId) ?? [...this.runtimes.values()].find((r) => r.task === task)
+		if (existing) {
+			if (existing.task !== task) {
+				existing.task = task
+			}
+			return existing
+		}
+		const runtime = this.createRuntime(task)
+		this.runtimes.set(runtime.sessionId, runtime)
+		for (const listener of this.sessionEventListeners) {
+			runtime.messages.onSessionEvent(listener)
+		}
+		return runtime
+	}
+
+	/** Drops a task's runtime: pending asks are settled and the coordinator stops emitting. */
+	private disposeRuntime(task: TaskProxy): void {
+		const runtime = this.runtimes.get(task.taskId) ?? [...this.runtimes.values()].find((r) => r.task === task)
+		if (!runtime) {
+			return
+		}
+		this.runtimes.delete(runtime.sessionId)
+		runtime.interactions.clearPending("Task cleared")
+		runtime.messages.dispose()
+	}
 
 	mcpHub: McpHub
 	accountService: ClineAccountService
@@ -357,50 +530,42 @@ export class Controller {
 		this.ocaAuthService = OcaAuthService.initialize(this)
 		this.accountService = ClineAccountService.getInstance()
 
-		// Initialize message translator state. The mode getter styles the inferred turn-final
-		// completion row (plan → yellow plan box, act → green completion box).
-		//
-		// The minter is seeded from the clock so a NEW extension host process (window reload,
-		// crash restart) never reuses the ids/epoch of the previous one. Clients keep a
+		// The id/seq/epoch authority is process-wide and shared by every session: it is
+		// seeded from the clock so a NEW extension host process (window reload, crash
+		// restart) never reuses the ids/epoch of the previous one, and ids must stay
+		// unique across tabs because a transcript is keyed by `ts`. Clients keep a
 		// replica keyed by message id (`ts`) and fenced by `epoch`: with both counters
 		// restarting at 0, a fresh host would re-mint ts values that collide with rows the
 		// client already holds (so new rows silently merge into stale ones) and reuse an
 		// epoch the client treats as "same conversation, merge by ts/seq" — which is exactly
 		// how a transcript ends up missing its newest messages after a reload.
 		const bootMs = Date.now()
-		this.messageTranslatorState = new MessageTranslatorState(
-			new MessageIdMinter(bootMs, Math.floor(bootMs / 1000)),
-			// Provider backing the active turn — error reshaping branches on it
-			// (BYOK credential guidance vs the cline sign-in card). Prefer the
-			// active session's start metadata over the current settings
-			// selection: a provider/mode switch made while a turn is in flight
-			// changes the settings selection immediately, but the failing turn
-			// still belongs to the session's provider. Provider switches always
-			// start a new session, so start metadata never goes stale the way
-			// a mid-task model-only switch does for models below.
-			() => this.getSessionProviderId() ?? this.getActiveProviderId(),
-			() => this.getDisplayedTaskMode(),
-			() => this.lastKnownWorkspaceRoot,
-			// Model backing the active turn — lets error reshaping recognize
-			// retired cline-free/ models (the error payload itself never names one).
-			// The task shim is preferred over session-start metadata: a mid-task
-			// model-only switch updates the running session's model in place
-			// (updateActiveSessionModel) and refreshes the shim, but never touches
-			// startConfig/manifest, which would otherwise report the stale model.
-			// The shim starts as "unknown" (filtered out by getTaskModelId), so
-			// fresh sessions still resolve through their start metadata.
-			() => this.getTaskModelId() ?? this.getSessionModelId(),
-		)
+		this.messageMinter = new MessageIdMinter(bootMs, Math.floor(bootMs / 1000))
 		// Warm the synchronous workspace-root snapshot used for display-path
 		// relativization (getWorkspaceRoot never rejects — it falls back internally).
 		void this.getWorkspaceRoot()
-		// Authoritative UI-mode tracker, sharing the one id/seq/epoch authority.
-		this.turnStateTracker = new TurnStateTracker(this.messageTranslatorState.getMinter())
-		this.messages = new SdkMessageCoordinator({
-			getTask: () => this.task,
-			// Stamp seq/epoch on every message flowing to the webview from the shared authority.
-			getMinter: () => this.messageTranslatorState.getMinter(),
-		})
+		// Idle stand-ins used before the first task is shown (and after the last tab
+		// closes), so the shared minter and epoch stay reachable with no runtime.
+		this.idleTranslator = new MessageTranslatorState(
+			this.messageMinter,
+			// Provider backing the active turn — error reshaping branches on it
+			// (BYOK credential guidance vs the cline sign-in card). Prefer the
+			// session's start metadata over the current settings selection: a
+			// provider/mode switch made while a turn is in flight changes the
+			// settings selection immediately, but the failing turn still belongs to
+			// the session's provider.
+			() => this.getSessionProviderId() ?? this.getActiveProviderId(),
+			() => this.getDisplayedTaskMode(),
+			() => this.lastKnownWorkspaceRoot,
+			// Model backing the active turn — lets error reshaping recognize retired
+			// cline-free/ models (the error payload itself never names one).
+			() => this.getTaskModelId() ?? this.getSessionModelId(),
+		)
+		this.idleTurnState = new TurnStateTracker(this.messageMinter)
+		// The coordinators below are built once and hold their message/interaction
+		// channels by value; the sinks resolve the focused session on every call.
+		this.messageSink = new FocusedMessageSink(() => this.focusedRuntime)
+		this.interactionSink = new FocusedInteractionSink(() => this.focusedRuntime)
 		this.sessionHistory = new SdkSessionHistoryLoader()
 		this.sessionConfigBuilder = new SdkSessionConfigBuilder({
 			stateManager: this.stateManager,
@@ -411,35 +576,19 @@ export class Controller {
 			getCwd: () => this.getWorkspaceRoot(),
 			isBackgroundEditEnabled: () => !!this.stateManager.getGlobalSettingsKey("backgroundEditEnabled"),
 		})
-		this.interactions = new SdkInteractionCoordinator({
-			messages: this.messages,
-			getSessionId: () => this.sessions.getActiveSession()?.sessionId ?? "",
-			postStateToWebview: () => this.postStateToWebview(),
-			// Share the single id/seq/epoch authority so interaction-minted ids (tool-approval
-			// asks, ask_question, user_feedback) never collide with translator-minted ids.
-			getMinter: () => this.messageTranslatorState.getMinter(),
-			setTurnPhase: (phase, anchorTs) => this.turnStateTracker.set(phase, anchorTs),
-			// Open the diff editor preview before the approval buttons render.
-			onToolApprovalAsk: (request) => this.diffEdits.openForApproval(request.toolCallId, request.toolName, request.input),
-			recordApprovedToolMessage: (toolCallId, messageTs) =>
-				this.messageTranslatorState.recordApprovedToolMessageTs(toolCallId, messageTs),
-			recordDeniedToolApproval: (toolCallId, toolName, reason) => {
-				this.messageTranslatorState.recordDeniedToolApproval(toolCallId, toolName, reason)
-				// A denied edit's executor never runs, so close its diff preview here. Covers
-				// manual Reject and clearPending (task cancel/abort) in one place.
-				void this.diffEdits.discardPreview(toolCallId)
-			},
-			shouldAutoApproveTool: (request) => {
-				const autoApprovalSettings = this.stateManager.getGlobalSettingsKey("autoApprovalSettings")
-				return autoApprovalSettings ? isToolAutoApproved(request.toolName, autoApprovalSettings) : false
-			},
-			getCwd: () => this.lastKnownWorkspaceRoot,
-		})
 		this.sessions = new SdkSessionLifecycle({
 			mcpHub: this.mcpHub,
 			telemetry: this.sdkTelemetry.telemetry,
-			requestToolApproval: (request) => this.interactions.handleRequestToolApproval(request),
-			askQuestion: (question, options, context) => this.interactions.handleAskQuestion(question, options, context),
+			// Approvals and questions are routed to the session that asked, so a
+			// background tab's prompt lands in its own transcript (and stays pending
+			// until that tab is focused and answered).
+			requestToolApproval: (request) => this.interactionsFor(request.sessionId).handleRequestToolApproval(request),
+			askQuestion: (question, options, context) =>
+				this.interactionsFor((context as { sessionId?: string } | undefined)?.sessionId).handleAskQuestion(
+					question,
+					options,
+					context,
+				),
 			editorExecutor: (input, cwd, context) => this.diffEdits.executeEditorTool(input, cwd, context),
 			applyPatchExecutor: (input, cwd, context) => this.diffEdits.executeApplyPatchTool(input, cwd, context),
 			// The SDK's built-in reader resolves relative paths against the extension
@@ -486,7 +635,11 @@ export class Controller {
 			onSendError: async (error, sessionId) => {
 				// A turn failed — the UI shows error recovery (Retry / Sign In / Add Credits).
 				void this.diffEdits.discardAllPreviews("turn error")
-				this.turnStateTracker.set("error")
+				// The failing session's own runtime: a background tab's error must not
+				// overwrite the focused tab's turn phase or transcript.
+				const runtime = this.runtimeFor(sessionId)
+				const messages = runtime?.messages ?? this.messages
+				;(runtime?.turnState ?? this.turnStateTracker).set("error")
 				const errorMessage = error instanceof Error ? error.message : String(error)
 				const providerId = this.getSessionProviderId(sessionId) ?? this.getActiveProviderId()
 				const isClineAuthError =
@@ -521,10 +674,10 @@ export class Controller {
 						errorType: PROVIDER_FAILURE_ERROR_TYPE.SEND_ERROR,
 						failurePhase: PROVIDER_FAILURE_PHASE.STREAMING,
 					})
-					this.messages.emitSessionEvents(
+					messages.emitSessionEvents(
 						[
 							{
-								ts: nextTranscriptTs(this.messages),
+								ts: nextTranscriptTs(messages),
 								type: "say",
 								say: "error",
 								text: `Agent error: ${errorMessage}`,
@@ -684,6 +837,13 @@ export class Controller {
 			setTask: (task) => {
 				this.task = task
 			},
+			// Runs as soon as the task view is installed: the new tab's runtime
+			// starts streaming and forgets the previous turn's outcome.
+			onTaskInstalled: (task) => {
+				const runtime = this.runtimeFor(task.taskId)
+				runtime?.translator.clearTurnOutcome()
+				runtime?.turnState.set("streaming")
+			},
 			onAskResponse: (text, images, files) => this.askResponse(text, images, files),
 			onCancelTask: () => this.cancelTask(),
 			getWorkspaceRoot: () => this.getWorkspaceRoot(),
@@ -783,15 +943,26 @@ export class Controller {
 			postStateToWebview: () => this.postStateToWebview(),
 		})
 		this.sessionEvents = new SdkSessionEventCoordinator({
-			messageTranslatorState: this.messageTranslatorState,
+			// Each event is applied to the runtime of the session that emitted it, so a
+			// background tab streams into its own transcript while the focused tab keeps
+			// the view, its turn state and its pending approvals.
+			getSessionTarget: (sessionId) => {
+				const runtime = this.runtimeFor(sessionId)
+				if (!runtime) {
+					return undefined
+				}
+				return {
+					translator: runtime.translator,
+					messages: runtime.messages,
+					getTask: () => runtime.task,
+					setTurnPhase: (phase, anchorTs) => runtime.turnState.set(phase, anchorTs),
+					getTurnPhase: () => runtime.turnState.currentPhase,
+				}
+			},
 			sessions: this.sessions,
-			messages: this.messages,
 			taskHistory: this.taskHistory,
 			stateManager: this.stateManager,
-			getTask: () => this.task,
 			postStateToWebview: () => this.postStateToWebview(),
-			setTurnPhase: (phase, anchorTs) => this.turnStateTracker.set(phase, anchorTs),
-			getTurnPhase: () => this.turnStateTracker.currentPhase,
 			captureProviderApiError: (event) => this.captureProviderFailure(event),
 			beginProviderFailureTelemetryTurn: () => this.beginProviderFailureTelemetryTurn(),
 		})
@@ -800,15 +971,25 @@ export class Controller {
 		// does not support dynamic MCP tools, so we must restart the session.
 		this.mcpHub.setToolListChangeCallback(() => this.mcpTools.handleToolListChanged())
 
-		// Initialize gRPC bridge
-		this.grpcBridge = new WebviewGrpcBridge(this.messageTranslatorState)
+		// Initialize gRPC bridge. It does not translate events itself (the per-session
+		// translator already did, in SdkSessionEventCoordinator), so the idle translator
+		// is only a placeholder to satisfy the constructor signature.
+		this.grpcBridge = new WebviewGrpcBridge(this.idleTranslator)
 
 		// Wire the bridge to the controller's getStateToPostToWebview()
 		// so state updates include messages, currentTaskItem, and task history
 		this.grpcBridge.setGetStateFn(() => this.getStateToPostToWebview())
 
-		// Register the bridge as a session event listener
-		this.onSessionEvent(this.grpcBridge.createListener())
+		// Register the bridge as a session event listener. The webview's partial-message
+		// and state streams carry the focused tab's transcript only; a background tab's
+		// rows stay in its own runtime and arrive when the tab is focused.
+		const bridgeListener = this.grpcBridge.createListener()
+		this.onSessionEvent((messages, event) => {
+			if (event.payload.sessionId !== this.focusedTask?.taskId) {
+				return
+			}
+			bridgeListener(messages, event)
+		})
 
 		// Restore auth state from secrets on startup, then start the remote
 		// config polling timer (enterprise policy enforcement). The timer must
@@ -1081,7 +1262,9 @@ export class Controller {
 		// are disposed below — see StatePostDebouncer.dispose().
 		await this.statePostDebouncer.dispose()
 		await this.invalidateUserInstructionService()
-		this.messages.cancelPendingSave()
+		for (const runtime of this.runtimes.values()) {
+			runtime.messages.cancelPendingSave()
+		}
 		// Clear MCP tool list change callback before disposing McpHub
 		this.mcpHub?.clearToolListChangeCallback()
 		await this.diffEdits.discardAllPreviews("controller dispose")
@@ -1090,7 +1273,10 @@ export class Controller {
 		await this.sessions.dispose("SdkController.dispose")
 		await this.taskHistory.dispose()
 		this.mcpHub?.dispose?.()
-		this.messages.dispose()
+		for (const runtime of this.runtimes.values()) {
+			runtime.messages.dispose()
+		}
+		this.runtimes.clear()
 		await this.sdkTelemetry.dispose()
 		Logger.log("[SdkController] Disposed")
 	}
@@ -1328,9 +1514,19 @@ export class Controller {
 	/**
 	 * Subscribe to session events translated to ClineMessages.
 	 * Returns an unsubscribe function.
+	 *
+	 * The listener receives events from every open tab (focused or background);
+	 * it is the listener's job to pick the session it renders — the webview
+	 * bridge, for instance, forwards the focused tab only.
 	 */
 	onSessionEvent(listener: SessionEventListener): () => void {
-		return this.messages.onSessionEvent(listener)
+		this.sessionEventListeners.add(listener)
+		for (const runtime of this.runtimes.values()) {
+			runtime.messages.onSessionEvent(listener)
+		}
+		return () => {
+			this.sessionEventListeners.delete(listener)
+		}
 	}
 
 	/**
@@ -1353,21 +1549,22 @@ export class Controller {
 	}
 
 	private getSessionProviderId(sessionId?: string): string | undefined {
-		const activeSession = this.sessions.getActiveSession()
-		if (sessionId && activeSession?.sessionId !== sessionId) {
+		const focusedSession = this.sessions.getActiveSession()
+		const session = sessionId ? (this.sessions.getSession?.(sessionId) ?? focusedSession) : focusedSession
+		if (sessionId && session?.sessionId !== sessionId) {
 			return undefined
 		}
-		const providerId =
-			activeSession?.startResult?.manifest?.provider?.trim() || activeSession?.startConfig?.providerId?.trim()
+		const providerId = session?.startResult?.manifest?.provider?.trim() || session?.startConfig?.providerId?.trim()
 		return providerId && providerId !== "unknown" ? providerId : undefined
 	}
 
 	private getSessionModelId(sessionId?: string): string | undefined {
-		const activeSession = this.sessions.getActiveSession()
-		if (sessionId && activeSession?.sessionId !== sessionId) {
+		const focusedSession = this.sessions.getActiveSession()
+		const session = sessionId ? (this.sessions.getSession?.(sessionId) ?? focusedSession) : focusedSession
+		if (sessionId && session?.sessionId !== sessionId) {
 			return undefined
 		}
-		const modelId = activeSession?.startResult?.manifest?.model?.trim() || activeSession?.startConfig?.modelId?.trim()
+		const modelId = session?.startResult?.manifest?.model?.trim() || session?.startConfig?.modelId?.trim()
 		return modelId && modelId !== "unknown" ? modelId : undefined
 	}
 
@@ -1603,7 +1800,11 @@ export class Controller {
 		historyItem?: HistoryItem,
 		taskSettings?: Partial<Settings>,
 		cloudTarget?: CloudTarget,
+		options: { newTab?: boolean; remote?: boolean } = {},
 	): Promise<string | undefined> {
+		// A request that came from a paired remote device shares the task it
+		// starts with remote devices (see runRemoteOriginatedTask).
+		const remote = options.remote ?? this.remoteOriginatedTasks > 0
 		if (cloudTarget) {
 			// Register the cloud start before the first await so a Cancel that
 			// arrives while remote config is still loading finds it and stops it.
@@ -1617,7 +1818,8 @@ export class Controller {
 			})
 			await this.waitForInitialRemoteConfig()
 			this.pendingStartRetry = undefined
-			return startCloudTask()
+			const cloudTaskId = await startCloudTask()
+			return remote ? this.shareIfRemoteOriginated(cloudTaskId, remote) : cloudTaskId
 		}
 		// The webview asks for trust in place of the chat; this covers the entry
 		// points that skip it, such as editor commands.
@@ -1625,11 +1827,35 @@ export class Controller {
 			return undefined
 		}
 		await this.waitForInitialRemoteConfig()
-		// A new task is starting — the agent is about to stream.
-		this.turnStateTracker.set("streaming")
-		// Clear the previous turn's completion signal so this turn's phase is computed fresh.
-		this.messageTranslatorState.clearTurnOutcome()
-		return this.taskStart.initTask(prompt, images, files, historyItem, taskSettings)
+		if (options.newTab) {
+			// A new tab: the focused tab keeps running with its own turn state; the
+			// new runtime is installed (and marked streaming) by the task start.
+			this.pendingStartRetry = undefined
+		} else {
+			// A new task is starting — the agent is about to stream.
+			this.turnStateTracker.set("streaming")
+			// Clear the previous turn's completion signal so this turn's phase is computed fresh.
+			this.messageTranslatorState.clearTurnOutcome()
+		}
+		const taskId = await this.taskStart.initTask(prompt, images, files, historyItem, taskSettings, options)
+		return remote ? this.shareIfRemoteOriginated(taskId, remote) : taskId
+	}
+
+	/**
+	 * Marks a task started by a paired remote device as shared with remote
+	 * devices, so the device that started it can drive it. The switch is left
+	 * alone for every other start: sharing stays an explicit, host-side choice.
+	 */
+	private async shareIfRemoteOriginated(taskId: string | undefined, remote: boolean): Promise<string | undefined> {
+		if (!remote || !taskId) {
+			return taskId
+		}
+		const runtime = this.runtimeFor(taskId)
+		if (runtime && !runtime.remoteControlEnabled) {
+			runtime.remoteControlEnabled = true
+			await this.postStateToWebview()
+		}
+		return taskId
 	}
 
 	/**
@@ -2281,6 +2507,169 @@ export class Controller {
 		return historyItemToTaskResponse(historyItem)
 	}
 
+	// ---- Open tabs ----
+
+	/**
+	 * The open tabs of the task view: every live session, in the order it was
+	 * opened, focused one included. A session whose approval or ask_question is
+	 * waiting needs input; a running one is streaming; the rest are idle but
+	 * still open and still resumable.
+	 */
+	listOpenTasks(): OpenTaskTab[] {
+		// `listSessions` is absent on single-session test doubles; report no tabs there.
+		return (this.sessions.listSessions?.() ?? []).map((session) => {
+			const runtime = this.runtimeFor(session.sessionId)
+			const task = runtime?.task ?? (this.focusedTask?.taskId === session.sessionId ? this.focusedTask : undefined)
+			const status: OpenTaskTab["status"] = runtime?.interactions.hasPendingInteraction()
+				? "needs-input"
+				: session.isRunning
+					? "running"
+					: "idle"
+			return {
+				id: session.sessionId,
+				title: task ? this.taskTitleFor(task) : session.sessionId,
+				status,
+				focused: this.focusedTask?.taskId === session.sessionId,
+				remote: runtime?.remoteControlEnabled === true,
+			}
+		})
+	}
+
+	/**
+	 * Brings an open tab to the task view. A live session only changes focus —
+	 * the tab that loses focus keeps running in the background. A tab whose
+	 * session already ended is reopened from history instead.
+	 */
+	async focusTask(taskId: string): Promise<void> {
+		const runtime = this.runtimeFor(taskId)
+		if (!runtime || !this.sessions.getSession(taskId)) {
+			await this.showTaskWithId(taskId)
+			return
+		}
+		if (this.focusedTask?.taskId === taskId) {
+			return
+		}
+		this.sessions.focusSession(taskId)
+		// A tab switch replaces the transcript the webview shows. Bumping the fence
+		// first makes the snapshot that follows replace it wholesale instead of
+		// merging the two tabs' rows, and drops partials still in flight for the
+		// tab we just left.
+		this.messageTranslatorState.getMinter().bumpEpoch()
+		this.task = runtime.task
+		await this.postStateToWebview()
+	}
+
+	/**
+	 * Closes one tab: ends that session — and only that session — drops its
+	 * runtime, and moves focus to another open tab when the closed tab was the
+	 * focused one. Background tabs keep running through this.
+	 */
+	async closeTask(taskId: string): Promise<void> {
+		const wasFocused = this.focusedTask?.taskId === taskId
+		const runtime = this.runtimeFor(taskId)
+		if (wasFocused) {
+			// Clearing the task disposes its runtime (pending asks settled, no more emits).
+			this.task = undefined
+		} else if (runtime) {
+			this.disposeRuntime(runtime.task)
+		}
+		await this.sessions.endSession(taskId, "closeTask")
+		if (wasFocused) {
+			const next = this.sessions.listSessions()[0]
+			if (next) {
+				await this.focusTask(next.sessionId)
+				await this.releaseRemoteControlIfUnused()
+				return
+			}
+			this.turnStateTracker.set("idle")
+		}
+		await this.releaseRemoteControlIfUnused()
+		await this.postStateToWebview()
+	}
+
+	/** A tab's label: the first user prompt of its transcript, else its id. */
+	private taskTitleFor(task: TaskProxy): string {
+		const messages = task.messageStateHandler.getClineMessages()
+		const prompt = messages.find(
+			(message) =>
+				message.type === "say" && (message.say === "task" || message.say === "user_feedback") && message.text?.trim(),
+		)
+		const firstLine = prompt?.text?.trim().split("\n")[0].trim()
+		return firstLine ? firstLine.slice(0, 120) : task.taskId
+	}
+
+	// ---- Per-conversation remote control ----
+
+	/**
+	 * Whether paired remote devices may see and control a conversation. Off by
+	 * default; each open tab carries its own switch (see `setRemoteControlEnabled`).
+	 * Pass a task id for a specific tab, or omit it for the focused conversation.
+	 */
+	isRemoteControlEnabled(taskId?: string): boolean {
+		const runtime = taskId ? this.runtimeFor(taskId) : this.focusedRuntime
+		return runtime?.remoteControlEnabled === true
+	}
+
+	/**
+	 * Turns one conversation's remote-control switch on or off. Turning it on
+	 * arms the remote bridge when nothing is listening yet; turning off the last
+	 * shared conversation releases a bridge that only these switches had armed.
+	 *
+	 * Host-only: `TaskService.setTaskRemoteControl` is not in the remote
+	 * allowlist, so a paired device can never share a conversation itself.
+	 */
+	async setRemoteControlEnabled(taskId: string | undefined, enabled: boolean): Promise<boolean> {
+		const runtime = this.runtimeFor(taskId) ?? (taskId ? undefined : this.focusedRuntime)
+		if (!runtime) {
+			throw new Error("No open conversation to share with remote devices.")
+		}
+		if (runtime.remoteControlEnabled === enabled) {
+			return enabled
+		}
+		if (enabled) {
+			// Share nothing until the bridge is actually listening: a switch that
+			// says "on" while nothing is reachable would be a lie.
+			const result = await ensureRemoteControlArmed()
+			if (!result.armed) {
+				throw new Error(
+					result.error ? `Remote control could not be armed: ${result.error}` : "Remote control could not be armed.",
+				)
+			}
+		}
+		runtime.remoteControlEnabled = enabled
+		if (!enabled) {
+			await this.releaseRemoteControlIfUnused()
+		}
+		await this.postStateToWebview()
+		return enabled
+	}
+
+	/**
+	 * Lets go of a bridge that only the conversation switches had armed once no
+	 * open conversation is shared any more. A bridge the user armed explicitly is
+	 * left alone (the remote module tracks that).
+	 */
+	private async releaseRemoteControlIfUnused(): Promise<void> {
+		if ([...this.runtimes.values()].some((runtime) => runtime.remoteControlEnabled)) {
+			return
+		}
+		await releaseRemoteControlArm()
+	}
+
+	/**
+	 * Runs `fn` as a request that came from a paired remote device. A task such a
+	 * request starts is shared with remote devices from the start: the user asked
+	 * for it from the remote UI, so they must be able to drive it.
+	 */
+	async runRemoteOriginatedTask<T>(fn: () => Promise<T>): Promise<T> {
+		this.remoteOriginatedTasks++
+		try {
+			return await fn()
+		} finally {
+			this.remoteOriginatedTasks--
+		}
+	}
+
 	// ---- Mode switching ----
 
 	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent): Promise<boolean> {
@@ -2654,6 +3043,11 @@ export class Controller {
 	 * mode rebuild, new-session follow-up). Bumping the epoch BEFORE the new state is pushed
 	 * means any straggler message/state from the previous task or render carries an older epoch
 	 * and is dropped by the webview. Order matters: bump synchronously here, before any await.
+	 *
+	 * Only the FOCUSED session's translator is reset: a background tab's streaming state must
+	 * survive another tab's boundary. The fence is process-wide (the webview keeps one
+	 * high-water epoch for the transcript it shows), so a focus switch between tabs bumps it
+	 * too — see focusTask — which makes the webview replace its transcript wholesale.
 	 */
 	resetMessageTranslatorAndFence(): void {
 		this.messageTranslatorState.reset()
@@ -2802,6 +3196,9 @@ export class Controller {
 				taskHistory: processedTaskHistory,
 				turnState: this.turnStateTracker.get(),
 				queuedPrompts,
+				// Single-session test doubles call this method through the prototype on a
+				// plain object, so the tab list may not exist there.
+				openTasks: this.listOpenTasks?.() ?? [],
 				cloudSessionsAvailable: isCloudSessionsFeatureAvailable(),
 				cloudSessionsEnabled: isCloudSessionsFeatureEnabled(),
 				cloudTaskTarget: isCloudSessionsFeatureEnabled() ? this.cloudTaskTarget.view() : undefined,

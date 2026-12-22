@@ -8,7 +8,7 @@ import { isClineManagedProvider } from "@/shared/utils/cline"
 import type { MessageTranslatorState, TranslationResult } from "./message-translator"
 import { translateSessionEvent } from "./message-translator"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE, type ProviderFailureTelemetry } from "./provider-failure-telemetry"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import type { SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkTaskHistory } from "./sdk-task-history"
 import type { TaskProxy } from "./task-proxy"
@@ -19,12 +19,31 @@ function normalizeModelId(modelId: string): string {
 
 type AgentFailureTelemetry = Pick<ProviderFailureTelemetry, "sessionId" | "error" | "errorType"> | undefined
 
-export interface SdkSessionEventCoordinatorOptions {
-	messageTranslatorState: MessageTranslatorState
-	sessions: SdkSessionLifecycle
-	messages: SdkMessageCoordinator
-	taskHistory: SdkTaskHistory
+/**
+ * The per-session state an event is applied to: its own translator, transcript,
+ * task and turn phase. Resolved per event from the event's sessionId, so a
+ * background tab's stream updates that tab and never the focused transcript.
+ */
+export interface SessionEventTarget {
+	translator: MessageTranslatorState
+	messages: SdkMessageSink
 	getTask: () => TaskProxy | undefined
+	setTurnPhase: (phase: TurnPhase, anchorTs?: number) => void
+	getTurnPhase: () => TurnPhase
+}
+
+export interface SdkSessionEventCoordinatorOptions {
+	/**
+	 * Resolves the target for the session an event belongs to. SdkController
+	 * wires this to its per-session runtimes; when omitted, the single-session
+	 * options below are used (tests and non-parallel hosts).
+	 */
+	getSessionTarget?: (sessionId: string) => SessionEventTarget | undefined
+	messageTranslatorState?: MessageTranslatorState
+	sessions: SdkSessionLifecycle
+	messages?: SdkMessageSink
+	taskHistory: SdkTaskHistory
+	getTask?: () => TaskProxy | undefined
 	postStateToWebview: () => Promise<void>
 	stateManager?: StateManager
 	translateSessionEvent?: (event: CoreSessionEvent, state: MessageTranslatorState) => TranslationResult
@@ -48,27 +67,49 @@ export class SdkSessionEventCoordinator {
 		this.translateSessionEvent = options.translateSessionEvent ?? translateSessionEvent
 	}
 
+	private resolveTarget(sessionId: string): SessionEventTarget | undefined {
+		const target = this.options.getSessionTarget?.(sessionId)
+		if (target) {
+			return target
+		}
+		const { messageTranslatorState, messages } = this.options
+		if (!messageTranslatorState || !messages) {
+			return undefined
+		}
+		return {
+			translator: messageTranslatorState,
+			messages,
+			getTask: this.options.getTask ?? (() => undefined),
+			setTurnPhase: this.options.setTurnPhase ?? (() => {}),
+			getTurnPhase: this.options.getTurnPhase ?? (() => "streaming" as TurnPhase),
+		}
+	}
+
 	async handleSessionEvent(event: CoreSessionEvent): Promise<void> {
 		this.logQueueEvents(event)
 
-		const activeSession = this.options.sessions.getActiveSession()
-		if (!activeSession || event.payload.sessionId !== activeSession.sessionId) {
+		const sessionId = event.payload.sessionId
+		// `getSession` is absent on single-session test doubles; fall back to the
+		// focused session there so those tests keep exercising the same guard.
+		const session = this.options.sessions.getSession?.(sessionId) ?? this.options.sessions.getActiveSession()
+		const target = this.resolveTarget(sessionId)
+		if (!session || session.sessionId !== sessionId || !target) {
 			Logger.debug(
-				`[SdkController] Ignoring stale SDK event for session ${event.payload.sessionId}; active=${activeSession?.sessionId ?? "none"}`,
+				`[SdkController] Ignoring stale SDK event for session ${sessionId}; live=${session?.sessionId ?? "none"}`,
 			)
 			return
 		}
 
 		if (event.type === "pending_prompts") {
-			this.options.sessions.setQueuedPromptCount(event.payload.prompts.length)
+			this.options.sessions.setQueuedPromptCount(event.payload.prompts.length, sessionId)
 			this.options.postStateToWebview().catch((err) => {
 				Logger.error("[SdkController] Failed to post pending-prompt state update:", err)
 			})
 		}
 
-		const result = this.translateSessionEvent(event, this.options.messageTranslatorState)
+		const result = this.translateSessionEvent(event, target.translator)
 		const agentFailure = this.getAgentFailureTelemetry(event)
-		if (agentFailure && !this.options.messageTranslatorState.isSuppressedToolApprovalDenial(agentFailure.error)) {
+		if (agentFailure && !target.translator.isSuppressedToolApprovalDenial(agentFailure.error)) {
 			this.options.captureProviderApiError?.({
 				sessionId: agentFailure.sessionId,
 				error: agentFailure.error,
@@ -78,67 +119,62 @@ export class SdkSessionEventCoordinator {
 		}
 		if (event.type === "pending_prompt_submitted") {
 			this.options.beginProviderFailureTelemetryTurn?.()
-			this.options.messageTranslatorState.clearTurnOutcome()
-			this.options.sessions.setRunning(true)
-			this.options.setTurnPhase?.(PROVIDER_FAILURE_PHASE.STREAMING)
+			target.translator.clearTurnOutcome()
+			this.options.sessions.setRunning(true, sessionId)
+			target.setTurnPhase(PROVIDER_FAILURE_PHASE.STREAMING)
 		}
 		const zeroCostPromise = this.zeroCostForFreeClineModel(result)
 		if (zeroCostPromise) {
 			await zeroCostPromise
 		}
 
-		if (!activeSession.isRunning && result.messages.length > 0) {
+		if (!session.isRunning && result.messages.length > 0) {
 			result.messages = result.messages.filter(
 				(m) => !(m.type === "ask" && (m.ask === "completion_result" || m.ask === "resume_completed_task")),
 			)
 		}
 
 		if (result.messages.length > 0) {
-			this.options.messages.appendAndEmit(result.messages, event)
+			target.messages.appendAndEmit(result.messages, event)
 		}
 
-		if (activeSession) {
-			if (result.sessionEnded || result.turnComplete) {
-				// Authoritative UI phase at turn end. If the completion tool was used this turn
-				// the phase is "completed" (green box + Start New Task); otherwise the agent
-				// simply stopped and is waiting for the user ("awaiting_followup"). Error turns
-				// are surfaced as the error phase. The webview reads this, not the array tail.
-				//
-				// EXCEPTION: a turn-complete from a turn that was cancelled (cancelTask set phase
-				// "resumable" and aborted) is a straggler. Overwriting it here would clobber
-				// "resumable" with "awaiting_followup"/"completed" and the footer would lose the
-				// Resume Task button (showing the scroll-arrow default instead), so the cancel-set
-				// phase is preserved. Check the phase itself, not just isRunning: when the SDK
-				// drains a queued prompt at turn end, the PREVIOUS turn's send promise settles
-				// after the new turn already started and its completion bookkeeping flips
-				// isRunning back to false mid-turn (see fireAndForgetSend). Keying on isRunning
-				// alone made the queued turn's real completion look like this straggler, leaving
-				// the phase stuck on "streaming" (endless Thinking).
-				if (!activeSession.isRunning && this.options.getTurnPhase?.() === "resumable") {
-					Logger.debug("[SdkController] turn-complete straggler after cancel; preserving resumable phase")
-				} else if (this.options.messageTranslatorState.wasErrorSeen()) {
-					// The turn surfaced a provider error (ask:"api_req_failed" was emitted) —
-					// offer error recovery (Retry / Start New Task), not the followup state.
-					this.options.setTurnPhase?.("error")
-				} else if (this.options.messageTranslatorState.wasAttemptCompletionSeen()) {
-					this.options.setTurnPhase?.("completed")
-				} else {
-					this.options.setTurnPhase?.("awaiting_followup")
-				}
-
-				this.options.sessions.setRunning(false)
+		if (result.sessionEnded || result.turnComplete) {
+			// Authoritative UI phase at turn end. If the completion tool was used this turn
+			// the phase is "completed" (green box + Start New Task); otherwise the agent
+			// simply stopped and is waiting for the user ("awaiting_followup"). Error turns
+			// are surfaced as the error phase. The webview reads this, not the array tail.
+			//
+			// EXCEPTION: a turn-complete from a turn that was cancelled (cancelTask set phase
+			// "resumable" and aborted) is a straggler. Overwriting it here would clobber
+			// "resumable" with "awaiting_followup"/"completed" and the footer would lose the
+			// Resume Task button (showing the scroll-arrow default instead), so the cancel-set
+			// phase is preserved. Check the phase itself, not just isRunning: when the SDK
+			// drains a queued prompt at turn end, the PREVIOUS turn's send promise settles
+			// after the new turn already started and its completion bookkeeping flips
+			// isRunning back to false mid-turn (see fireAndForgetSend). Keying on isRunning
+			// alone made the queued turn's real completion look like this straggler, leaving
+			// the phase stuck on "streaming" (endless Thinking).
+			if (!session.isRunning && target.getTurnPhase() === "resumable") {
+				Logger.debug("[SdkController] turn-complete straggler after cancel; preserving resumable phase")
+			} else if (target.translator.wasErrorSeen()) {
+				// The turn surfaced a provider error (ask:"api_req_failed" was emitted) —
+				// offer error recovery (Retry / Start New Task), not the followup state.
+				target.setTurnPhase("error")
+			} else if (target.translator.wasAttemptCompletionSeen()) {
+				target.setTurnPhase("completed")
+			} else {
+				target.setTurnPhase("awaiting_followup")
 			}
 
-			if (result.usage && activeSession.startResult) {
-				Promise.resolve(
-					this.options.taskHistory.updateTaskUsage(
-						this.options.getTask()?.taskId ?? this.options.sessions.getActiveSession()?.sessionId,
-						result.usage,
-					),
-				).catch((error) => {
+			this.options.sessions.setRunning(false, sessionId)
+		}
+
+		if (result.usage && session.startResult) {
+			Promise.resolve(this.options.taskHistory.updateTaskUsage(target.getTask()?.taskId ?? sessionId, result.usage)).catch(
+				(error) => {
 					Logger.error("[SdkController] Failed to persist task usage:", error)
-				})
-			}
+				},
+			)
 		}
 
 		// Post state when there are messages to ship OR when the turn ended. A clean turn end's

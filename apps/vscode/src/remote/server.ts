@@ -17,6 +17,8 @@ import {
 	type PairResponse,
 	parseClientMessage,
 	parsePairRequest,
+	parsePushSubscribeRequest,
+	parsePushUnsubscribeRequest,
 	REMOTE_MAX_FRAME_BYTES,
 	REMOTE_MAX_PAIR_BODY_BYTES,
 	REMOTE_MAX_UPLOAD_BYTES,
@@ -24,6 +26,8 @@ import {
 	type RemoteServerMessage,
 	type UploadResponse,
 } from "./protocol"
+import type { PushService } from "./push"
+import { remoteConversationScope } from "./scope"
 import { sanitizeStateFrame } from "./state-frame"
 import { readStaticUiFile } from "./static-ui"
 import { storeUpload } from "./uploads"
@@ -51,6 +55,12 @@ const DEFAULT_PORT_RETRY_INTERVAL_MS = 500
 const MAX_PORT_RETRY_INTERVAL_MS = 2_000
 /** Upper bound for `stop()` waiting on socket shutdown (the listener is already closed). */
 const STOP_GRACE_MS = 1_000
+/**
+ * How long a `presence: visible` report suppresses push notifications. The client
+ * refreshes it on its heartbeat, so a suspended tab that stops reporting becomes
+ * "not visible" after this window and notifications resume.
+ */
+const VISIBLE_WINDOW_MS = 90_000
 
 function errorCode(error: unknown): string | undefined {
 	if (typeof error !== "object" || error === null || !("code" in error)) {
@@ -111,6 +121,8 @@ export interface RemoteBridgeDeps {
 	onStatusChanged?: () => void
 	/** Where files uploaded from a paired device are stored (defaults to a temp dir). */
 	uploadsDir?: string
+	/** Web Push service; when present its VAPID public key is sent in `welcome`. */
+	push?: PushService
 	/** Certificate hot-reload tuning; tests use a short interval instead of the 15 s default. */
 	certWatchOptions?: { intervalMs?: number; debounceMs?: number }
 }
@@ -141,6 +153,9 @@ interface SocketState {
 	remoteAddress?: string
 	requestIds: Set<string>
 	alive: boolean
+	/** Last `presence` report from the app (whether it is on screen). */
+	visible?: boolean
+	lastVisibleAt?: number
 }
 
 function rawDataToString(data: RawData): string {
@@ -207,6 +222,15 @@ function bearerToken(header: string | string[] | undefined): string | undefined 
 	return match?.[1]?.trim() || undefined
 }
 
+/** Host part of a push endpoint, for the audit log (the full URL carries a capability token). */
+function endpointHost(endpoint: string): string {
+	try {
+		return new URL(endpoint).host
+	} catch {
+		return "invalid"
+	}
+}
+
 /** Short, loggable excerpt of the prompt/approval carried by a request, if any. */
 function promptExcerpt(request: GrpcRequest): string | undefined {
 	const message = request.message as { text?: string; response_type?: string } | undefined
@@ -243,6 +267,20 @@ export class RemoteBridge {
 			port: this.config?.port,
 			connectedDevices: [...this.sockets.values()].filter((state) => state.authenticated).length,
 		}
+	}
+
+	/**
+	 * True while a paired device reports it is on screen. The notifier checks this
+	 * before pushing so a notification never fires for something the user is
+	 * already looking at.
+	 */
+	isClientVisible(now = Date.now()): boolean {
+		for (const state of this.sockets.values()) {
+			if (state.authenticated && state.visible && now - (state.lastVisibleAt ?? 0) < VISIBLE_WINDOW_MS) {
+				return true
+			}
+		}
+		return false
 	}
 
 	async start(config: RemoteBridgeConfig, options: RemoteBridgeStartOptions = {}): Promise<void> {
@@ -576,6 +614,49 @@ export class RemoteBridge {
 			return
 		}
 
+		// Web Push subscription registration from a paired device. The browser's
+		// PushSubscription (endpoint + keys) is stored on the device record; the host
+		// encrypts notification payloads to those keys when a task finishes or needs
+		// input (see push.ts / notifier.ts).
+		if ((pathname === "/push/subscribe" || pathname === "/push/unsubscribe") && req.method === "POST") {
+			const token = bearerToken(req.headers.authorization)
+			const device = token ? await this.deps.devices.verify(token) : undefined
+			if (!device) {
+				sendJson(401, { error: "unauthorized", message: "Pair this device before subscribing to notifications" })
+				return
+			}
+			let body: unknown
+			try {
+				body = await readJsonBody(req, REMOTE_MAX_PAIR_BODY_BYTES)
+			} catch (error) {
+				sendJson(400, { error: "bad_request", message: error instanceof Error ? error.message : "Invalid body" })
+				return
+			}
+			if (pathname === "/push/subscribe") {
+				const request = parsePushSubscribeRequest(body)
+				if (!request) {
+					sendJson(400, { error: "bad_request", message: "Expected { endpoint, keys: { p256dh, auth } }" })
+					return
+				}
+				await this.deps.devices.addPushSubscription(device.id, request)
+				await this.deps.audit.write("push_subscribe", {
+					deviceId: device.id,
+					endpointHost: endpointHost(request.endpoint),
+				})
+				sendJson(200, { ok: true })
+				return
+			}
+			const request = parsePushUnsubscribeRequest(body)
+			if (!request) {
+				sendJson(400, { error: "bad_request", message: "Expected { endpoint }" })
+				return
+			}
+			await this.deps.devices.removePushSubscription(device.id, request.endpoint)
+			await this.deps.audit.write("push_unsubscribe", { deviceId: device.id })
+			sendJson(200, { ok: true })
+			return
+		}
+
 		// Static remote UI (built bundle). Same origin as /pair and /rpc, so the
 		// browser client needs no CORS handling and can derive its URLs.
 		if (req.method === "GET" && this.config?.uiDir) {
@@ -645,6 +726,19 @@ export class RemoteBridge {
 		})
 	}
 
+	/** VAPID public key for the `welcome` frame; undefined when push is not configured. */
+	private async pushPublicKey(): Promise<string | undefined> {
+		if (!this.deps.push) {
+			return undefined
+		}
+		try {
+			return await this.deps.push.publicKey()
+		} catch (error) {
+			Logger.warn(`[Remote] Push public key unavailable: ${error instanceof Error ? error.message : String(error)}`)
+			return undefined
+		}
+	}
+
 	private async handleMessage(ws: WebSocket, state: SocketState, raw: string): Promise<void> {
 		const message = parseClientMessage(raw)
 		if (!message) {
@@ -680,6 +774,7 @@ export class RemoteBridge {
 				deviceId: device.id,
 				deviceName: device.name,
 				serverVersion: this.deps.serverVersion,
+				pushPublicKey: await this.pushPublicKey(),
 			})
 			this.deps.onStatusChanged?.()
 			return
@@ -687,7 +782,16 @@ export class RemoteBridge {
 
 		switch (message.type) {
 			case "ping":
+				// The client pings every 20 s; a visible app refreshes its presence
+				// window so a suspended tab stops suppressing notifications on its own.
+				if (state.visible) {
+					state.lastVisibleAt = Date.now()
+				}
 				void this.send(ws, { type: "pong" })
+				return
+			case "presence":
+				state.visible = message.visible
+				state.lastVisibleAt = message.visible ? Date.now() : undefined
 				return
 			case "hello":
 				void this.send(ws, { type: "error", code: "bad_request", message: "Already authenticated" })
@@ -724,6 +828,34 @@ export class RemoteBridge {
 			return
 		}
 
+		// The remote-control switch is per conversation: a paired device may only
+		// drive a conversation that is shared with remote devices (see scope.ts).
+		const controller = this.deps.getController()
+		const scope = remoteConversationScope(request.service, request.method, request.message)
+		const shared =
+			scope.kind === "focused"
+				? controller.isRemoteControlEnabled?.() === true
+				: scope.kind === "task"
+					? controller.isRemoteControlEnabled?.(scope.taskId) === true
+					: true
+		if (!shared) {
+			await this.deps.audit.write("rpc_denied", {
+				deviceId: state.deviceId,
+				service: request.service,
+				method: request.method,
+				requestId: request.request_id,
+			})
+			void this.send(ws, {
+				type: "grpc_response",
+				grpc_response: {
+					error: "Remote control is not enabled for this conversation",
+					request_id: request.request_id,
+					is_streaming: false,
+				},
+			})
+			return
+		}
+
 		state.requestIds.add(request.request_id)
 		await this.deps.audit.write("rpc", {
 			deviceId: state.deviceId,
@@ -746,15 +878,18 @@ export class RemoteBridge {
 		}
 
 		try {
-			const controller = this.deps.getController()
-			void this.deps.dispatch
-				.handleGrpcRequest(controller, this.postMessageFor(ws), request)
-				.catch(respondWithError)
-				.finally(() => {
-					if (!request.is_streaming) {
-						state.requestIds.delete(request.request_id)
-					}
-				})
+			const post = this.postMessageFor(ws)
+			// A task a paired device starts is shared with remote devices from the
+			// start: the user asked for it from the remote UI.
+			const run =
+				scope.kind === "create"
+					? controller.runRemoteOriginatedTask(() => this.deps.dispatch.handleGrpcRequest(controller, post, request))
+					: this.deps.dispatch.handleGrpcRequest(controller, post, request)
+			void run.catch(respondWithError).finally(() => {
+				if (!request.is_streaming) {
+					state.requestIds.delete(request.request_id)
+				}
+			})
 		} catch (error) {
 			state.requestIds.delete(request.request_id)
 			respondWithError(error)

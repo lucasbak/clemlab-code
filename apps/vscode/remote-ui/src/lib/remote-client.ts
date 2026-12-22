@@ -12,6 +12,8 @@ export interface WelcomeInfo {
 	deviceId: string
 	deviceName: string
 	serverVersion: string
+	/** VAPID public key for Web Push; absent when the host has no push service. */
+	pushPublicKey?: string
 }
 
 export interface StreamHandlers<T = any> {
@@ -118,6 +120,7 @@ export class RemoteClient {
 							deviceId: message.deviceId,
 							deviceName: message.deviceName,
 							serverVersion: message.serverVersion,
+							pushPublicKey: typeof message.pushPublicKey === "string" ? message.pushPublicKey : undefined,
 						}),
 					)
 					return
@@ -180,6 +183,11 @@ export class RemoteClient {
 			this.pending.set(request_id, { resolve, reject })
 			this.send({ service, method, message, request_id, is_streaming: false })
 		})
+	}
+
+	/** Tells the bridge whether this app is on screen (it suppresses push while visible). */
+	setPresence(visible: boolean): void {
+		this.sendRaw({ type: "presence", visible })
 	}
 
 	/** Starts a streaming request. Returns a function that cancels the stream. */

@@ -164,6 +164,36 @@ describe("InputSection", () => {
 		mockCloudState.mockReturnValue({})
 	})
 
+	it("blocks an incomplete cloud target in a drafted tab even while another conversation has messages", () => {
+		mockTurnState.mockReturnValue({ phase: "idle", seq: 1 })
+		// The focused conversation is not empty: the draft tab's target must still
+		// be validated before the send creates its task.
+		mockCloudState.mockReturnValue({
+			cloudSessionsEnabled: true,
+			cloudTaskTarget: { target: "cloud" },
+			clineMessages: [{ ts: 1, type: "say", say: "task", text: "other tab" }],
+		})
+		const handleSendMessage = vi.fn().mockResolvedValue(undefined)
+
+		render(
+			<InputSection
+				chatState={makeChatState({ sendingDisabled: false })}
+				messageHandlers={{ handleSendMessage } as unknown as MessageHandlers}
+				newTaskDraft={true}
+				placeholderText="Type your task here..."
+				scrollBehavior={makeScrollBehavior()}
+				selectFilesAndImages={vi.fn()}
+				shouldDisableFilesAndImages={false}
+			/>,
+		)
+
+		const composer = screen.getByLabelText("composer")
+		expect(composer).toBeDisabled()
+		fireEvent.keyDown(composer, { key: "Enter" })
+		expect(handleSendMessage).not.toHaveBeenCalled()
+		mockCloudState.mockReturnValue({})
+	})
+
 	it("refuses to send attached files to a cloud sandbox and says why", () => {
 		mockTurnState.mockReturnValue({ phase: "idle", seq: 1 })
 		mockCloudState.mockReturnValue({

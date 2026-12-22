@@ -17,6 +17,7 @@ node_modules/
 webview-ui/node_modules/**
 remote-ui/node_modules/**
 remote-ui/src/**
+remote-ui/public/**
 remote-ui/index.html
 remote-ui/package.json
 remote-ui/tsconfig.json

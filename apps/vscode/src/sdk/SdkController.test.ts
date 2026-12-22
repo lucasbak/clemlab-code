@@ -315,7 +315,7 @@ describe("SDK remote-config coordination", () => {
 
 		expect(taskId).toBe("task-id")
 		expect(events).toEqual(["policy", "task"])
-		expect(initTask).toHaveBeenCalledWith("start immediately", undefined, undefined, undefined, undefined)
+		expect(initTask).toHaveBeenCalledWith("start immediately", undefined, undefined, undefined, undefined, {})
 	})
 
 	it("does not start a task while any open folder is not trusted", async () => {
@@ -619,7 +619,7 @@ describe("hasWorkspaceCheckpointForMessage", () => {
 		const restore = vi.fn().mockRejectedValue(new Error("stop at restore"))
 		// The prototype supplies the private implementation the public method delegates to.
 		const controller = Object.assign(Object.create(SdkController.prototype), {
-			task: { taskId: "task-a", messageStateHandler: { getClineMessages: () => messages } },
+			focusedTask: { taskId: "task-a", messageStateHandler: { getClineMessages: () => messages } },
 			sessions: {
 				trackSessionStart: (operation: () => Promise<unknown>) => operation(),
 				getActiveSession: () => ({
@@ -669,7 +669,7 @@ describe("hasWorkspaceCheckpointForMessage", () => {
 			return {}
 		})
 		const controller = Object.assign(Object.create(SdkController.prototype), {
-			task: { taskId: "task-a", messageStateHandler: { getClineMessages: () => messages } },
+			focusedTask: { taskId: "task-a", messageStateHandler: { getClineMessages: () => messages } },
 			sessions: {
 				trackSessionStart: async (operation: () => Promise<unknown>) => {
 					tracking = true
@@ -921,7 +921,7 @@ describe("cloud tasks stay in the cloud", () => {
 		const startNewSession = vi.fn()
 		// The prototype supplies the private implementation the public method delegates to.
 		const controller = Object.assign(Object.create(SdkController.prototype), {
-			task: { taskId: "ses-cloud", messageStateHandler: { getClineMessages: () => [] } },
+			focusedTask: { taskId: "ses-cloud", messageStateHandler: { getClineMessages: () => [] } },
 			sessions: {
 				getActiveSession: () => undefined,
 				startNewSession,

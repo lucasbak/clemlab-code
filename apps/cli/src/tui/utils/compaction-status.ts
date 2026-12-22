@@ -30,10 +30,20 @@ export function parseCompactionNoticeMetadata(
 		return undefined;
 	}
 	const kind = metadata.kind ?? metadata.reason;
-	if (kind !== "auto_compaction" && kind !== "manual_compaction") {
+	// Overflow recovery is its own mode: it runs after the provider already
+	// rejected the request, so the divider must not read as a routine
+	// auto-compaction.
+	const compactionMode =
+		kind === "manual_compaction"
+			? "manual"
+			: kind === "auto_compaction"
+				? "auto"
+				: kind === "overflow_recovery_compaction"
+					? "overflow_recovery"
+					: undefined;
+	if (!compactionMode) {
 		return undefined;
 	}
-	const compactionMode = kind === "manual_compaction" ? "manual" : "auto";
 	if (metadata.phase === "started") {
 		return { compactionMode, status: "started" };
 	}
@@ -64,6 +74,9 @@ export function formatCompactionDividerLabel(
 	entry: CompactionDividerEntry,
 ): string {
 	if (entry.status === "started") {
+		if (entry.compactionMode === "overflow_recovery") {
+			return "Compacting messages to fit the model window";
+		}
 		return entry.compactionMode === "manual"
 			? "Compacting messages"
 			: "Auto compacting messages";
@@ -75,14 +88,18 @@ export function formatCompactionDividerLabel(
 		return "Compaction cancelled";
 	}
 	if (entry.status === "skipped") {
-		return "Compaction skipped";
+		return entry.compactionMode === "overflow_recovery"
+			? "Context overflow recovery could not compact"
+			: "Compaction skipped";
 	}
 	const parts: string[] = [
 		entry.compactionMode === "manual"
 			? "Context compacted (manual)"
 			: entry.compactionMode === "inherited"
 				? "Compacted working context carried over"
-				: "Context compacted",
+				: entry.compactionMode === "overflow_recovery"
+					? "Context compacted (overflow recovery)"
+					: "Context compacted",
 	];
 	if (
 		typeof entry.tokensBefore === "number" &&

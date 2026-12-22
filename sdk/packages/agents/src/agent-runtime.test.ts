@@ -1666,6 +1666,42 @@ describe("AgentRuntime", () => {
 		expect(prepareTurn.mock.calls[1]?.[0].overflowRecovery).toBe(true);
 	});
 
+	it("recovers from a gateway-wrapped LiteLLM overflow message", async () => {
+		// Reported shape: LiteLLM re-labels an upstream over-window rejection
+		// as APIConnectionError. The runtime must still recognise the overflow
+		// and run recovery instead of stopping with the raw provider error.
+		const model = new ScriptedModel([
+			() => [
+				{
+					type: "finish",
+					reason: "error",
+					error: "litellm.APIConnectionError: APIConnectionError: OpenAIException - Prompt is too long: 262272 tokens > 262144 maximum context length",
+				},
+			],
+			() => [
+				{ type: "text-delta", text: "recovered" },
+				{ type: "finish", reason: "stop" },
+			],
+		]);
+		const compactedMessages: AgentMessage[] = [
+			{ role: "user", content: [{ type: "text", text: "compacted" }] },
+		];
+		const prepareTurn = vi.fn(
+			async (context: { overflowRecovery?: boolean }) =>
+				context.overflowRecovery ? { messages: compactedMessages } : undefined,
+		);
+		const runtime = new AgentRuntime({ model, prepareTurn });
+
+		const result = await runtime.run(
+			`Please review ${"lots of context ".repeat(50)}`,
+		);
+
+		expect(result.status).toBe("completed");
+		expect(result.outputText).toBe("recovered");
+		expect(model.requests).toHaveLength(2);
+		expect(prepareTurn.mock.calls[1]?.[0].overflowRecovery).toBe(true);
+	});
+
 	it("does not treat an unrelated stream failure as an overflow", async () => {
 		const model = new ScriptedModel([
 			() => [

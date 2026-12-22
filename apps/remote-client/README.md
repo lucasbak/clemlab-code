@@ -25,6 +25,23 @@ bun run build:app    # release .app bundle (unsigned)
 bun run build        # release .app + .dmg
 ```
 
+## Sharing a conversation
+
+Arming the bridge only makes the host reachable — it shares nothing on its own.
+Every open conversation has its own **Remote** switch (the chip in the chat
+header). Only conversations with the switch on are sent to paired devices, and
+requests aimed at any other conversation are refused by the bridge.
+
+- Turning a switch on arms the bridge if it is not listening yet, and opens the
+  pairing panel the first time there is no paired device.
+- Turning off the last shared conversation releases a bridge that only the
+  switches had armed. A bridge armed with `Clemlab Code: Remote: Arm Remote
+  Control` stays up.
+- A conversation started from a paired device is shared from the start, so the
+  device that created it can keep driving it.
+- The switch is a property of the live conversation: a window reload shares
+  nothing until you switch a conversation on again.
+
 ## Notes
 
 - `bun run build` runs `bun run build` in `apps/vscode/remote-ui` first, so the

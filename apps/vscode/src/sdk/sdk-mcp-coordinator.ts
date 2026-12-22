@@ -2,7 +2,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
@@ -16,7 +16,7 @@ type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 export interface SdkMcpCoordinatorOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
-	messages: SdkMessageCoordinator
+	messages: SdkMessageSink
 	sessionConfigBuilder: SdkSessionConfigBuilder
 	getWorkspaceRoot: () => Promise<string>
 	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<unknown[] | undefined>

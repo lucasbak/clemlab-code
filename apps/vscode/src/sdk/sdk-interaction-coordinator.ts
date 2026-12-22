@@ -6,12 +6,12 @@ import { processFilesIntoText } from "@/integrations/misc/extract-text"
 import { Logger } from "@/shared/services/Logger"
 import { MessageIdMinter } from "./message-id-minter"
 import { buildToolApprovalAskMessage } from "./message-translator"
-import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
+import type { SdkMessageSink } from "./sdk-message-coordinator"
 import { buildToolApprovalDenialReason } from "./tool-approval-denial"
 
 const TOOL_APPROVAL_DELIVERY_FAILED_REASON = "The tool approval request could not be displayed, so the tool was not executed."
 
-type AskQuestionAnswer = Awaited<ReturnType<AskQuestionExecutor>>
+export type AskQuestionAnswer = Awaited<ReturnType<AskQuestionExecutor>>
 
 async function buildAnswerWithAttachments(
 	text: string,
@@ -39,8 +39,29 @@ export interface ToolApprovalRequest {
 	policy: { enabled?: boolean; autoApprove?: boolean }
 }
 
+/**
+ * The interaction surface the coordinators depend on. SdkInteractionCoordinator
+ * implements it for one session (its own pending approval/ask-question resolvers);
+ * SdkController passes a facade that resolves the focused session's coordinator.
+ */
+export interface SdkInteractionSink {
+	handleConsecutiveMistakeLimitReached(context: ConsecutiveMistakeLimitContext): Promise<ConsecutiveMistakeLimitDecision>
+	handleRequestToolApproval(request: ToolApprovalRequest): Promise<{ approved: boolean; reason?: string }>
+	handleAskQuestion(question: string, options: string[], context: unknown): Promise<AskQuestionAnswer>
+	resolvePendingToolApproval(
+		prompt: string | undefined,
+		responseType: ClineAskResponse | undefined,
+		images?: string[],
+		files?: string[],
+	): boolean
+	resolvePendingAskQuestion(prompt: string | undefined, images?: string[], files?: string[]): boolean
+	clearPending(reason: string): void
+	/** True while a tool approval or ask_question is waiting for the user. */
+	hasPendingInteraction(): boolean
+}
+
 export interface SdkInteractionCoordinatorOptions {
-	messages: SdkMessageCoordinator
+	messages: SdkMessageSink
 	getSessionId: () => string
 	postStateToWebview: () => Promise<void>
 	shouldAutoApproveTool?: (request: ToolApprovalRequest) => boolean
@@ -71,7 +92,7 @@ export interface SdkInteractionCoordinatorOptions {
 	getCwd?: () => string | undefined
 }
 
-export class SdkInteractionCoordinator {
+export class SdkInteractionCoordinator implements SdkInteractionSink {
 	private pendingAskResolve: ((answer: AskQuestionAnswer) => void) | undefined
 	// An answered question whose attachments are still loading; cancellation must still settle it.
 	private loadingAskResolve: ((answer: AskQuestionAnswer) => void) | undefined
@@ -341,6 +362,10 @@ export class SdkInteractionCoordinator {
 		resolveLoadingAsk?.("")
 
 		this.denyPendingToolApproval(reason)
+	}
+
+	hasPendingInteraction(): boolean {
+		return Boolean(this.pendingAskResolve || this.loadingAskResolve || this.pendingToolApprovalResolve)
 	}
 
 	private denyPendingToolApproval(reason: string): boolean {

@@ -40,7 +40,25 @@ export interface SdkMessageCoordinatorOptions {
 	getMinter?: () => MessageIdMinter
 }
 
-export class SdkMessageCoordinator {
+/**
+ * The message-channel surface every coordinator depends on. SdkMessageCoordinator
+ * implements it for one session; SdkController passes a facade that resolves the
+ * focused session's coordinator, so the coordinators (built once per Controller)
+ * always address whichever session the task view is showing.
+ */
+export interface SdkMessageSink {
+	nextTs(): number
+	onSessionEvent(listener: SessionEventListener): () => void
+	emitSessionEvents(messages: ClineMessage[], event: CoreSessionEvent): void
+	appendMessages(messages: ClineMessage[]): void
+	replaceMessages(messages: ClineMessage[]): void
+	appendAndEmit(messages: ClineMessage[], event: CoreSessionEvent): void
+	emitHookMessage(message: ClineMessage): void
+	finalizeMessagesForSave(messages: ClineMessage[]): ClineMessage[]
+	cancelPendingSave(): void
+}
+
+export class SdkMessageCoordinator implements SdkMessageSink {
 	private readonly sessionEventListeners = new Set<SessionEventListener>()
 	private saveClineMessagesTimer: ReturnType<typeof setTimeout> | undefined
 

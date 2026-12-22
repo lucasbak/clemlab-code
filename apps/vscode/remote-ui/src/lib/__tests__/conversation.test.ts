@@ -5,9 +5,12 @@ import {
 	type ExtensionState,
 	findPendingAsk,
 	formatRelativeTime,
+	hasNothingShared,
 	isTurnRunning,
 	mergeFetchedMessages,
 	mergeMessages,
+	parseAskQuestion,
+	parsePlanModeResponse,
 	type QueuedPrompt,
 	queuedSummary,
 } from "../conversation"
@@ -178,5 +181,65 @@ describe("attachmentCountLabel", () => {
 		expect(attachmentCountLabel(undefined)).toBeUndefined()
 		expect(attachmentCountLabel(1)).toBe("1 attachment")
 		expect(attachmentCountLabel(3)).toBe("3 attachments")
+	})
+})
+
+describe("hasNothingShared", () => {
+	test("is true only for an explicit empty openTasks list", () => {
+		// An empty list is the host saying "nothing is shared with you".
+		expect(hasNothingShared({ openTasks: [] } as ExtensionState)).toBe(true)
+		expect(
+			hasNothingShared({ openTasks: [{ focused: true, id: "t1", status: "idle", title: "Hi" }] } as ExtensionState),
+		).toBe(false)
+	})
+
+	test("does not treat a host without the field as nothing shared", () => {
+		// Hosts that predate the per-conversation switch never send openTasks.
+		expect(hasNothingShared({} as ExtensionState)).toBe(false)
+		expect(hasNothingShared(null)).toBe(false)
+	})
+})
+
+describe("parseAskQuestion", () => {
+	test("decodes the JSON envelope the host stores for ask_question", () => {
+		const text = JSON.stringify({
+			question: "Which path should I take?",
+			options: ["A", "B"],
+			selected: "B",
+		})
+		expect(parseAskQuestion(text)).toEqual({
+			question: "Which path should I take?",
+			options: ["A", "B"],
+			selected: "B",
+		})
+	})
+
+	test("falls back to the raw text for legacy plain-text questions", () => {
+		expect(parseAskQuestion("Should I continue?")).toEqual({ question: "Should I continue?", options: [] })
+		expect(parseAskQuestion(undefined)).toEqual({ question: "", options: [] })
+	})
+
+	test("drops non-string and empty options", () => {
+		const text = JSON.stringify({ question: "Q", options: ["A", "", 3, null, "B"] })
+		expect(parseAskQuestion(text).options).toEqual(["A", "B"])
+	})
+
+	test("treats a JSON object without a question string as plain text", () => {
+		expect(parseAskQuestion('{"options":["A"]}')).toEqual({ question: '{"options":["A"]}', options: [] })
+	})
+})
+
+describe("parsePlanModeResponse", () => {
+	test("decodes the { response, options } envelope", () => {
+		const text = JSON.stringify({ response: "Here is the plan", options: ["Yes, proceed", "No"] })
+		expect(parsePlanModeResponse(text)).toEqual({
+			response: "Here is the plan",
+			options: ["Yes, proceed", "No"],
+			selected: undefined,
+		})
+	})
+
+	test("keeps legacy plain-text responses readable", () => {
+		expect(parsePlanModeResponse("Plan text")).toEqual({ response: "Plan text", options: [] })
 	})
 })

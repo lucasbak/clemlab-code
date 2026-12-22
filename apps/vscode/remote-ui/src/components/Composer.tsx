@@ -64,8 +64,15 @@ export function Composer({
 		if (!element) {
 			return
 		}
-		element.style.height = "auto"
-		element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`
+		// Measure on the next frame instead of synchronously in the effect: reading
+		// `scrollHeight` forces a layout of the whole shell (long transcript
+		// included) and doing that on every keystroke is what made typing feel
+		// laggy on iOS. One measurement per frame is enough.
+		const frame = requestAnimationFrame(() => {
+			element.style.height = "auto"
+			element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`
+		})
+		return () => cancelAnimationFrame(frame)
 	}, [text, showsText])
 
 	const addFiles = useCallback(

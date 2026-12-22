@@ -86,6 +86,13 @@ interface ChatTextAreaProps {
 	onSend: () => void
 	onSelectFilesAndImages: () => void
 	shouldDisableFilesAndImages: boolean
+	/**
+	 * True while the composer is drafting a task for a tab that does not exist
+	 * yet (`+` in the tab bar). The focused conversation's messages belong to
+	 * another tab, so the draft must behave like the empty welcome composer:
+	 * cloud targets are validated and the mode is pinned to Act before the send.
+	 */
+	newTaskDraft?: boolean
 	onHeightChange?: (height: number) => void
 	onFocusChange?: (isFocused: boolean) => void
 }
@@ -212,6 +219,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			onSend,
 			onSelectFilesAndImages,
 			shouldDisableFilesAndImages,
+			newTaskDraft = false,
 			onHeightChange,
 			onFocusChange,
 		},
@@ -237,7 +245,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		// While a cloud task is shown, or a new task is about to run in the cloud,
 		// the mode is pinned to Act and the toggle is hidden; the stored mode is untouched.
 		const cloudActOnly =
-			!!currentCloudTask || (clineMessages.length === 0 && !!cloudSessionsEnabled && cloudTaskTarget?.target === "cloud")
+			!!currentCloudTask ||
+			((newTaskDraft || clineMessages.length === 0) && !!cloudSessionsEnabled && cloudTaskTarget?.target === "cloud")
 		const mode = cloudActOnly ? "act" : selectedMode
 		const [isTextAreaFocused, setIsTextAreaFocused] = useState(false)
 		const [isDraggingOver, setIsDraggingOver] = useState(false)

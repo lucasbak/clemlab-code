@@ -5,6 +5,7 @@ import {
 	type ClineMessage,
 	type ExtensionState,
 	findPendingAsk,
+	hasNothingShared,
 	isAgentRunning,
 	isTurnRunning,
 	maxMessageSeq,
@@ -15,6 +16,7 @@ import {
 	projectName,
 } from "../lib/conversation"
 import { PlanActMode } from "../lib/protocol"
+import { ensureSubscription, registerServiceWorker, reportSubscription, setAppBadge } from "../lib/push"
 import type { RemoteClient, WelcomeInfo } from "../lib/remote-client"
 import { splitAttachments, type UploadedFile, uploadFile } from "../lib/uploads"
 import { normalizeClineMessage, normalizeClineMessages } from "../lib/wire"
@@ -24,6 +26,7 @@ import { EnvironmentPanel } from "./EnvironmentPanel"
 import { QueuedPrompts } from "./QueuedPrompts"
 import type { RowActions } from "./rows/actions"
 import { TaskHistory } from "./TaskHistory"
+import { TaskTabs } from "./TaskTabs"
 import { Transcript } from "./Transcript"
 
 interface TaskPanelProps {
@@ -68,6 +71,9 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const [historyQuery, setHistoryQuery] = useState("")
 	const [searchOpen, setSearchOpen] = useState(false)
 	const [incomplete, setIncomplete] = useState<{ have: number; want: number } | null>(null)
+	// A new tab is drafted locally: until its first send lands the focused tab's
+	// transcript is hidden and the send creates the task with `newTab`.
+	const [draftTab, setDraftTab] = useState<{ afterFocusedTabId?: string } | null>(null)
 	const searchInputRef = useRef<HTMLInputElement | null>(null)
 
 	// The search row expands in place; move focus into the input it reveals.
@@ -327,15 +333,84 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 	const messages = useMemo(() => mergeMessages(transcript, partials), [transcript, partials])
 	const pendingAsk = useMemo(() => findPendingAsk(messages, state?.turnState), [messages, state?.turnState])
-	const plan = useMemo(() => (pendingAsk ? planForAsk(pendingAsk.ask) : null), [pendingAsk])
+
+	// Web Push: register the service worker once connected and, when the user has
+	// already allowed notifications, make sure the host has a current subscription
+	// (iOS evicts them and browsers rotate endpoints). The first opt-in is a button
+	// in the Environment panel so the permission prompt is a user gesture.
+	useEffect(() => {
+		if (!welcome.pushPublicKey) {
+			return
+		}
+		let cancelled = false
+		void (async () => {
+			const registration = await registerServiceWorker()
+			if (!registration || cancelled) {
+				return
+			}
+			if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+				return
+			}
+			try {
+				const subscription = await ensureSubscription(welcome.pushPublicKey as string)
+				if (!cancelled) {
+					await reportSubscription(baseUrl, token, subscription)
+				}
+			} catch {
+				// Surfaced in the Environment panel when the user opens it.
+			}
+		})()
+		return () => {
+			cancelled = true
+		}
+	}, [baseUrl, token, welcome.pushPublicKey])
+
+	// Presence: the host suppresses notifications while the app is on screen.
+	useEffect(() => {
+		const report = () => client.setPresence(document.visibilityState === "visible")
+		report()
+		document.addEventListener("visibilitychange", report)
+		return () => {
+			document.removeEventListener("visibilitychange", report)
+			client.setPresence(false)
+		}
+	}, [client])
+
 	const activeTask = state?.currentTaskItem
+	// The host only sends the conversations it shares with remote devices
+	// (`openTasks`, filtered by src/remote/state-frame.ts); an older host omits
+	// the field, so only an explicit empty list means "nothing shared".
+	const sharedTabs = state?.openTasks
+	const nothingShared = hasNothingShared(state)
+	// Tab bar data. A tab whose session already ended is reopened from history
+	// by focusTask on the host, so no special case is needed for it.
+	const openTabs = sharedTabs ?? []
+	const focusedTabId = openTabs.find((tab) => tab.focused)?.id
+	// Nothing about the focused conversation is ours to see while it is unshared:
+	// no ask bar, no badge, no status.
+	const ask = nothingShared ? null : pendingAsk
+
+	// Icon badge on the installed app while the agent is blocked on an ask.
+	useEffect(() => {
+		setAppBadge(ask ? 1 : 0)
+	}, [ask])
+
+	const plan = useMemo(() => (ask ? planForAsk(ask.ask) : null), [ask])
 	const history = state?.taskHistory ?? []
 	const runs = useMemo(() => agentRuns(state, messages), [state, messages])
 	const runningAgents = runs.filter((item) => isAgentRunning(item.status)).length
-	const taskRunning = isTurnRunning(state, messages, Boolean(activeTask))
+	const taskRunning = !nothingShared && isTurnRunning(state, messages, Boolean(activeTask))
 	const approvalChips = autoApprovalChips(state)
 	const project = projectName(activeTask?.cwdOnTaskInitialization)
-	const status = pendingAsk ? "Needs you" : taskRunning ? "Working" : activeTask ? "Idle" : "No task"
+	const status = nothingShared
+		? "Not shared"
+		: pendingAsk
+			? "Needs you"
+			: taskRunning
+				? "Working"
+				: activeTask
+					? "Idle"
+					: "No task"
 
 	// Attachments are uploaded to the host (where the extension runs) and then
 	// referenced by absolute path / data URL in the RPC that carries the prompt.
@@ -362,14 +437,26 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 	const handleSubmitText = useCallback(
 		(text: string, attachments: UploadedFile[] = []) => {
-			if (pendingAsk || activeTask) {
+			// A drafted tab starts a new conversation; so does a host with nothing
+			// shared, because the focused conversation is not ours to answer into.
+			const startsNewTab = draftTab !== null || nothingShared
+			if (!startsNewTab && (pendingAsk || activeTask)) {
 				void respond("messageResponse", text, attachments)
 				return
 			}
 			const { files, images } = splitAttachments(attachments)
-			void run(() => client.request("cline.TaskService", "newTask", { text, images, files }))
+			// A drafted tab starts its task in a new tab so the focused tab keeps
+			// running in the background.
+			void run(() =>
+				client.request("cline.TaskService", "newTask", {
+					text,
+					images,
+					files,
+					...(startsNewTab ? { newTab: true } : {}),
+				}),
+			)
 		},
-		[activeTask, client, pendingAsk, respond, run],
+		[activeTask, client, draftTab, nothingShared, pendingAsk, respond, run],
 	)
 
 	const toggleMode = useCallback(() => {
@@ -398,13 +485,44 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 	const startNewTask = useCallback(() => {
 		setSidebarOpen(false)
+		if (nothingShared) {
+			// `clearTask` acts on the focused conversation, which is not shared:
+			// draft a new tab instead. The task it starts is shared with us.
+			setDraftTab({ afterFocusedTabId: focusedTabId })
+			return
+		}
 		void run(() => client.request("cline.TaskService", "clearTask", {}))
-	}, [client, run])
+	}, [client, focusedTabId, nothingShared, run])
+
+	// Tab bar actions.
+	useEffect(() => {
+		// The first send focuses a different session, or the user switched tabs:
+		// either way the draft is over.
+		if (draftTab && focusedTabId !== draftTab.afterFocusedTabId) {
+			setDraftTab(null)
+		}
+	}, [draftTab, focusedTabId])
+	const focusTab = useCallback(
+		(id: string) => {
+			void run(() => client.request("cline.TaskService", "focusTask", { value: id }))
+		},
+		[client, run],
+	)
+	const closeTab = useCallback(
+		(id: string) => {
+			void run(() => client.request("cline.TaskService", "closeTask", { value: id }))
+		},
+		[client, run],
+	)
+	const startNewTab = useCallback(() => {
+		setDraftTab({ afterFocusedTabId: focusedTabId })
+	}, [focusedTabId])
 
 	const actions = useMemo<RowActions>(
 		() => ({
 			busy,
 			onRespond: (responseType, text) => void respond(responseType, text),
+			onReply: (text) => void respond("messageResponse", text),
 			onOpenAgents: () => setAgentsOpen(true),
 		}),
 		[busy, respond],
@@ -487,10 +605,12 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						☰
 					</button>
 					<div className="chat-head-title">
-						<div className="chat-title">{activeTask?.task || "No active task"}</div>
+						<div className="chat-title">
+							{nothingShared ? "No shared conversation" : activeTask?.task || "No active task"}
+						</div>
 						<div className="chat-sub">
 							{project ? <span className="chat-project">{project}</span> : null}
-							<span className={`status-pill ${taskRunning ? "working" : pendingAsk ? "needs" : "idle"}`}>
+							<span className={`status-pill ${taskRunning ? "working" : ask ? "needs" : "idle"}`}>
 								{taskRunning ? <span className="pulse-dot" /> : null}
 								{status}
 							</span>
@@ -519,6 +639,15 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					</div>
 				</header>
 
+				<TaskTabs
+					busy={busy}
+					draftTabOpen={draftTab !== null}
+					onClose={closeTab}
+					onFocus={focusTab}
+					onNewTab={startNewTab}
+					tabs={openTabs}
+				/>
+
 				{error ? (
 					<div className="banner error">
 						<span>{error}</span>
@@ -533,14 +662,40 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					</div>
 				) : null}
 
-				<Transcript actions={actions} messages={messages} pendingAskTs={pendingAsk?.ts} running={taskRunning} />
+				{draftTab === null ? (
+					nothingShared ? (
+						<div className="draft-tab" role="status">
+							<span className="draft-tab-title">No conversation is shared</span>
+							<span className="draft-tab-hint">
+								Turn on the Remote switch in the conversation you want to control here, or send a prompt to start
+								a new one.
+							</span>
+						</div>
+					) : (
+						<>
+							<Transcript
+								actions={actions}
+								messages={messages}
+								pendingAskTs={pendingAsk?.ts}
+								running={taskRunning}
+							/>
 
-				<QueuedPrompts busy={busy} items={state?.queuedPrompts ?? []} onCancel={cancelQueued} />
+							<QueuedPrompts busy={busy} items={state?.queuedPrompts ?? []} onCancel={cancelQueued} />
+						</>
+					)
+				) : (
+					<div className="draft-tab">
+						<span className="draft-tab-title">New task</span>
+						<span className="draft-tab-hint">
+							Send a prompt below to start it in a new tab. The current tab keeps running.
+						</span>
+					</div>
+				)}
 
 				<Composer
 					autoApprove={approvalChips.length > 0}
 					busy={busy}
-					hasActiveTask={Boolean(activeTask)}
+					hasActiveTask={Boolean(activeTask) && draftTab === null && !nothingShared}
 					mode={state?.mode}
 					model={modelLabel(state)}
 					onRespond={(responseType, text, attachments) => void respond(responseType, text, attachments)}
@@ -566,6 +721,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					}}
 					runs={runs}
 					state={state}
+					token={token}
 					welcome={welcome}
 				/>
 			</aside>

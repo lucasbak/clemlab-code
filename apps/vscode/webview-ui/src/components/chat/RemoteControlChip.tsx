@@ -1,40 +1,95 @@
+import { SetTaskRemoteControlRequest } from "@shared/proto/cline/task"
 import { HostCommands } from "@shared/WebviewMessage"
 import { SmartphoneIcon } from "lucide-react"
+import { useState } from "react"
 import { PLATFORM_CONFIG } from "@/config/platform.config"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
+import { TaskServiceClient } from "@/services/grpc-client"
 
 /**
- * Composer chip for the opt-in remote-control bridge. Shows whether the bridge is
- * armed (and how many devices are attached) from `ExtensionState.remoteControl`,
- * and opens the "Pair a device" QR panel in the host on click.
+ * Per-conversation remote-control switch, in the composer of the conversation it
+ * governs. `ExtensionState.remoteControl` says whether the bridge is listening
+ * and how many devices are attached; `openTasks[].remote` is this conversation's
+ * own switch, so one tab can be shared with paired devices while another is not.
+ *
+ * Turning the switch on arms the bridge when nothing is listening yet (the host
+ * does that); turning it off releases a bridge that only switches had armed.
  */
 export const RemoteControlChip = () => {
-	const { remoteControl } = useExtensionState()
+	const { remoteControl, openTasks } = useExtensionState()
+	const focusedTab = openTasks?.find((tab) => tab.focused)
+	const shared = focusedTab?.remote === true
 	const armed = remoteControl?.armed ?? false
 	const devices = remoteControl?.connectedDevices ?? 0
 	const port = remoteControl?.port ?? 0
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
 
-	const label = armed ? (devices > 0 ? `Remote · ${devices}` : `Remote :${port}`) : "Remote"
+	const label = shared ? (devices > 0 ? `Remote · ${devices}` : `Remote :${port}`) : "Remote"
+
+	const toggle = async () => {
+		if (!focusedTab || busy) {
+			return
+		}
+		setBusy(true)
+		setError(undefined)
+		try {
+			await TaskServiceClient.setTaskRemoteControl(
+				SetTaskRemoteControlRequest.create({ taskId: focusedTab.id, enabled: !shared }),
+			)
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err))
+		} finally {
+			setBusy(false)
+		}
+	}
+
+	const title = error
+		? error
+		: shared
+			? `Remote control is on for this conversation${armed ? ` (bridge armed on port ${port})` : ""} — click to turn it off`
+			: focusedTab
+				? "Share this conversation with paired remote devices"
+				: "Start a task to share it with remote devices"
 
 	return (
-		<button
-			aria-label={
-				armed ? `Remote control armed on port ${port} — pair a device` : "Pair a device to control this session remotely"
-			}
-			className={cn(
-				"inline-flex items-center gap-1 h-5 px-1.5 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-colors",
-				armed
-					? "border-brand/40 bg-brand-soft text-foreground"
-					: "border-border-panel bg-transparent text-description hover:text-foreground",
+		<span className="inline-flex items-center gap-0.5">
+			<button
+				aria-busy={busy}
+				aria-label={
+					shared
+						? `Remote control is on for this conversation${armed ? ` on port ${port}` : ""} — turn it off`
+						: "Share this conversation with paired remote devices"
+				}
+				aria-pressed={shared}
+				className={cn(
+					"inline-flex items-center gap-1 h-5 px-1.5 rounded-full border text-xs whitespace-nowrap cursor-pointer transition-colors disabled:cursor-default disabled:opacity-60",
+					shared
+						? "border-brand/40 bg-brand-soft text-foreground"
+						: "border-border-panel bg-transparent text-description hover:text-foreground",
+					error && "border-error",
+				)}
+				data-testid="remote-control-chip"
+				disabled={!focusedTab || busy}
+				onClick={() => void toggle()}
+				title={title}
+				type="button">
+				<SmartphoneIcon className="size-2.5" />
+				<span>{label}</span>
+				{shared && <span className={cn("size-1 rounded-full", devices > 0 ? "bg-success" : "bg-warning")} />}
+			</button>
+			{shared && (
+				<button
+					aria-label="Pair a device to control this conversation from your phone"
+					className="inline-flex items-center h-5 px-1 rounded-full border border-border-panel bg-transparent text-description hover:text-foreground cursor-pointer text-xs"
+					data-testid="remote-control-pair"
+					onClick={() => PLATFORM_CONFIG.postMessage({ type: "host_command", command: HostCommands.RemotePair })}
+					title="Pair a device"
+					type="button">
+					QR
+				</button>
 			)}
-			data-testid="remote-control-chip"
-			onClick={() => PLATFORM_CONFIG.postMessage({ type: "host_command", command: HostCommands.RemotePair })}
-			title={armed ? `Remote control armed on port ${port}` : "Pair a device to control this session from your phone"}
-			type="button">
-			<SmartphoneIcon className="size-2.5" />
-			<span>{label}</span>
-			{armed && <span className={cn("size-1 rounded-full", devices > 0 ? "bg-success" : "bg-warning")} />}
-		</button>
+		</span>
 	)
 }

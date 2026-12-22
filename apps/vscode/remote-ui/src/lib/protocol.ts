@@ -29,9 +29,19 @@ export type RemoteClientMessage =
 	| { type: "grpc_request"; grpc_request: GrpcRequest }
 	| { type: "grpc_request_cancel"; grpc_request_cancel: { request_id: string } }
 	| { type: "ping" }
+	/** Whether the app is on screen; the host suppresses push while a device is visible. */
+	| { type: "presence"; visible: boolean }
 
 export type RemoteServerMessage =
-	| { type: "welcome"; protocolVersion: number; deviceId: string; deviceName: string; serverVersion: string }
+	| {
+			type: "welcome"
+			protocolVersion: number
+			deviceId: string
+			deviceName: string
+			serverVersion: string
+			/** VAPID public key for Web Push; absent when the host has no push service. */
+			pushPublicKey?: string
+	  }
 	| { type: "grpc_response"; grpc_response: GrpcResponse }
 	| { type: "error"; code: RemoteErrorCode; message: string }
 	| { type: "pong" }

@@ -35,10 +35,18 @@ describe("newTask execution target", () => {
 			}),
 		)
 
-		expect(initTask).toHaveBeenCalledWith("hello", [], [], undefined, expect.any(Object), {
-			repoUrl: "https://github.com/cline/fixture",
-			branch: "main",
-		})
+		expect(initTask).toHaveBeenCalledWith(
+			"hello",
+			[],
+			[],
+			undefined,
+			expect.any(Object),
+			{
+				repoUrl: "https://github.com/cline/fixture",
+				branch: "main",
+			},
+			{ newTab: false },
+		)
 	})
 
 	it("starts locally when no execution target is given", async () => {
@@ -46,6 +54,18 @@ describe("newTask execution target", () => {
 
 		await newTask(controller, NewTaskRequest.create({ text: "hello" }))
 
-		expect(initTask).toHaveBeenCalledWith("hello", [], [], undefined, expect.any(Object), undefined)
+		expect(initTask).toHaveBeenCalledWith("hello", [], [], undefined, expect.any(Object), undefined, {
+			newTab: false,
+		})
+	})
+
+	it("opens the task in a new tab when asked, leaving the focused session running", async () => {
+		const { controller, initTask } = makeController()
+
+		await newTask(controller, NewTaskRequest.create({ text: "hello", newTab: true }))
+
+		expect(initTask).toHaveBeenCalledWith("hello", [], [], undefined, expect.any(Object), undefined, {
+			newTab: true,
+		})
 	})
 })

@@ -39,10 +39,31 @@ export function redactSecretConfigKeys(state: Record<string, unknown>): number {
 }
 
 /**
+ * Keeps only the conversations shared with remote devices in `state.openTasks`.
+ *
+ * Each tab has its own remote-control switch; a paired device must not even see
+ * the tabs that are not shared (their titles are prompts from the host's other
+ * conversations). Returns true when the list changed.
+ */
+export function filterSharedTabs(state: Record<string, unknown>): boolean {
+	const tabs = state.openTasks
+	if (!Array.isArray(tabs)) {
+		return false
+	}
+	const shared = tabs.filter((tab) => !!tab && typeof tab === "object" && (tab as { remote?: unknown }).remote === true)
+	if (shared.length === tabs.length) {
+		return false
+	}
+	state.openTasks = shared
+	return true
+}
+
+/**
  * Defence-in-depth for remote clients: strip an inline transcript
  * (`clineMessages`) from any `State` frame before it is forwarded over the
- * bridge, remove provider secrets from `apiConfiguration`, and set the envelope
- * flags (`messagesOmitted` / `messageCount` / `messagesEpoch`) so the remote UI
+ * bridge, remove provider secrets from `apiConfiguration`, hide the task tabs
+ * that are not shared with remote devices, and set the envelope flags
+ * (`messagesOmitted` / `messageCount` / `messagesEpoch`) so the remote UI
  * always fetches the transcript through `StateService.getTaskMessages`.
  *
  * The host already omits the transcript when it would exceed the inline budget
@@ -76,12 +97,13 @@ export function sanitizeStateFrame(response: GrpcResponse): GrpcResponse {
 	}
 
 	const removedSecrets = redactSecretConfigKeys(state)
+	const removedTabs = filterSharedTabs(state)
 	const epoch = toFiniteNumber(message.messagesEpoch) ?? toFiniteNumber(state.epoch) ?? 0
 
 	// Transcript already omitted by the host: only re-serialize when we redacted
 	// something, otherwise forward the frame untouched (no parse/stringify cost).
 	if (message.messagesOmitted === true || state.messagesOmitted === true) {
-		if (removedSecrets === 0 && message.messagesOmitted === true) {
+		if (removedSecrets === 0 && !removedTabs && message.messagesOmitted === true) {
 			return response
 		}
 		// The envelope and the state JSON can disagree (one may carry a stale 0);

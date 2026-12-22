@@ -48,15 +48,12 @@ import { getEffectiveTerminalExecutionMode } from "./vscode-terminal-execution-m
 
 export interface VscodeSessionHostOptions {
 	mcpHub: McpHub
-	requestToolApproval?: (request: {
-		agentId: string
-		conversationId: string
-		iteration: number
-		toolCallId: string
-		toolName: string
-		input: unknown
-		policy: { enabled: boolean; autoApprove: boolean }
-	}) => Promise<{ approved: boolean; reason?: string }>
+	/**
+	 * Asked before a tool call runs when it is not auto-approved. The SDK's
+	 * request carries the sessionId of the session that owns the call, which is
+	 * how the Controller routes the prompt to the right tab.
+	 */
+	requestToolApproval?: (request: ToolApprovalRequest) => Promise<ToolApprovalResult>
 	/** Executor for the SDK's built-in ask_question tool (equivalent to classic ask_followup_question). */
 	askQuestion?: AskQuestionExecutor
 	/**
@@ -183,9 +180,7 @@ export class VscodeSessionHost implements SdkSessionHost {
 		const inner = await ClineCore.create({
 			backendMode: "local",
 			capabilities: {
-				requestToolApproval: options.requestToolApproval as
-					| ((request: ToolApprovalRequest) => Promise<ToolApprovalResult>)
-					| undefined,
+				requestToolApproval: options.requestToolApproval,
 				toolExecutors: Object.keys(toolExecutors).length > 0 ? toolExecutors : undefined,
 			},
 			toolPolicies: options.toolPolicies,

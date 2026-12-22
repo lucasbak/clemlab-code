@@ -55,7 +55,7 @@ export type ChatEntry = (
 	| { kind: "status"; text: string }
 	| {
 			kind: "compaction";
-			compactionMode: "auto" | "manual" | "inherited";
+			compactionMode: "auto" | "manual" | "inherited" | "overflow_recovery";
 			status: "started" | "completed" | "skipped" | "failed" | "cancelled";
 			tokensBefore?: number;
 			tokensAfter?: number;

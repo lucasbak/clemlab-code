@@ -45,6 +45,22 @@ describe("parseCompactionNoticeMetadata", () => {
 		).toBe("manual");
 	});
 
+	it("maps overflow-recovery notices to their own mode instead of dropping them", () => {
+		expect(
+			parseCompactionNoticeMetadata({
+				kind: "overflow_recovery_compaction",
+				reason: "overflow_recovery_compaction",
+				phase: "started",
+			}),
+		).toEqual({ compactionMode: "overflow_recovery", status: "started" });
+		expect(
+			parseCompactionNoticeMetadata({
+				kind: "overflow_recovery_compaction",
+				phase: "skipped",
+			}),
+		).toEqual({ compactionMode: "overflow_recovery", status: "skipped" });
+	});
+
 	it("maps a benign no-result terminal notice to skipped", () => {
 		expect(
 			parseCompactionNoticeMetadata({

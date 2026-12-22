@@ -126,7 +126,9 @@ async function setup() {
 	}
 	const port = await getFreePort()
 	const bridge = new RemoteBridge({
-		getController: () => ({}) as any,
+		// The focused conversation is shared, so conversation-scoped RPCs are allowed.
+		getController: () =>
+			({ isRemoteControlEnabled: () => true, runRemoteOriginatedTask: (fn: () => Promise<any>) => fn() }) as any,
 		dispatch,
 		devices,
 		pairing,

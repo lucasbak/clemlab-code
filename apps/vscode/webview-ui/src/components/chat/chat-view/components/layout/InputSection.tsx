@@ -12,6 +12,8 @@ interface InputSectionProps {
 	placeholderText: string
 	shouldDisableFilesAndImages: boolean
 	selectFilesAndImages: () => Promise<void>
+	/** True while the composer is drafting a task for a tab that does not exist yet. */
+	newTaskDraft?: boolean
 }
 
 /**
@@ -24,6 +26,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
 	placeholderText,
 	shouldDisableFilesAndImages,
 	selectFilesAndImages,
+	newTaskDraft = false,
 }) => {
 	const {
 		activeQuote,
@@ -52,7 +55,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
 		turnState?.phase === "awaiting_approval" ||
 		(messageHandlers.errorRecoveryAvailable && pendingResponse === undefined && !messageHandlers.recoveryActionInFlight) ||
 		legacyTaskRunning
-	const cloudSelectedForNewTask = clineMessages.length === 0 && !!cloudSessionsEnabled && cloudTaskTarget?.target === "cloud"
+	const cloudSelectedForNewTask =
+		(newTaskDraft || clineMessages.length === 0) && !!cloudSessionsEnabled && cloudTaskTarget?.target === "cloud"
 	// The task-target panel above the composer shows what is still missing.
 	const cloudTargetIncomplete = cloudSelectedForNewTask && !isCloudTargetReady(cloudTaskTarget)
 	// Local file paths cannot be read from a cloud sandbox. Refuse the send
@@ -86,6 +90,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
 			<ChatTextArea
 				activeQuote={activeQuote}
 				inputValue={inputValue}
+				newTaskDraft={newTaskDraft}
 				onFocusChange={handleFocusChange}
 				onHeightChange={() => {
 					if (isAtBottom) {

@@ -1627,10 +1627,12 @@ describe("createContextCompactionPrepareTurn", () => {
 		expect(explicitWins.maxOutputTokens).toBe(6_000);
 	});
 
-	it("skips with a diagnostic warning when the summarizer only produced reasoning output", async () => {
+	it("falls back to basic compaction when the summarizer only produced reasoning output", async () => {
 		// Repro for CLINE-2911: a reasoning model can spend the entire output
 		// budget thinking. Reasoning chunks are discarded, so no summary text
-		// arrives and compaction is skipped — that skip must be diagnosable.
+		// arrives — the decline must be diagnosable AND must not leave an
+		// over-trigger request un-compacted (basic compaction is the safety
+		// net, exactly as in overflow recovery).
 		const logger = { debug: vi.fn(), log: vi.fn() };
 		const emitStatusNotice = vi.fn();
 		createHandlerMock.mockReturnValue({
@@ -1694,11 +1696,6 @@ describe("createContextCompactionPrepareTurn", () => {
 			emitStatusNotice,
 		});
 
-		expect(result).toBeUndefined();
-		expect(emitStatusNotice).toHaveBeenCalledWith(
-			"auto-compaction-skipped",
-			expect.objectContaining({ phase: "skipped" }),
-		);
 		expect(logger.log).toHaveBeenCalledWith(
 			"Skipped agentic compaction: summarizer returned no summary text",
 			expect.objectContaining({
@@ -1707,6 +1704,70 @@ describe("createContextCompactionPrepareTurn", () => {
 				incompleteReason: "max_output_tokens",
 				likelyCause: "output_budget_consumed_by_reasoning",
 			}),
+		);
+		expect(logger.log).toHaveBeenCalledWith(
+			"Agentic compaction declined; falling back to basic compaction",
+			expect.objectContaining({ severity: "warn", mode: "auto" }),
+		);
+		// Basic compaction folded the transcript instead of skipping it.
+		expect(result?.messages.length).toBeLessThan(4);
+		expect(emitStatusNotice).toHaveBeenCalledWith(
+			"auto-compacted",
+			expect.objectContaining({ phase: "completed" }),
+		);
+		expect(emitStatusNotice).not.toHaveBeenCalledWith(
+			"auto-compaction-skipped",
+			expect.anything(),
+		);
+	});
+
+	it("still reports a skip when even basic compaction cannot fold the transcript", async () => {
+		const emitStatusNotice = vi.fn();
+		const prepareTurn = createContextCompactionPrepareTurn({
+			providerId: "openai",
+			modelId: "local-reasoner",
+			providerConfig: {
+				providerId: "openai",
+				modelId: "local-reasoner",
+			} as LlmsProviders.ProviderConfig,
+			compaction: {
+				enabled: true,
+				strategy: "agentic",
+				preserveRecentTokens: 1,
+			},
+		});
+
+		// A lone typed prompt is the whole transcript: the agentic strategy has
+		// nothing before it to fold and basic compaction refuses to truncate the
+		// only prompt (it would corrupt the active request). That is the one
+		// remaining case where "Compaction skipped" is the honest outcome.
+		const onlyPrompt = {
+			role: "user" as const,
+			content: `Only prompt ${"x".repeat(2_000)}`,
+		};
+		const result = await prepareTurn?.({
+			agentId: "agent-1",
+			conversationId: "conv-1",
+			parentAgentId: null,
+			iteration: 1,
+			abortSignal: new AbortController().signal,
+			systemPrompt: "You are helpful.",
+			tools: [],
+			messages: [onlyPrompt],
+			apiMessages: [onlyPrompt],
+			model: {
+				id: "local-reasoner",
+				provider: "openai",
+				info: { id: "local-reasoner", maxInputTokens: 100 },
+			},
+			emitStatusNotice,
+		});
+
+		expect(result).toBeUndefined();
+		expect(createHandlerMock).not.toHaveBeenCalled();
+		expect(emitStatusNotice).toHaveBeenCalledWith(
+			"auto-compaction-skipped",
+			expect.objectContaining({ phase: "skipped" }),
 		);
 	});
 
@@ -4399,7 +4460,14 @@ describe("createContextCompactionPrepareTurn", () => {
 							type: "tool_result",
 							tool_use_id: "tool-1",
 							name: "tool",
-							content: "x".repeat(100),
+							// The pre-truncation transcript above is over the
+							// trigger, but this post-truncation payload — the
+							// only thing actually sent — is not. Keep it small
+							// enough that the request really is under the
+							// trigger (maxInputTokens 100 → trigger 90), so the
+							// test exercises the pre/post-truncation split
+							// rather than the decline fallback.
+							content: "x".repeat(10),
 						},
 					],
 				},

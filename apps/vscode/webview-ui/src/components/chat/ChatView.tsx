@@ -3,12 +3,12 @@ import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
 import { getApiMetrics, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useMount } from "react-use"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
-import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { FileServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
 import ClineProviderStageNotice from "../common/ClineProviderStageNotice"
 import { Navbar } from "../menu/Navbar"
 // Import utilities and hooks from the new structure
@@ -35,6 +35,7 @@ import {
 	withPendingUserMessage,
 } from "./chat-view/utils/pendingResponse"
 import { getTaskDiffStats } from "./task-header/diffStats"
+import { TaskTabs } from "./task-tabs/TaskTabs"
 
 interface ChatViewProps {
 	isHidden: boolean
@@ -63,6 +64,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		cloudSessionsEnabled,
 		cloudTaskTarget,
 		currentCloudTask,
+		openTasks,
 	} = useExtensionState()
 	const isProdHostedApp = userInfo?.apiBaseUrl === "https://app.cline.bot"
 	const shouldShowQuickWins = isProdHostedApp && (!taskHistory || taskHistory.length < QUICK_WINS_HISTORY_THRESHOLD)
@@ -219,14 +221,43 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// handleFocusChange is already provided by chatState
 
+	// Task tabs. The bar shows every live session; the focused tab's session is
+	// the one the transcript and composer act on. A new tab is drafted locally:
+	// until its first send lands the focused tab's transcript is hidden, and the
+	// send creates the task with `newTab` so the focused session keeps running.
+	const focusedTabId = useMemo(() => openTasks?.find((tab) => tab.focused)?.id, [openTasks])
+	const [draftTab, setDraftTab] = useState<{ afterFocusedTabId?: string } | null>(null)
+	const draftTabOpen = draftTab !== null
+	useEffect(() => {
+		// The first send focuses a different session, or the user switched tabs:
+		// either way the draft is over.
+		if (draftTab && focusedTabId !== draftTab.afterFocusedTabId) {
+			setDraftTab(null)
+		}
+	}, [draftTab, focusedTabId])
+	const focusTask = useCallback((taskId: string) => {
+		TaskServiceClient.focusTask(StringRequest.create({ value: taskId })).catch((error) =>
+			console.error("Failed to focus task:", error),
+		)
+	}, [])
+	const closeTask = useCallback((taskId: string) => {
+		TaskServiceClient.closeTask(StringRequest.create({ value: taskId })).catch((error) =>
+			console.error("Failed to close task:", error),
+		)
+	}, [])
+	const startNewTab = useCallback(() => {
+		setDraftTab({ afterFocusedTabId: focusedTabId })
+	}, [focusedTabId])
+
 	// Use message handlers hook
-	const messageHandlers = useMessageHandlers(messages, chatState)
+	const messageHandlers = useMessageHandlers(messages, chatState, { newTabDraft: draftTabOpen })
 
 	const { selectedModelInfo } = useNormalizedApiConfiguration(mode)
 
 	// Cloud sandboxes cannot read local files; only images (sent inline) can be attached.
 	const imagesOnly =
-		!!currentCloudTask || (messages.length === 0 && cloudSessionsEnabled && cloudTaskTarget?.target === "cloud")
+		!!currentCloudTask ||
+		((messages.length === 0 || draftTabOpen) && cloudSessionsEnabled && cloudTaskTarget?.target === "cloud")
 
 	const selectFilesAndImages = useCallback(async () => {
 		try {
@@ -383,16 +414,23 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	}, [queuedPromptCount, taskTs, scrollToBottomSmooth, scrollToBottomAuto, disableAutoScrollRef])
 
 	const placeholderText = useMemo(() => {
-		const text = task ? "Type a message..." : "Type your task here..."
+		const text = task && !draftTabOpen ? "Type a message..." : "Type your task here..."
 		return text
-	}, [task])
+	}, [task, draftTabOpen])
 
 	return (
 		<ChatLayout isHidden={isHidden}>
 			<div className="flex flex-col flex-1 overflow-hidden">
 				{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
 				<ClineProviderStageNotice />
-				{task ? (
+				<TaskTabs
+					draftTabOpen={draftTabOpen}
+					onClose={closeTask}
+					onFocus={focusTask}
+					onNewTab={startNewTab}
+					tabs={openTasks ?? []}
+				/>
+				{task && !draftTabOpen ? (
 					<TaskSection
 						apiMetrics={apiMetrics}
 						diffStats={diffStats}
@@ -416,7 +454,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						version={version}
 					/>
 				)}
-				{task && (
+				{task && !draftTabOpen && (
 					<MessagesArea
 						chatState={chatState}
 						groupedMessages={groupedMessages}
@@ -428,17 +466,20 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 				)}
 			</div>
 			<footer className="bg-(--vscode-sidebar-background) flex flex-col" style={{ gridRow: "2" }}>
-				<ActionButtons
-					chatState={chatState}
-					messageHandlers={messageHandlers}
-					messages={messages}
-					mode={mode}
-					task={task}
-				/>
-				<QueuedPrompts items={queuedPrompts} />
+				{task && !draftTabOpen && (
+					<ActionButtons
+						chatState={chatState}
+						messageHandlers={messageHandlers}
+						messages={messages}
+						mode={mode}
+						task={task}
+					/>
+				)}
+				{!draftTabOpen && <QueuedPrompts items={queuedPrompts} />}
 				<InputSection
 					chatState={chatState}
 					messageHandlers={messageHandlers}
+					newTaskDraft={draftTabOpen}
 					placeholderText={placeholderText}
 					scrollBehavior={scrollBehavior}
 					selectFilesAndImages={selectFilesAndImages}

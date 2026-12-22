@@ -834,6 +834,104 @@ describe("SdkSessionLifecycle", () => {
 	})
 })
 
+describe("SdkSessionLifecycle — parallel tabs", () => {
+	beforeEach(() => {
+		mockCreateSessionHost.mockReset()
+		vi.mocked(featureFlagsService.getClineProviderStage).mockReturnValue({ stage: "paused" })
+	})
+
+	async function startTwoTabs() {
+		const sdkHost = makeSdkHost({
+			start: vi.fn().mockResolvedValueOnce({ sessionId: "tab-1" }).mockResolvedValueOnce({ sessionId: "tab-2" }),
+		})
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle()
+		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
+		await lifecycle.startNewSession({} as any)
+		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
+		await lifecycle.startNewSession({} as any, undefined, undefined, { keepExisting: true })
+		return { sdkHost, lifecycle }
+	}
+
+	it("keeps the previous session running when a new tab starts with keepExisting", async () => {
+		const { sdkHost, lifecycle } = await startTwoTabs()
+
+		expect(lifecycle.getActiveSession()?.sessionId).toBe("tab-2")
+		expect(lifecycle.listSessions().map((session) => session.sessionId)).toEqual(["tab-1", "tab-2"])
+		expect(sdkHost.stop).not.toHaveBeenCalled()
+	})
+
+	it("ends only the closed tab and clears the focus instead of promoting a background tab", async () => {
+		const { sdkHost, lifecycle } = await startTwoTabs()
+
+		await lifecycle.endSession("tab-2", "closeTab")
+
+		expect(sdkHost.stop).toHaveBeenCalledTimes(1)
+		expect(sdkHost.stop).toHaveBeenCalledWith("tab-2")
+		// The Controller picks the next tab to show; the lifecycle never promotes one on its own.
+		expect(lifecycle.getActiveSession()).toBeUndefined()
+		expect(lifecycle.listSessions().map((session) => session.sessionId)).toEqual(["tab-1"])
+	})
+
+	it("switches focus between live sessions without stopping either", async () => {
+		const { sdkHost, lifecycle } = await startTwoTabs()
+
+		expect(lifecycle.focusSession("tab-1")).toBe(true)
+		expect(lifecycle.getActiveSession()?.sessionId).toBe("tab-1")
+		expect(lifecycle.isFocused("tab-1")).toBe(true)
+		expect(lifecycle.focusSession("missing")).toBe(false)
+		expect(lifecycle.getActiveSession()?.sessionId).toBe("tab-1")
+		expect(sdkHost.stop).not.toHaveBeenCalled()
+	})
+
+	it("tracks running state per session", async () => {
+		const { lifecycle } = await startTwoTabs()
+
+		lifecycle.setRunning(false, "tab-1")
+
+		expect(lifecycle.getSession("tab-1")?.isRunning).toBe(false)
+		expect(lifecycle.getSession("tab-2")?.isRunning).toBe(true)
+	})
+
+	it("stops a same-id replacement without touching the other tabs", async () => {
+		const sdkHost = makeSdkHost({
+			start: vi
+				.fn()
+				.mockResolvedValueOnce({ sessionId: "tab-1" })
+				.mockResolvedValueOnce({ sessionId: "tab-2" })
+				.mockResolvedValueOnce({ sessionId: "tab-1" }),
+		})
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle()
+		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
+		await lifecycle.startNewSession({} as any)
+		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
+		await lifecycle.startNewSession({} as any, undefined, undefined, { keepExisting: true })
+
+		// Rebuild of the background tab reuses its id: the old session is stopped first.
+		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
+		await lifecycle.startNewSession({ config: { sessionId: "tab-1" } } as any, undefined, undefined, {
+			keepExisting: true,
+		})
+
+		expect(sdkHost.stop).toHaveBeenCalledWith("tab-1")
+		expect(sdkHost.stop).toHaveBeenCalledTimes(1)
+		expect(lifecycle.getActiveSession()?.sessionId).toBe("tab-1")
+		expect(lifecycle.getSession("tab-2")?.isRunning).toBe(true)
+	})
+
+	it("disposes every live session", async () => {
+		const { sdkHost, lifecycle } = await startTwoTabs()
+
+		await lifecycle.dispose()
+
+		expect(sdkHost.stop).toHaveBeenCalledWith("tab-1")
+		expect(sdkHost.stop).toHaveBeenCalledWith("tab-2")
+		expect(lifecycle.listSessions()).toEqual([])
+		expect(lifecycle.getActiveSession()).toBeUndefined()
+	})
+})
+
 function makeLifecycle(overrides: Partial<ConstructorParameters<typeof SdkSessionLifecycle>[0]> = {}) {
 	return new SdkSessionLifecycle({
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test

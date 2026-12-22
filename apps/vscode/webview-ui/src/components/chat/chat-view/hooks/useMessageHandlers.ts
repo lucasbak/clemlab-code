@@ -29,7 +29,19 @@ function isCompactionCommand(text: string): boolean {
  * Custom hook for managing message handlers
  * Handles sending messages, button clicks, and task management
  */
-export function useMessageHandlers(messages: ClineMessage[], chatState: ChatState): MessageHandlers {
+export function useMessageHandlers(
+	messages: ClineMessage[],
+	chatState: ChatState,
+	options: {
+		/**
+		 * True while the user is drafting a task for a new tab: the send starts a
+		 * task in a new tab (leaving the focused session running) even though the
+		 * focused transcript still has messages.
+		 */
+		newTabDraft?: boolean
+	} = {},
+): MessageHandlers {
+	const newTabDraft = options.newTabDraft === true
 	const { backgroundCommandRunning, turnState, cloudSessionsEnabled, cloudTaskTarget } = useExtensionState()
 	const {
 		setInputValue,
@@ -112,7 +124,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			// Intercept the built-in compaction commands when an active task exists.
 			// With no active task there is nothing to compact, so fall through to
 			// normal new-task handling.
-			if (messages.length > 0 && isCompactionCommand(messageToSend)) {
+			if (messages.length > 0 && !newTabDraft && isCompactionCommand(messageToSend)) {
 				// While Retry / Start New Task are offered the command is neither
 				// compacted nor sent to the model as text; the draft stays put.
 				if (errorRecoveryAvailable) {
@@ -261,7 +273,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					return
 				}
 
-				if (messages.length === 0) {
+				if (messages.length === 0 || newTabDraft) {
 					// Cloud selected means cloud requested, even without a repository: the
 					// extension refuses an incomplete cloud request rather than running the
 					// task locally behind a Cloud label.
@@ -272,6 +284,9 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						// Local file paths cannot be read from a cloud sandbox; the composer
 						// refuses a cloud send while files are attached.
 						files: runInCloud ? [] : files,
+						// A drafted tab starts its task in a new tab so the focused tab
+						// keeps running in the background.
+						...(newTabDraft ? { newTab: true } : {}),
 						...(runInCloud
 							? {
 									executionTarget: "cloud",
@@ -419,6 +434,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			messages,
 			clineAsk,
 			turnState,
+			newTabDraft,
 			activeQuote,
 			recoverySeq,
 			errorRecoveryAvailable,

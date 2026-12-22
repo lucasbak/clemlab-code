@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 interface RemoteState {
 	armed: boolean
@@ -7,9 +7,21 @@ interface RemoteState {
 	connectedDevices: number
 }
 
+interface TabState {
+	id: string
+	title: string
+	status: "running" | "needs-input" | "idle"
+	focused: boolean
+	remote: boolean
+}
+
 const mocks = vi.hoisted(() => ({
 	postMessage: vi.fn(),
-	state: { remoteControl: undefined as RemoteState | undefined },
+	setTaskRemoteControl: vi.fn(),
+	state: {
+		remoteControl: undefined as RemoteState | undefined,
+		openTasks: undefined as TabState[] | undefined,
+	},
 }))
 
 vi.mock("@/config/platform.config", () => ({
@@ -18,29 +30,81 @@ vi.mock("@/config/platform.config", () => ({
 vi.mock("@/context/ExtensionStateContext", () => ({
 	useExtensionState: () => mocks.state,
 }))
+vi.mock("@/services/grpc-client", () => ({
+	TaskServiceClient: { setTaskRemoteControl: mocks.setTaskRemoteControl },
+}))
 
 import { RemoteControlChip } from "../RemoteControlChip"
 
+function sharedTab(overrides: Partial<TabState> = {}): TabState {
+	return { id: "tab-1", title: "Fix the bug", status: "idle", focused: true, remote: false, ...overrides }
+}
+
 describe("RemoteControlChip", () => {
-	it("opens the pairing panel in the host when clicked", () => {
+	beforeEach(() => {
+		mocks.postMessage.mockReset()
+		mocks.setTaskRemoteControl.mockReset()
+		mocks.setTaskRemoteControl.mockResolvedValue({})
 		mocks.state.remoteControl = { armed: false, port: 8899, connectedDevices: 0 }
+		mocks.state.openTasks = [sharedTab()]
+	})
+
+	it("is disabled until a conversation is open", () => {
+		mocks.state.openTasks = []
 		render(<RemoteControlChip />)
 
+		expect(screen.getByTestId("remote-control-chip")).toBeDisabled()
+		expect(screen.queryByTestId("remote-control-pair")).toBeNull()
+	})
+
+	it("turns this conversation's switch on and off through the host", async () => {
+		const { rerender } = render(<RemoteControlChip />)
+
 		fireEvent.click(screen.getByTestId("remote-control-chip"))
+
+		await waitFor(() => expect(mocks.setTaskRemoteControl).toHaveBeenCalledTimes(1))
+		expect(mocks.setTaskRemoteControl.mock.calls[0][0]).toMatchObject({ taskId: "tab-1", enabled: true })
+
+		mocks.state.openTasks = [sharedTab({ remote: true })]
+		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 0 }
+		rerender(<RemoteControlChip />)
+		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote :8899")
+
+		fireEvent.click(screen.getByTestId("remote-control-chip"))
+		await waitFor(() => expect(mocks.setTaskRemoteControl).toHaveBeenCalledTimes(2))
+		expect(mocks.setTaskRemoteControl.mock.calls[1][0]).toMatchObject({ taskId: "tab-1", enabled: false })
+	})
+
+	it("shows the device count once a phone is attached to the shared conversation", () => {
+		mocks.state.openTasks = [sharedTab({ remote: true })]
+		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 2 }
+		render(<RemoteControlChip />)
+
+		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote · 2")
+	})
+
+	it("opens the pairing panel from the pair button only while the conversation is shared", () => {
+		mocks.state.openTasks = [sharedTab({ remote: true })]
+		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 0 }
+		render(<RemoteControlChip />)
+
+		fireEvent.click(screen.getByTestId("remote-control-pair"))
 
 		expect(mocks.postMessage).toHaveBeenCalledWith({
 			type: "host_command",
 			command: "clemlab-code.remote.pair",
 		})
+		expect(mocks.setTaskRemoteControl).not.toHaveBeenCalled()
 	})
 
-	it("shows the port while armed and the device count once a phone is attached", () => {
-		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 0 }
-		const { rerender } = render(<RemoteControlChip />)
-		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote :8899")
+	it("keeps the switch off and explains why when the bridge cannot be armed", async () => {
+		mocks.setTaskRemoteControl.mockRejectedValue(new Error("Remote control could not be armed: port 8899 in use"))
+		render(<RemoteControlChip />)
 
-		mocks.state.remoteControl = { armed: true, port: 8899, connectedDevices: 2 }
-		rerender(<RemoteControlChip />)
-		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote · 2")
+		fireEvent.click(screen.getByTestId("remote-control-chip"))
+
+		await waitFor(() => expect(screen.getByTestId("remote-control-chip").getAttribute("title")).toContain("port 8899 in use"))
+		expect(screen.getByTestId("remote-control-chip")).toHaveTextContent("Remote")
+		expect(screen.getByTestId("remote-control-chip").getAttribute("aria-pressed")).toBe("false")
 	})
 })

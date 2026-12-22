@@ -28,7 +28,16 @@ service TaskService {
   // Creates a new task with the given text and optional images
   rpc newTask(NewTaskRequest) returns (String);
   // Shows a task with the specified ID
+  // Shows a task with the specified ID
   rpc showTaskWithId(StringRequest) returns (TaskResponse);
+  // Focuses an open task tab; reopens it from history when its session has ended
+  rpc focusTask(StringRequest) returns (Empty);
+  // Closes one task tab, ending only that tab's session
+  rpc closeTask(StringRequest) returns (Empty);
+  // Turns one conversation's remote-control switch on or off: whether paired
+  // remote devices may see and control that conversation. Host-only: this RPC
+  // is not in the remote allowlist.
+  rpc setTaskRemoteControl(SetTaskRemoteControlRequest) returns (Empty);
   // Opens the on-disk session directory (messages json, logs) for the task with the given ID
   rpc exportTaskWithId(StringRequest) returns (Empty);
   // Toggles the favorite status of a task
@@ -58,6 +67,17 @@ message NewTaskRequest {
   optional string execution_target = 6;
   optional string cloud_repo_url = 7;
   optional string cloud_branch = 8;
+  // Opens the task in a new tab, leaving the focused session running in the
+  // background. Without it the focused task is replaced.
+  optional bool new_tab = 9;
+}
+
+// Request for turning one conversation's remote-control switch on or off
+message SetTaskRemoteControlRequest {
+  Metadata metadata = 1;
+  // Conversation/tab to switch; empty means the focused conversation
+  string task_id = 2;
+  bool enabled = 3;
 }
 
 // Request message for toggling task favorite status

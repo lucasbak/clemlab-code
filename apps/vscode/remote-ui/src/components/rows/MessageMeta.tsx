@@ -55,6 +55,7 @@ export function MessageMeta({ text, ts }: MessageMetaProps) {
 	}
 	return (
 		<div className="msg-meta">
+			{time ? <span className="msg-meta-time">{time}</span> : null}
 			{text ? (
 				<button
 					aria-label={copied ? "Copied" : "Copy message"}
@@ -65,7 +66,6 @@ export function MessageMeta({ text, ts }: MessageMetaProps) {
 					{copied ? "✓" : <CopyIcon />}
 				</button>
 			) : null}
-			{time ? <span className="msg-meta-time">{time}</span> : null}
 		</div>
 	)
 }

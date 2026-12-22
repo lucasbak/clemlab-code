@@ -1,8 +1,8 @@
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { Logger } from "@/shared/services/Logger"
-import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import type { SdkInteractionSink } from "./sdk-interaction-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
 import type { SdkTaskHistory } from "./sdk-task-history"
@@ -10,8 +10,8 @@ import { createTaskProxy, type TaskProxy } from "./task-proxy"
 
 export interface SdkTaskControlCoordinatorOptions {
 	sessions: SdkSessionLifecycle
-	interactions: SdkInteractionCoordinator
-	messages: SdkMessageCoordinator
+	interactions: SdkInteractionSink
+	messages: SdkMessageSink
 	taskHistory: SdkTaskHistory
 	getTask: () => TaskProxy | undefined
 	setTask: (task: TaskProxy | undefined) => void

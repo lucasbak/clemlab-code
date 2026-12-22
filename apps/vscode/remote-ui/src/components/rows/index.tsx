@@ -1,3 +1,4 @@
+import { memo } from "react"
 import {
 	type ClineCompactionInfo,
 	type ClineMessage,
@@ -17,6 +18,7 @@ import { ErrorRow } from "./ErrorRow"
 import { FallbackRow } from "./FallbackRow"
 import { Markdown } from "./Markdown"
 import { MessageMeta } from "./MessageMeta"
+import { QuestionRow } from "./QuestionRow"
 import { ReasoningRow } from "./ReasoningRow"
 import { SubagentPromptsRow, SubagentStatusRow, SubagentUsageRow } from "./SubagentRow"
 import { ToolRow } from "./ToolRow"
@@ -195,6 +197,7 @@ function AskMessageRow({ message, pending, actions }: MessageRowProps) {
 		case "followup":
 		case "plan_mode_respond":
 		case "act_mode_respond":
+			return <QuestionRow actions={actions} ask={ask} pending={pending} text={text} />
 		case "completion_result":
 			return (
 				<div className="row text-row">
@@ -207,6 +210,12 @@ function AskMessageRow({ message, pending, actions }: MessageRowProps) {
 	}
 }
 
-export function MessageRow(props: MessageRowProps) {
+/**
+ * Memoized: the transcript re-renders on every streamed partial, and re-parsing
+ * the markdown of every earlier message on each chunk is what made typing lag on
+ * a phone with a long conversation. Unchanged messages keep their object
+ * identity (see mergeMessages / mergeFetchedMessages), so the memo holds.
+ */
+export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
 	return props.message.type === "ask" ? <AskMessageRow {...props} /> : <SayRow {...props} />
-}
+})

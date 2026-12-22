@@ -5,8 +5,8 @@ import type { ClineAskResponse } from "@shared/WebviewMessage"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import { ClineProviderRemovedError, taskErrorText } from "./cline-provider-gate"
-import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import type { SdkInteractionSink } from "./sdk-interaction-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkTaskHistory } from "./sdk-task-history"
@@ -29,9 +29,9 @@ const TASK_RESUMPTION_PROMPT = "[TASK RESUMPTION] Please continue where you left
 
 export interface SdkFollowupCoordinatorOptions {
 	stateManager: StateManager
-	interactions: SdkInteractionCoordinator
+	interactions: SdkInteractionSink
 	sessions: SdkSessionLifecycle
-	messages: SdkMessageCoordinator
+	messages: SdkMessageSink
 	taskHistory: SdkTaskHistory
 	sessionConfigBuilder: SdkSessionConfigBuilder
 	getTask: () => TaskProxy | undefined

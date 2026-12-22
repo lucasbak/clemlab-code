@@ -2225,6 +2225,38 @@ describe("translateSessionEvent — agent_event notice", () => {
 		})
 	})
 
+	it("renders overflow-recovery compaction as a divider row, not a raw slug info row", () => {
+		// The runtime compacts after the provider already rejected the request
+		// with an over-window error. Those notices used to fall through to the
+		// generic info row and surface the `overflow-recovery-*` slug verbatim.
+		const state = new MessageTranslatorState()
+
+		const started = translateSessionEvent(
+			noticeEvent("overflow-recovery-compacting", {
+				kind: "overflow_recovery_compaction",
+				reason: "overflow_recovery_compaction",
+				phase: "started",
+			}),
+			state,
+		).messages
+		expect(started).toHaveLength(1)
+		expect(started[0].say).toBe("compaction")
+		expect(JSON.parse(started[0].text ?? "{}")).toMatchObject({ status: "started", mode: "overflow_recovery" })
+
+		const skipped = translateSessionEvent(
+			noticeEvent("overflow-recovery-compaction-skipped", {
+				kind: "overflow_recovery_compaction",
+				reason: "overflow_recovery_compaction",
+				phase: "skipped",
+			}),
+			state,
+		).messages
+		expect(skipped).toHaveLength(1)
+		expect(skipped[0].say).toBe("compaction")
+		expect(skipped[0].ts).toBe(started[0].ts)
+		expect(JSON.parse(skipped[0].text ?? "{}")).toMatchObject({ status: "skipped", mode: "overflow_recovery" })
+	})
+
 	it("suppresses known-internal status notices instead of rendering raw slugs", () => {
 		const state = new MessageTranslatorState()
 		const result = translateSessionEvent(

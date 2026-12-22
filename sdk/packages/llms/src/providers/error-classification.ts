@@ -32,6 +32,23 @@ const CONTEXT_WINDOW_PATTERNS = [
  */
 const RATE_LIMIT_PATTERNS = [/rate[\s_-]?limit/i, /per[\s_-]?minute\b/i];
 
+/**
+ * Overflow rejections that state the arithmetic outright: the provider reports
+ * a token count above the model's maximum. Unlike the broader
+ * {@link CONTEXT_WINDOW_PATTERNS} — which a server-side failure can mention in
+ * passing ("internal error computing maximum context length") — these are only
+ * produced by a genuine size rejection, so they out-vote the HTTP status a
+ * gateway attached to them. LiteLLM, for one, re-labels an upstream
+ * "Prompt is too long: 262272 tokens > 262144 maximum context length"
+ * rejection as `APIConnectionError`, which it serves as HTTP 500; without this
+ * carve-out the status veto hides the overflow, overflow recovery never runs,
+ * and the run stops with the raw provider error instead.
+ */
+const DEFINITIVE_OVERFLOW_PATTERNS = [
+	/\bprompt\s+is\s+too\s+long\b/i,
+	/\b\d[\d,]*\s*tokens?\s*>\s*\d[\d,]*\s*maximum\b/i,
+];
+
 /** Overflow rejections arrive as invalid-request-family statuses. */
 const CONTEXT_WINDOW_STATUSES = new Set([400, 413, 422]);
 const RATE_LIMIT_STATUS = 429;
@@ -151,12 +168,28 @@ function collectSignals(
 	}
 }
 
+function hasRateLimitSignal(signals: ErrorSignals): boolean {
+	if (signals.statuses.has(RATE_LIMIT_STATUS)) {
+		return true;
+	}
+	return signals.messages.some((message) =>
+		RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(message)),
+	);
+}
+
+function hasDefinitiveOverflow(signals: ErrorSignals): boolean {
+	return signals.messages.some((message) =>
+		DEFINITIVE_OVERFLOW_PATTERNS.some((pattern) => pattern.test(message)),
+	);
+}
+
 /**
  * Apply the detection rules to collected signals. Shared between the typed
  * AI SDK pre-pass and the structural walk so both paths classify identically:
  * a context-window verdict requires an overflow message pattern (or explicit
  * provider code), no rate-limit signal, and — when any HTTP status is
- * visible — an invalid-request-family status.
+ * visible — an invalid-request-family status, unless the message states the
+ * overflow outright (see {@link DEFINITIVE_OVERFLOW_PATTERNS}).
  */
 function verdictFromSignals(signals: ErrorSignals): ProviderErrorClass {
 	if ([...signals.codes].some((code) => CONTEXT_WINDOW_CODES.has(code))) {
@@ -176,6 +209,12 @@ function verdictFromSignals(signals: ErrorSignals): ProviderErrorClass {
 		)
 	) {
 		return "unknown";
+	}
+	// A definitive overflow out-votes the HTTP status: gateways re-label an
+	// upstream size rejection with a transport/server-failure status, and the
+	// rate-limit vetoes above already had their say.
+	if (hasDefinitiveOverflow(signals)) {
+		return "context_window_exceeded";
 	}
 	if (
 		signals.statuses.size > 0 &&
@@ -241,23 +280,31 @@ function classifyTypedError(
 		);
 	}
 	if (APICallError.isInstance(error)) {
-		// The typed statusCode is the sole authoritative status and gates the
-		// whole verdict: nothing in the payload — not even an explicit
-		// overflow code echoed inside a rate-limit or server-failure body —
-		// out-votes the HTTP layer. Absent a statusCode, the payload decides.
+		// The typed statusCode gates every ambiguous case: nothing in the
+		// payload — not even an explicit overflow code echoed inside a
+		// rate-limit or server-failure body — out-votes the HTTP layer. The
+		// one exception is a definitive overflow message (the provider stating
+		// the token counts it rejected): gateways such as LiteLLM re-label an
+		// upstream overflow rejection as a connection/server failure, and
+		// without reading through that wrapper the overflow would go
+		// unrecovered. Absent a statusCode, the payload decides.
 		const status =
 			typeof error.statusCode === "number" ? error.statusCode : undefined;
 		if (status !== undefined && AUTH_STATUSES.has(status)) {
 			return "auth";
-		}
-		if (status !== undefined && !CONTEXT_WINDOW_STATUSES.has(status)) {
-			return "unknown";
 		}
 		const signals = collectSignalsFrom([
 			error.message,
 			error.responseBody,
 			error.data,
 		]);
+		if (
+			status !== undefined &&
+			!CONTEXT_WINDOW_STATUSES.has(status) &&
+			!(hasDefinitiveOverflow(signals) && !hasRateLimitSignal(signals))
+		) {
+			return "unknown";
+		}
 		signals.statuses = new Set(status !== undefined ? [status] : []);
 		return verdictFromSignals(signals);
 	}
@@ -423,6 +470,19 @@ function isRetryableFromSignals(value: unknown): boolean {
  * error or a flattened message string.
  */
 export function isRetryableProviderError(error: unknown): boolean {
+	// A definitive overflow rejection cannot be fixed by resending the same
+	// request, even when a gateway wrapped it in a retryable-looking status
+	// (LiteLLM serves an upstream "Prompt is too long" rejection as
+	// APIConnectionError/500). Retrying would just burn the turn's attempts
+	// before the runtime gets to run overflow recovery.
+	try {
+		if (classifyProviderError(error) === "context_window_exceeded") {
+			return false;
+		}
+	} catch {
+		// Fall through to the retryability walk.
+	}
+
 	// Prefer the AI SDK's own typed retryability signal.
 	try {
 		const typed = isRetryableTypedError(error, 0);

@@ -1,3 +1,4 @@
+import { memo } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
@@ -9,8 +10,11 @@ interface MarkdownProps {
  * Markdown renderer for assistant text. `react-markdown` builds React elements
  * (no `dangerouslySetInnerHTML`) and ignores raw HTML unless rehype-raw is added,
  * so transcript content cannot inject markup.
+ *
+ * Memoized on `text`: parsing markdown is the most expensive thing a transcript
+ * row does, and rows are re-rendered whenever a new partial arrives.
  */
-export function Markdown({ text }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
 	return (
 		<div className="md">
 			<ReactMarkdown
@@ -26,4 +30,4 @@ export function Markdown({ text }: MarkdownProps) {
 			</ReactMarkdown>
 		</div>
 	)
-}
+})

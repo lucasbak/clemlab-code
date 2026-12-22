@@ -123,4 +123,37 @@ describe("sanitizeStateFrame", () => {
 		const noMessage = { request_id: "r4" } as any
 		expect(sanitizeStateFrame(noMessage)).toBe(noMessage)
 	})
+
+	it("hides the task tabs that are not shared with remote devices", () => {
+		const response = stateFrame(
+			{
+				openTasks: [
+					{ id: "tab-a", title: "Shared one", status: "idle", focused: true, remote: true },
+					{ id: "tab-b", title: "Private one", status: "idle", focused: false, remote: false },
+				],
+				messagesOmitted: true,
+				messageCount: 3,
+			},
+			{ messagesOmitted: true, messageCount: 3 },
+		)
+
+		const sanitized = sanitizeStateFrame(response)
+		const state = JSON.parse((sanitized.message as Record<string, any>).stateJson)
+
+		expect(state.openTasks).toEqual([{ id: "tab-a", title: "Shared one", status: "idle", focused: true, remote: true }])
+		expect((sanitized.message as Record<string, any>).stateJson).not.toContain("Private one")
+	})
+
+	it("forwards the frame untouched when every tab is shared", () => {
+		const response = stateFrame(
+			{
+				openTasks: [{ id: "tab-a", title: "Shared one", status: "idle", focused: true, remote: true }],
+				messagesOmitted: true,
+				messageCount: 3,
+			},
+			{ messagesOmitted: true, messageCount: 3 },
+		)
+
+		expect(sanitizeStateFrame(response)).toBe(response)
+	})
 })

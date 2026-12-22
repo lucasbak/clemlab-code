@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
 	aggregateApiReqs,
 	autoApprovalChips,
@@ -14,6 +14,14 @@ import {
 	providerLabel,
 	type SubagentRunSummary,
 } from "../lib/conversation"
+import {
+	currentSubscription,
+	disablePush,
+	ensureSubscription,
+	pushSupport,
+	reportSubscription,
+	showTestNotification,
+} from "../lib/push"
 import type { WelcomeInfo } from "../lib/remote-client"
 
 // Short sha of this bundle, injected by vite.config.ts. Falls back to "dev" when
@@ -26,9 +34,13 @@ interface EnvironmentPanelProps {
 	runs: SubagentRunSummary[]
 	welcome: WelcomeInfo
 	baseUrl: string
+	/** Device token, used for HTTP calls that are not RPC frames (push subscription). */
+	token: string
 	onOpenAgents: () => void
 	onClose?: () => void
 }
+
+type NotifyState = "checking" | "ready" | "needs-install" | "unsupported" | "denied" | "on" | "off" | "working"
 
 function Card({ children }: { children: ReactNode }) {
 	return <section className="card">{children}</section>
@@ -52,8 +64,19 @@ function basename(path: string): string {
 /** How many created files the Outputs section shows before "Show earlier files". */
 const OUTPUT_PREVIEW_COUNT = 6
 
-export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOpenAgents, onClose }: EnvironmentPanelProps) {
+export function EnvironmentPanel({
+	state,
+	messages,
+	runs,
+	welcome,
+	baseUrl,
+	token,
+	onOpenAgents,
+	onClose,
+}: EnvironmentPanelProps) {
 	const [showAllOutputs, setShowAllOutputs] = useState(false)
+	const [notifyState, setNotifyState] = useState<NotifyState>("checking")
+	const [notifyError, setNotifyError] = useState<string | null>(null)
 	const task = state?.currentTaskItem
 	const totals = aggregateApiReqs(messages)
 	const files = filesTouched(messages)
@@ -62,6 +85,77 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 	const model = modelLabel(state)
 	const provider = providerLabel(state)
 	const project = projectName(task?.cwdOnTaskInitialization) || "—"
+
+	// Reflect the browser's actual push state: unsupported / needs Home Screen
+	// install / blocked / subscribed / not subscribed.
+	useEffect(() => {
+		let cancelled = false
+		void (async () => {
+			const support = pushSupport()
+			if (support !== "ready") {
+				if (!cancelled) {
+					setNotifyState(support)
+				}
+				return
+			}
+			if (typeof Notification !== "undefined" && Notification.permission === "denied") {
+				if (!cancelled) {
+					setNotifyState("denied")
+				}
+				return
+			}
+			const subscription = await currentSubscription()
+			if (!cancelled) {
+				setNotifyState(subscription ? "on" : "off")
+			}
+		})()
+		return () => {
+			cancelled = true
+		}
+	}, [])
+
+	const enableNotifications = async () => {
+		if (!welcome.pushPublicKey) {
+			setNotifyError("This host is not offering notifications yet.")
+			return
+		}
+		setNotifyState("working")
+		setNotifyError(null)
+		try {
+			const permission = await Notification.requestPermission()
+			if (permission !== "granted") {
+				setNotifyState(permission === "denied" ? "denied" : "off")
+				return
+			}
+			const subscription = await ensureSubscription(welcome.pushPublicKey)
+			await reportSubscription(baseUrl, token, subscription)
+			setNotifyState("on")
+		} catch (error) {
+			setNotifyError(error instanceof Error ? error.message : String(error))
+			setNotifyState("off")
+		}
+	}
+
+	const disableNotifications = async () => {
+		setNotifyState("working")
+		setNotifyError(null)
+		try {
+			await disablePush(baseUrl, token)
+			setNotifyState("off")
+		} catch (error) {
+			setNotifyError(error instanceof Error ? error.message : String(error))
+			setNotifyState("on")
+		}
+	}
+
+	const testNotification = async () => {
+		setNotifyError(null)
+		try {
+			await showTestNotification()
+		} catch (error) {
+			setNotifyError(error instanceof Error ? error.message : String(error))
+		}
+	}
 
 	// "Outputs" are the files the task created; "Changes" are the edits it made.
 	const created = files.filter((file) => file.tool === "newFileCreated")
@@ -202,6 +296,51 @@ export function EnvironmentPanel({ state, messages, runs, welcome, baseUrl, onOp
 					<div className="muted small">
 						{welcome.deviceName} · v{welcome.serverVersion} · ui {uiBuild}
 					</div>
+				</section>
+
+				<section className="rail-section">
+					<h3>Notifications</h3>
+					{notifyState === "unsupported" ? (
+						<div className="muted small">This browser does not support Web Push.</div>
+					) : notifyState === "needs-install" ? (
+						<div className="muted small">
+							Add this page to the Home Screen (Share → Add to Home Screen) and open it from there to turn on
+							notifications. Safari only allows push in an installed web app.
+						</div>
+					) : notifyState === "denied" ? (
+						<div className="muted small">
+							Notifications are blocked for this app. Allow them in Settings → Notifications, then reopen the app.
+						</div>
+					) : (
+						<>
+							<div className="muted small">
+								{notifyState === "on"
+									? "On — you will be notified when a task finishes or needs your input."
+									: "Get a notification when a task finishes or needs your input."}
+							</div>
+							<div className="chips">
+								{notifyState === "on" ? (
+									<>
+										<button className="rail-link" onClick={testNotification} type="button">
+											Send test
+										</button>
+										<button className="rail-link" onClick={disableNotifications} type="button">
+											Turn off
+										</button>
+									</>
+								) : (
+									<button
+										className="rail-link"
+										disabled={notifyState === "working" || notifyState === "checking"}
+										onClick={enableNotifications}
+										type="button">
+										{notifyState === "working" ? "Working…" : "Enable notifications"}
+									</button>
+								)}
+							</div>
+						</>
+					)}
+					{notifyError ? <div className="error small">{notifyError}</div> : null}
 				</section>
 			</div>
 		</div>

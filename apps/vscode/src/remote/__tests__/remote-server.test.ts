@@ -10,6 +10,7 @@ import type { SecretStorage } from "vscode"
 import { WebSocket } from "ws"
 import { RemoteAuditLog } from "../audit"
 import { DeviceStore, PairingManager } from "../auth"
+import { PushService } from "../push"
 import { RemoteBridge, type RemoteGrpcDispatcher } from "../server"
 
 function getFreePort(): Promise<number> {
@@ -192,6 +193,14 @@ function createDispatcher() {
 interface SetupOptions {
 	certWatchOptions?: { intervalMs?: number; debounceMs?: number }
 	uiDir?: string
+	/** Enable Web Push (welcome carries a VAPID key; subscriptions accepted). */
+	push?: boolean
+}
+
+/** The slice of the controller the bridge reads: the per-conversation switches. */
+interface BridgeController {
+	isRemoteControlEnabled: (taskId?: string) => boolean
+	runRemoteOriginatedTask: <T>(fn: () => Promise<T>) => Promise<T>
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -212,14 +221,22 @@ async function setup(options: SetupOptions = {}) {
 	const devices = new DeviceStore(secrets)
 	const pairing = new PairingManager(devices)
 	const audit = new RemoteAuditLog(path.join(dir, "audit.jsonl"))
+	const push = options.push ? new PushService({ devices, secrets }) : undefined
 	const { dispatch, calls, cancelled } = createDispatcher()
 	const port = await getFreePort()
+	// True unless a test simulates a conversation whose switch is off;
+	// `runRemoteOriginatedTask` is a passthrough unless a test wraps it.
+	const controller: BridgeController = {
+		isRemoteControlEnabled: (_taskId?: string) => true,
+		runRemoteOriginatedTask: async <T>(fn: () => Promise<T>): Promise<T> => fn(),
+	}
 	const deps = {
-		getController: () => ({}) as any,
+		getController: () => controller as any,
 		dispatch,
 		devices,
 		pairing,
 		audit,
+		push,
 		serverVersion: "test",
 		uploadsDir: path.join(dir, "uploads"),
 		certWatchOptions,
@@ -242,6 +259,7 @@ async function setup(options: SetupOptions = {}) {
 		pairing,
 		calls,
 		cancelled,
+		controller,
 		pairDevice,
 		/** A second bridge sharing the same deps, to exercise port contention. */
 		createBridge: () => new RemoteBridge(deps),
@@ -317,6 +335,87 @@ describe("RemoteBridge", () => {
 			expect(welcome.protocolVersion).toBe(1)
 			expect(welcome.deviceName).toBe("iPhone")
 			good.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("registers and removes Web Push subscriptions for paired devices only", async () => {
+		const ctx = await setup({ push: true })
+		try {
+			const subscription = {
+				endpoint: "https://push.example/abc",
+				keys: { p256dh: "p256dh-key", auth: "auth-key" },
+			}
+			const anonymous = await httpsJson(ctx.port, "POST", "/push/subscribe", subscription)
+			expect(anonymous.status).toBe(401)
+
+			const token = await ctx.pairDevice()
+			const auth = { Authorization: `Bearer ${token}` }
+
+			// Only https endpoints are accepted: the host POSTs to this URL.
+			const insecure = await httpsJson(
+				ctx.port,
+				"POST",
+				"/push/subscribe",
+				{ ...subscription, endpoint: "http://push.example/abc" },
+				auth,
+			)
+			expect(insecure.status).toBe(400)
+
+			const ok = await httpsJson(ctx.port, "POST", "/push/subscribe", subscription, auth)
+			expect(ok.status).toBe(200)
+			expect((await ctx.devices.pushTargets()).length).toBe(1)
+
+			// Re-posting the same endpoint replaces it instead of duplicating.
+			await httpsJson(ctx.port, "POST", "/push/subscribe", subscription, auth)
+			expect((await ctx.devices.pushTargets()).length).toBe(1)
+
+			const removed = await httpsJson(ctx.port, "POST", "/push/unsubscribe", { endpoint: subscription.endpoint }, auth)
+			expect(removed.status).toBe(200)
+			expect((await ctx.devices.pushTargets()).length).toBe(0)
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("advertises the VAPID key in welcome and tracks client presence", async () => {
+		const ctx = await setup({ push: true })
+		try {
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			const welcome = await client.next()
+			expect(welcome.type).toBe("welcome")
+			expect(typeof welcome.pushPublicKey).toBe("string")
+			expect(welcome.pushPublicKey.length).toBeGreaterThan(20)
+			expect(ctx.bridge.isClientVisible()).toBe(false)
+
+			client.send({ type: "presence", visible: true })
+			await new Promise((resolve) => setTimeout(resolve, 50))
+			expect(ctx.bridge.isClientVisible()).toBe(true)
+
+			client.send({ type: "presence", visible: false })
+			await new Promise((resolve) => setTimeout(resolve, 50))
+			expect(ctx.bridge.isClientVisible()).toBe(false)
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("omits the VAPID key when push is not configured", async () => {
+		const ctx = await setup()
+		try {
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			const welcome = await client.next()
+			expect(welcome.type).toBe("welcome")
+			expect(welcome.pushPublicKey).toBeUndefined()
+			client.close()
 		} finally {
 			await ctx.cleanup()
 		}
@@ -413,6 +512,102 @@ describe("RemoteBridge", () => {
 			expect(ok.grpc_response.message).toEqual({ ok: true })
 			expect(ctx.calls.length).toBe(1)
 			expect(ctx.calls[0].method).toBe("cancelTask")
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("refuses RPCs aimed at a conversation whose remote-control switch is off", async () => {
+		const ctx = await setup()
+		try {
+			ctx.controller.isRemoteControlEnabled = () => false
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			await client.next()
+
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.TaskService",
+					method: "cancelTask",
+					message: {},
+					request_id: "r1",
+					is_streaming: false,
+				},
+			})
+			const denied = await client.next()
+			expect(denied.grpc_response.error).toContain("not enabled for this conversation")
+			expect(ctx.calls.length).toBe(0)
+
+			// A tab-addressed RPC is checked against that tab's own switch.
+			const asked: (string | undefined)[] = []
+			ctx.controller.isRemoteControlEnabled = (taskId?: string) => {
+				asked.push(taskId)
+				return taskId === "tab-shared"
+			}
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.TaskService",
+					method: "focusTask",
+					message: { value: "tab-private" },
+					request_id: "r2",
+					is_streaming: false,
+				},
+			})
+			const deniedTab = await client.next()
+			expect(deniedTab.grpc_response.error).toContain("not enabled for this conversation")
+
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.TaskService",
+					method: "focusTask",
+					message: { value: "tab-shared" },
+					request_id: "r3",
+					is_streaming: false,
+				},
+			})
+			const okTab = await client.next()
+			expect(okTab.grpc_response.message).toEqual({ ok: true })
+			expect(asked).toEqual(["tab-private", "tab-shared"])
+			expect(ctx.calls.map((call) => call.method)).toEqual(["focusTask"])
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("runs a remote newTask inside runRemoteOriginatedTask so the task it starts is shared", async () => {
+		const ctx = await setup()
+		try {
+			const wrapped: string[] = []
+			ctx.controller.runRemoteOriginatedTask = async <T>(fn: () => Promise<T>): Promise<T> => {
+				wrapped.push("enter")
+				return fn()
+			}
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			await client.next()
+
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.TaskService",
+					method: "newTask",
+					message: { text: "fix the tests" },
+					request_id: "r1",
+					is_streaming: false,
+				},
+			})
+			const ok = await client.next()
+			expect(ok.grpc_response.message).toEqual({ ok: true })
+			expect(wrapped).toEqual(["enter"])
 			client.close()
 		} finally {
 			await ctx.cleanup()

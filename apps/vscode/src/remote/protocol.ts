@@ -40,6 +40,8 @@ export type RemoteClientMessage =
 	| { type: "grpc_request"; grpc_request: GrpcRequest }
 	| { type: "grpc_request_cancel"; grpc_request_cancel: GrpcCancel }
 	| { type: "ping" }
+	/** Whether the app is on screen; the host suppresses push while a device is visible. */
+	| { type: "presence"; visible: boolean }
 
 /** Messages sent by the extension host to the remote client. */
 export type RemoteServerMessage =
@@ -49,6 +51,8 @@ export type RemoteServerMessage =
 			deviceId: string
 			deviceName: string
 			serverVersion: string
+			/** VAPID public key for Web Push; absent when the host has no push service. */
+			pushPublicKey?: string
 	  }
 	| { type: "grpc_response"; grpc_response: GrpcResponse }
 	| { type: "error"; code: RemoteErrorCode; message: string }
@@ -65,6 +69,21 @@ export interface PairResponse {
 	token: string
 	deviceId: string
 	deviceName: string
+}
+
+/**
+ * Body of `POST /push/subscribe`: the browser's `PushSubscription.toJSON()`
+ * shape. `endpoint` is a push-service URL (Apple/Google/Mozilla) and the keys
+ * are the RFC 8291 client key material the host encrypts payloads with.
+ */
+export interface PushSubscribeRequest {
+	endpoint: string
+	keys: { p256dh: string; auth: string }
+}
+
+/** Body of `POST /push/unsubscribe`. */
+export interface PushUnsubscribeRequest {
+	endpoint: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -94,6 +113,12 @@ export function parseClientMessage(raw: string): RemoteClientMessage | null {
 		}
 		case "ping":
 			return { type: "ping" }
+		case "presence": {
+			if (typeof parsed.visible !== "boolean") {
+				return null
+			}
+			return { type: "presence", visible: parsed.visible }
+		}
 		case "grpc_request": {
 			const request = parsed.grpc_request
 			if (!isRecord(request)) {
@@ -138,4 +163,34 @@ export function parsePairRequest(value: unknown): PairRequest | null {
 	}
 	const deviceName = typeof value.deviceName === "string" ? value.deviceName.slice(0, 120) : undefined
 	return { code: value.code, deviceName }
+}
+
+/**
+ * Validates a `POST /push/subscribe` body. Only https endpoints are accepted:
+ * the host POSTs encrypted payloads to this URL, so an arbitrary scheme would
+ * turn the bridge into a request forwarder.
+ */
+export function parsePushSubscribeRequest(value: unknown): PushSubscribeRequest | null {
+	if (!isRecord(value)) {
+		return null
+	}
+	const { endpoint, keys } = value
+	if (typeof endpoint !== "string" || endpoint.length === 0 || endpoint.length > 2048 || !endpoint.startsWith("https://")) {
+		return null
+	}
+	if (!isRecord(keys) || typeof keys.p256dh !== "string" || typeof keys.auth !== "string") {
+		return null
+	}
+	if (keys.p256dh.length === 0 || keys.p256dh.length > 512 || keys.auth.length === 0 || keys.auth.length > 128) {
+		return null
+	}
+	return { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }
+}
+
+/** Validates a `POST /push/unsubscribe` body. */
+export function parsePushUnsubscribeRequest(value: unknown): PushUnsubscribeRequest | null {
+	if (!isRecord(value) || typeof value.endpoint !== "string" || value.endpoint.length === 0 || value.endpoint.length > 2048) {
+		return null
+	}
+	return { endpoint: value.endpoint }
 }

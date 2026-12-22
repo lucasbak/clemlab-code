@@ -1063,6 +1063,35 @@ describe("useMessageHandlers — send routing", () => {
 		)
 	})
 
+	it("starts a NEW task in a new tab while drafting a tab over an active task", async () => {
+		mockTurnState = { phase: "idle", seq: 1 }
+		const { result } = renderHook(() =>
+			useMessageHandlers(completedConversation, makeChatState(completedConversation), { newTabDraft: true }),
+		)
+
+		await act(async () => {
+			await result.current.handleSendMessage("task for the new tab", [], [])
+		})
+
+		expect(newTask).toHaveBeenCalledTimes(1)
+		expect(newTask).toHaveBeenCalledWith(expect.objectContaining({ text: "task for the new tab", newTab: true }))
+		expect(askResponse).not.toHaveBeenCalled()
+	})
+
+	it("does not treat /compact typed in a drafted tab as a compaction of the focused task", async () => {
+		mockTurnState = { phase: "idle", seq: 1 }
+		const { result } = renderHook(() =>
+			useMessageHandlers(completedConversation, makeChatState(completedConversation), { newTabDraft: true }),
+		)
+
+		await act(async () => {
+			await result.current.handleSendMessage("/compact", [], [])
+		})
+
+		expect(condense).not.toHaveBeenCalled()
+		expect(newTask).toHaveBeenCalledWith(expect.objectContaining({ text: "/compact", newTab: true }))
+	})
+
 	it("restores pending new-task UI state when the RPC fails", async () => {
 		mockTurnState = { phase: "idle", seq: 1 }
 		const error = new Error("transport down")

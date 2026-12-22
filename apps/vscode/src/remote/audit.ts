@@ -15,6 +15,8 @@ export type RemoteAuditEvent =
 	| "revoke"
 	| "upload"
 	| "upload_denied"
+	| "push_subscribe"
+	| "push_unsubscribe"
 
 const MAX_EXCERPT_CHARS = 200
 

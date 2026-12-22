@@ -86,6 +86,7 @@ export async function newTask(controller: Controller, request: NewTaskRequest): 
 		undefined,
 		filteredTaskSettings,
 		cloudTarget,
+		{ newTab: request.newTab === true },
 	)
 	return String.create({ value: taskId || "" })
 }

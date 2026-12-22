@@ -64,7 +64,14 @@ function toSessionMode(mode: string | undefined): Mode | undefined {
 }
 
 export class SdkSessionLifecycle {
-	private activeSession: ActiveSession | undefined
+	/**
+	 * Live sessions by sessionId, in start order. Exactly one of them is
+	 * focused — the one the task view shows, which every "active session" API
+	 * below resolves to. The others are background tabs that keep running.
+	 */
+	private readonly sessions = new Map<string, ActiveSession>()
+	/** The session the task view is showing; undefined when no session is open. */
+	private focusedSessionId: string | undefined
 	private sharedHost: SdkSessionHost | undefined
 	private sharedHostPromise: Promise<SdkSessionHost> | undefined
 	private sharedHostUnsubscribe: (() => void) | undefined
@@ -78,11 +85,11 @@ export class SdkSessionLifecycle {
 	 */
 	private readonly pendingStops = new Map<string, Promise<void>>()
 	/**
-	 * Counts turns started on the active session. A send whose promise settles
-	 * after a newer turn began (Core drained a queued prompt) must not mark the
-	 * session idle, or a passive rebuild could replace it mid-turn.
+	 * Counts turns started per session. A send whose promise settles after a
+	 * newer turn began on the same session (Core drained a queued prompt) must
+	 * not mark that session idle, or a passive rebuild could replace it mid-turn.
 	 */
-	private turnGeneration = 0
+	private readonly turnGenerations = new WeakMap<ActiveSession, number>()
 	/**
 	 * Session starts that read the mode setting outside the rebuild lock (new
 	 * task, edited message, checkpoint restore). Until one settles, the session
@@ -99,6 +106,11 @@ export class SdkSessionLifecycle {
 	private readonly turnSends = new WeakMap<ActiveSession, Promise<void>>()
 
 	constructor(private readonly options: SdkSessionLifecycleOptions) {}
+
+	/** The focused session: the one the task view shows. */
+	private get activeSession(): ActiveSession | undefined {
+		return this.focusedSessionId ? this.sessions.get(this.focusedSessionId) : undefined
+	}
 
 	/**
 	 * Runs a session start, from reading the mode setting until the new
@@ -139,58 +151,107 @@ export class SdkSessionLifecycle {
 		return this.activeSession
 	}
 
-	setRunning(isRunning: boolean): void {
-		const activeSession = this.activeSession
-		if (!activeSession || activeSession.isRunning === isRunning) {
+	/** A live session by id — focused or background. */
+	getSession(sessionId: string): ActiveSession | undefined {
+		return this.sessions.get(sessionId)
+	}
+
+	/** Every live session, focused included, in start order. */
+	listSessions(): ActiveSession[] {
+		return [...this.sessions.values()]
+	}
+
+	/** The id of the session the task view is showing. */
+	getFocusedSessionId(): string | undefined {
+		return this.focusedSessionId
+	}
+
+	/** True when `sessionId` is the session the task view is showing. */
+	isFocused(sessionId: string): boolean {
+		return this.focusedSessionId === sessionId
+	}
+
+	/**
+	 * Makes an already-live session the one the task view shows. Background
+	 * sessions keep running; focusing only changes which transcript is on
+	 * screen. Returns false when the session is not live.
+	 */
+	focusSession(sessionId: string): boolean {
+		if (!this.sessions.has(sessionId)) {
+			return false
+		}
+		this.focusedSessionId = sessionId
+		return true
+	}
+
+	setRunning(isRunning: boolean, sessionId?: string): void {
+		const session = sessionId ? this.sessions.get(sessionId) : this.activeSession
+		if (!session || session.isRunning === isRunning) {
 			return
 		}
-		activeSession.isRunning = isRunning
+		session.isRunning = isRunning
 		if (isRunning) {
-			this.turnGeneration += 1
+			this.turnGenerations.set(session, (this.turnGenerations.get(session) ?? 0) + 1)
 		} else {
 			this.options.onDidBecomeIdle?.()
 		}
 	}
 
-	/** Records Core's queue length for the active session; see ActiveSession.queuedPromptCount. */
-	setQueuedPromptCount(count: number): void {
-		const activeSession = this.activeSession
-		if (!activeSession || activeSession.queuedPromptCount === count) {
+	/** Records Core's queue length for a session; see ActiveSession.queuedPromptCount. */
+	setQueuedPromptCount(count: number, sessionId?: string): void {
+		const session = sessionId ? this.sessions.get(sessionId) : this.activeSession
+		if (!session || session.queuedPromptCount === count) {
 			return
 		}
-		activeSession.queuedPromptCount = count
-		if (count === 0 && !activeSession.isRunning) {
+		session.queuedPromptCount = count
+		if (count === 0 && !session.isRunning) {
 			this.options.onDidBecomeIdle?.()
 		}
-	}
-
-	private clearActiveSessionReference(): ActiveSession | undefined {
-		const activeSession = this.activeSession
-		this.activeSession = undefined
-		return activeSession
 	}
 
 	async endActiveSession(
 		reason: string,
 		options: { awaitStop?: boolean; timeoutMs?: number } = {},
 	): Promise<ActiveSession | undefined> {
-		const activeSession = this.clearActiveSessionReference()
+		const activeSession = this.activeSession
 		if (!activeSession) {
 			return undefined
 		}
+		return this.endSession(activeSession.sessionId, reason, options)
+	}
 
-		this.safeUnsubscribe(activeSession, reason)
-		const stopPromise = this.trackSessionStop(activeSession.sdkHost, activeSession.sessionId, reason)
+	/**
+	 * Ends one session — focused or background: unsubscribes its listener and
+	 * asks the host to stop it. Ending the focused session clears the focus:
+	 * choosing which tab to show next is the Controller's job, so a background
+	 * tab is never silently promoted into the task view.
+	 */
+	async endSession(
+		sessionId: string,
+		reason: string,
+		options: { awaitStop?: boolean; timeoutMs?: number } = {},
+	): Promise<ActiveSession | undefined> {
+		const session = this.sessions.get(sessionId)
+		if (!session) {
+			return undefined
+		}
+		this.sessions.delete(sessionId)
+		if (this.focusedSessionId === sessionId) {
+			this.focusedSessionId = undefined
+		}
+
+		this.safeUnsubscribe(session, reason)
+		const stopPromise = this.trackSessionStop(session.sdkHost, session.sessionId, reason)
 		if (options.awaitStop) {
 			const timeoutMs = options.timeoutMs ?? 3000
 			const stopped = await this.waitForStop(stopPromise, timeoutMs)
 			if (!stopped) {
 				Logger.warn(
-					`[SdkController] Timed out stopping SDK session ${activeSession.sessionId} after ${timeoutMs}ms (${reason})`,
+					`[SdkController] Timed out stopping SDK session ${session.sessionId} after ${timeoutMs}ms (${reason})`,
 				)
 			}
 		}
-		return activeSession
+		return session
 	}
 
 	/**
@@ -226,6 +287,12 @@ export class SdkSessionLifecycle {
 		hostOverride?: SdkSessionHost,
 		/** Rechecked at every suspension point so a stale start cannot replace its successor. */
 		shouldContinue: () => boolean = () => true,
+		/**
+		 * keepExisting leaves the focused session running as a background tab
+		 * instead of ending it. New-task tabs pass this; rebuilds, resumes and
+		 * edits of the focused task keep the default (replace) behavior.
+		 */
+		options: { keepExisting?: boolean } = {},
 	): Promise<{ startResult: StartSessionResult; sdkHost: SdkSessionHost }> {
 		if (!shouldContinue()) {
 			throw new SessionStartSupersededError()
@@ -234,7 +301,7 @@ export class SdkSessionLifecycle {
 		if (!hostOverride) {
 			assertClineProviderAvailable(startInput.config?.providerId)
 		}
-		if (this.activeSession) {
+		if (this.activeSession && !options.keepExisting) {
 			await this.endActiveSession("startNewSession")
 		}
 
@@ -243,6 +310,12 @@ export class SdkSessionLifecycle {
 		const requestedSessionId = startInput.config?.sessionId?.trim()
 		if (requestedSessionId) {
 			await this.waitForPendingStop(requestedSessionId)
+			if (this.sessions.has(requestedSessionId)) {
+				// A live session (a background tab) already owns this id: reusing the
+				// id replaces it, so stop it before the replacement starts.
+				await this.endSession(requestedSessionId, "startNewSession")
+				await this.waitForPendingStop(requestedSessionId)
+			}
 		}
 		if (!shouldContinue()) {
 			throw new SessionStartSupersededError()
@@ -265,7 +338,7 @@ export class SdkSessionLifecycle {
 			await sdkHost.stop(startResult.sessionId)
 			throw new SessionStartSupersededError()
 		}
-		this.activeSession = {
+		const session: ActiveSession = {
 			sessionId: startResult.sessionId,
 			startConfig: startInput.config
 				? {
@@ -280,6 +353,8 @@ export class SdkSessionLifecycle {
 			isRunning: true,
 			queuedPromptCount: 0,
 		}
+		this.sessions.set(session.sessionId, session)
+		this.focusedSessionId = session.sessionId
 
 		return { startResult, sdkHost }
 	}
@@ -314,7 +389,8 @@ export class SdkSessionLifecycle {
 			isRunning: input.isRunning,
 			queuedPromptCount: 0,
 		}
-		this.activeSession = session
+		this.sessions.set(session.sessionId, session)
+		this.focusedSessionId = session.sessionId
 		return session
 	}
 
@@ -375,7 +451,7 @@ export class SdkSessionLifecycle {
 			return restored
 		}
 
-		this.activeSession = {
+		const restoredSession: ActiveSession = {
 			...activeSession,
 			sessionId: restored.sessionId,
 			startConfig: input.start?.config
@@ -389,6 +465,11 @@ export class SdkSessionLifecycle {
 			isRunning: false,
 			queuedPromptCount: 0,
 		}
+		if (restored.sessionId !== sourceSessionId) {
+			this.sessions.delete(sourceSessionId)
+		}
+		this.sessions.set(restored.sessionId, restoredSession)
+		this.focusedSessionId = restored.sessionId
 
 		if (restored.sessionId !== sourceSessionId) {
 			const stopPromise = this.trackSessionStop(activeSession.sdkHost, sourceSessionId, "restoreActiveSession")
@@ -401,7 +482,9 @@ export class SdkSessionLifecycle {
 	}
 
 	async dispose(reason = "SdkSessionLifecycle.dispose"): Promise<void> {
-		await this.endActiveSession(reason, { awaitStop: true })
+		// End every live session (background tabs included) so each gets its own
+		// stop and unsubscribe before the shared host goes away.
+		await Promise.all([...this.sessions.keys()].map((sessionId) => this.endSession(sessionId, reason, { awaitStop: true })))
 
 		const sharedHost = this.sharedHost ?? (await this.sharedHostPromise?.catch(() => undefined))
 		this.sharedHost = undefined
@@ -527,10 +610,12 @@ export class SdkSessionLifecycle {
 		// treat the new turn's completion as a cancelled-turn straggler). The
 		// same applies within one session when Core drains a queued prompt into
 		// a new turn before this send's promise settles.
-		const sessionAtSend = this.activeSession
-		const turnAtSend = this.turnGeneration
+		const sessionAtSend = this.sessions.get(sessionId)
+		const turnAtSend = sessionAtSend ? (this.turnGenerations.get(sessionAtSend) ?? 0) : 0
 		const isSuperseded = (label: string): boolean => {
-			if (this.activeSession === sessionAtSend && this.turnGeneration === turnAtSend) {
+			const liveSession = this.sessions.get(sessionId)
+			const liveTurn = liveSession ? (this.turnGenerations.get(liveSession) ?? 0) : 0
+			if (liveSession !== undefined && liveSession === sessionAtSend && liveTurn === turnAtSend) {
 				return false
 			}
 			Logger.debug(`[SdkController] Ignoring ${label} of superseded send for session: ${sessionId}`)
@@ -570,7 +655,7 @@ export class SdkSessionLifecycle {
 				return
 			}
 			Logger.log(`[SdkController] Agent turn completed for session: ${sessionId}`)
-			this.setRunning(false)
+			this.setRunning(false, sessionId)
 			await this.options.onSendComplete(sessionId)
 		}).catch(async (error: unknown) => {
 			if (isAbortError(error)) {
@@ -581,7 +666,7 @@ export class SdkSessionLifecycle {
 				return
 			}
 			Logger.error("[SdkController] Agent turn failed:", error)
-			this.setRunning(false)
+			this.setRunning(false, sessionId)
 			await this.options.onSendError(error, sessionId)
 		})
 	}

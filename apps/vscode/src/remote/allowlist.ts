@@ -24,6 +24,8 @@ const ALLOWED_RPCS: Readonly<Record<string, readonly string[]>> = {
 		"proceedWhileRunningCommand",
 		"clearTask",
 		"showTaskWithId",
+		"focusTask",
+		"closeTask",
 		"getTaskHistory",
 		"toggleTaskFavorite",
 		"deleteTasksWithIds",

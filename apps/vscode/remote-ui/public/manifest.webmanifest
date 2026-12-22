@@ -1,0 +1,25 @@
+{
+	"name": "Clemlab Code Remote",
+	"short_name": "Clemlab",
+	"description": "Remote control for Clemlab Code tasks",
+	"start_url": "/chat",
+	"scope": "/",
+	"display": "standalone",
+	"orientation": "portrait",
+	"background_color": "#0d0d0f",
+	"theme_color": "#0d0d0f",
+	"icons": [
+		{
+			"src": "/icon.png",
+			"sizes": "512x512",
+			"type": "image/png",
+			"purpose": "any"
+		},
+		{
+			"src": "/icon.png",
+			"sizes": "512x512",
+			"type": "image/png",
+			"purpose": "maskable"
+		}
+	]
+}

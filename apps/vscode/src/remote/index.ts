@@ -3,14 +3,17 @@ import path from "node:path"
 import * as vscode from "vscode"
 import { getRequestRegistry, handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
 import type { Controller } from "@/core/controller/index"
-import { sendStateUpdate } from "@/core/controller/state/subscribeToState"
+import { addStateUpdateListener, sendStateUpdate } from "@/core/controller/state/subscribeToState"
 import { StateManager } from "@/core/storage/StateManager"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
 import { HostCommands } from "@/shared/WebviewMessage"
 import { RemoteAuditLog } from "./audit"
 import { DeviceStore, PAIRING_TTL_MS, PairingManager } from "./auth"
+import { setRemoteControlExposure } from "./exposure"
+import { RemoteNotifier, snapshotFromState } from "./notifier"
 import { PairPanel } from "./pair-panel"
+import { PushService } from "./push"
 import { RemoteBridge, type RemoteBridgeConfig } from "./server"
 import { setRemoteControlStatus } from "./status"
 
@@ -104,6 +107,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	const devices = new DeviceStore(context.secrets)
 	const pairing = new PairingManager(devices)
 	const audit = new RemoteAuditLog(path.join(context.globalStorageUri.fsPath, "remote-audit.jsonl"))
+	const push = new PushService({ devices, secrets: context.secrets })
 
 	const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99)
 	statusBar.command = RemoteCommandIds.Status
@@ -118,6 +122,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 		devices,
 		pairing,
 		audit,
+		push,
 		serverVersion: ExtensionRegistryInfo.version,
 		onStatusChanged: () => {
 			updateStatusBar()
@@ -130,9 +135,23 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 
 	let arming = false
 	let lastArmError: string | undefined
+	// True while the bridge is listening only because a conversation's
+	// remote-control switch turned it on (not because the user armed it).
+	let implicitlyArmed = false
+	// The pairing panel is offered once per window, the first time a switch is
+	// turned on with no device paired: sharing without a paired phone does nothing.
+	let pairPrompted = false
+	let lastSharedCount = 0
+
+	/** How many conversations the user has switched on for remote devices. */
+	function sharedConversationCount(): number {
+		return controller.listOpenTasks().filter((tab) => tab.remote === true).length
+	}
 
 	function updateStatusBar(): void {
 		const status = bridge.getStatus()
+		const shared = sharedConversationCount()
+		lastSharedCount = shared
 		// Published in `ExtensionState.remoteControl` for the chat webview's chip.
 		setRemoteControlStatus({
 			armed: status.running,
@@ -140,8 +159,8 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 			connectedDevices: status.connectedDevices,
 		})
 		if (status.running) {
-			statusBar.text = `$(broadcast) Remote: ARMED :${status.port}`
-			statusBar.tooltip = `Clemlab Code remote control is ARMED on ${status.host}:${status.port} (${status.connectedDevices} device(s) connected). Click for status.`
+			statusBar.text = `$(broadcast) Remote: ARMED :${status.port}${shared > 0 ? ` · ${shared} shared` : ""}`
+			statusBar.tooltip = `Clemlab Code remote control is ARMED on ${status.host}:${status.port} (${status.connectedDevices} device(s) connected, ${shared} conversation(s) shared). Click for status.`
 			statusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground")
 		} else if (arming) {
 			const config = readConfig(context.extensionUri.fsPath)
@@ -182,7 +201,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	 */
 	async function armBridge(
 		config: RemoteConfig,
-		options: { interactive: boolean; onProgress?: (message: string) => void },
+		options: { interactive: boolean; persist?: boolean; onProgress?: (message: string) => void },
 	): Promise<boolean> {
 		try {
 			await bridge.start(config, {
@@ -193,7 +212,11 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 				},
 			})
 			lastArmError = undefined
-			setArmed(true)
+			// A bridge armed by a conversation switch is not persisted: after a
+			// reload no conversation is shared, so nothing should be listening.
+			if (options.persist !== false) {
+				setArmed(true)
+			}
 			updateStatusBar()
 			if (options.interactive) {
 				void vscode.window.showInformationMessage(
@@ -216,11 +239,96 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 	updateStatusBar()
 	const disposables: vscode.Disposable[] = [statusBar]
 
+	// The conversation-level remote-control switches (TaskService.setTaskRemoteControl
+	// → SdkController.setRemoteControlEnabled) arm the bridge through this handle:
+	// turning a conversation's switch on starts the listener when nothing is
+	// listening, and turning off the last shared conversation releases a listener
+	// that only the switches had started.
+	setRemoteControlExposure({
+		ensureArmed: async () => {
+			if (bridge.getStatus().running) {
+				return { armed: true }
+			}
+			implicitlyArmed = true
+			const ok = await armBridge(readConfig(context.extensionUri.fsPath), { interactive: false, persist: false })
+			if (!ok) {
+				implicitlyArmed = false
+				return { armed: false, error: lastArmError }
+			}
+			// Sharing with no device paired reaches nobody, so offer the pairing
+			// panel straight away (once per window; the chip keeps its QR button).
+			if (!pairPrompted && (await devices.list()).length === 0) {
+				pairPrompted = true
+				void vscode.commands.executeCommand(RemoteCommandIds.Pair)
+			}
+			return { armed: true }
+		},
+		releaseWhenUnused: async () => {
+			if (!implicitlyArmed) {
+				return
+			}
+			implicitlyArmed = false
+			await bridge.stop()
+			pairing.cancel()
+			lastArmError = undefined
+			updateStatusBar()
+		},
+	})
+	disposables.push({ dispose: () => setRemoteControlExposure(undefined) })
+
+	// Task-finished / needs-input notifications. The notifier observes the same
+	// coalesced state pushes the webview receives (addStateUpdateListener) and fans
+	// out to every device that enabled Web Push; the transcript is read from the
+	// live task because large snapshots omit it (state-envelope.ts).
+	const notifier = new RemoteNotifier({
+		send: async (event) => {
+			// Push only for conversations the user shared with remote devices:
+			// notifications carry the task title and the last assistant line.
+			if (!controller.isRemoteControlEnabled(event.taskId)) {
+				return
+			}
+			const config = vscode.workspace.getConfiguration(CONFIG_SECTION)
+			const enabled =
+				event.kind === "completed"
+					? config.get<boolean>("notifyOnComplete", true)
+					: config.get<boolean>("notifyOnAsk", true)
+			if (!enabled) {
+				return
+			}
+			const delivered = await push.sendToAll({
+				title: event.title,
+				body: event.body,
+				tag: event.taskId ? `task-${event.taskId}` : undefined,
+				url: "/chat",
+			})
+			if (delivered > 0) {
+				Logger.info(`[Remote] Notification "${event.title}" delivered to ${delivered} device(s)`)
+			}
+		},
+		isSuppressed: () => bridge.isClientVisible(),
+	})
+	disposables.push(
+		{ dispose: () => notifier.dispose() },
+		{
+			dispose: addStateUpdateListener((state) => {
+				const live = controller.task?.messageStateHandler?.getClineMessages?.()
+				notifier.observe(snapshotFromState(state, live && live.length > 0 ? live : undefined))
+				// A conversation switch can flip without the bridge changing state
+				// (another conversation is still shared), so the shared count in the
+				// status bar is refreshed from the pushes the webview already gets.
+				if (sharedConversationCount() !== lastSharedCount) {
+					updateStatusBar()
+				}
+			}),
+		},
+	)
+
 	disposables.push(
 		vscode.commands.registerCommand(RemoteCommandIds.Start, async () => {
 			const config = readConfig(context.extensionUri.fsPath)
 			const status = bridge.getStatus()
 			if (status.running && status.host === config.host && status.port === config.port) {
+				implicitlyArmed = false
 				setArmed(true)
 				void vscode.window.showInformationMessage(
 					`Clemlab Code remote control is already ARMED on ${resolvePublicUrl(config).url}.`,
@@ -233,6 +341,9 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 				await vscode.window.withProgress(
 					{ location: vscode.ProgressLocation.Notification, title: "Arming remote control…" },
 					async (progress) => {
+						// An explicit arm is the user's: turning every conversation's
+						// switch off later must not disarm it.
+						implicitlyArmed = false
 						await armBridge(config, {
 							interactive: true,
 							onProgress: (message) => progress.report({ message }),
@@ -248,6 +359,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 
 	disposables.push(
 		vscode.commands.registerCommand(RemoteCommandIds.Stop, async () => {
+			implicitlyArmed = false
 			setArmed(false)
 			await bridge.stop()
 			pairing.cancel()
@@ -322,6 +434,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 					: "disarmed"
 			const lines = [
 				`Remote bridge: ${bridgeState}`,
+				`Shared conversations: ${sharedConversationCount()}`,
 				`Connected devices: ${status.connectedDevices}`,
 				`Paired devices: ${list.length > 0 ? list.map((device) => device.name).join(", ") : "none"}`,
 				`Audit log: ${audit.filePath}`,

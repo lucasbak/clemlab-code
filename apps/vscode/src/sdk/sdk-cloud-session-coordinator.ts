@@ -46,7 +46,7 @@ import { Logger } from "@/shared/services/Logger"
 import { PendingStartJournal, type PendingStartRecord } from "./cloud-pending-starts"
 import { CloudSessionHost } from "./cloud-session-host"
 import type { MessageIdMinter } from "./message-id-minter"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { sdkMessagesToDisplayClineMessages, sessionHistoryRecordToHistoryItem } from "./sdk-task-history"
@@ -159,7 +159,7 @@ export interface SdkCloudSessionCoordinatorOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	sessionConfigBuilder: SdkSessionConfigBuilder
-	messages: SdkMessageCoordinator
+	messages: SdkMessageSink
 	getMinter: () => MessageIdMinter
 	getTask: () => TaskProxy | undefined
 	setTask: (task: TaskProxy | undefined) => void

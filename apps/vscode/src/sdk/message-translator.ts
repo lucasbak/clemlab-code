@@ -1282,10 +1282,21 @@ export function parseCompactionNoticeMetadata(metadata: Record<string, unknown> 
 		return undefined
 	}
 	const kind = metadata.kind ?? metadata.reason
-	if (kind !== "auto_compaction" && kind !== "manual_compaction") {
+	// Overflow recovery is its own mode: it runs after the provider already
+	// rejected the request, so the divider must not read as a routine
+	// auto-compaction (and must never leak the raw `overflow-recovery-*` slug
+	// as an info row).
+	const mode =
+		kind === "manual_compaction"
+			? "manual"
+			: kind === "auto_compaction"
+				? "auto"
+				: kind === "overflow_recovery_compaction"
+					? "overflow_recovery"
+					: undefined
+	if (!mode) {
 		return undefined
 	}
-	const mode = kind === "manual_compaction" ? "manual" : "auto"
 	if (metadata.phase === "started") {
 		return { status: "started", mode }
 	}

@@ -50,6 +50,22 @@ export const SUBSCRIBER_BYTE_WINDOW_MS = 10_000
 
 const subscribers = new Map<StreamingResponseHandler<State>, Subscriber>()
 
+type StateUpdateListener = (state: ExtensionState) => void
+
+const stateUpdateListeners = new Set<StateUpdateListener>()
+
+/**
+ * Registers a listener called with every coalesced state snapshot pushed to
+ * subscribers. The remote bridge's notifier observes the same stream the webview
+ * and remote clients do, so it needs no polling of its own.
+ */
+export function addStateUpdateListener(listener: StateUpdateListener): () => void {
+	stateUpdateListeners.add(listener)
+	return () => {
+		stateUpdateListeners.delete(listener)
+	}
+}
+
 let latestState: ExtensionState | undefined
 let flushTimer: NodeJS.Timeout | undefined
 let flushWaiters: Array<() => void> = []
@@ -204,6 +220,16 @@ function flushLatestState(): void {
 
 	const sizeBytes = recordSnapshotTelemetry(snapshot)
 
+	// Observers (the remote bridge's notifier) see the coalesced state exactly
+	// once per flush, so a burst of pushes cannot produce a burst of notifications.
+	for (const listener of stateUpdateListeners) {
+		try {
+			listener(state)
+		} catch (error) {
+			Logger.error("[StateService] state update listener failed:", error)
+		}
+	}
+
 	let droppedForBudget = 0
 	let coalesced = 0
 	for (const subscriber of subscribers.values()) {
@@ -254,6 +280,7 @@ export function resetStateSubscriptionsForTests(): void {
 		subscriber.queue.close()
 	}
 	subscribers.clear()
+	stateUpdateListeners.clear()
 	if (flushTimer) {
 		clearTimeout(flushTimer)
 		flushTimer = undefined

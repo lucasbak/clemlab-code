@@ -112,6 +112,45 @@ describe("classifyProviderError", () => {
 				),
 			).toBe("context_window_exceeded");
 		});
+
+		it("classifies LiteLLM's APIConnectionError-wrapped overflow (flattened message)", () => {
+			// LiteLLM re-labels an upstream "Prompt is too long" rejection as
+			// APIConnectionError and serves it as HTTP 500. The message states
+			// the token arithmetic outright, so it out-votes the status.
+			expect(
+				classifyProviderError(
+					"litellm.APIConnectionError: APIConnectionError: OpenAIException - Prompt is too long: 262272 tokens > 262144 maximum context length",
+				),
+			).toBe("context_window_exceeded");
+		});
+
+		it("classifies a typed APICallError 500 whose body carries the LiteLLM overflow text", () => {
+			const message =
+				"litellm.APIConnectionError: APIConnectionError: OpenAIException - Prompt is too long: 262272 tokens > 262144 maximum context length";
+			const error = new APICallError({
+				message,
+				url: "https://litellm.example.com/v1/chat/completions",
+				requestBodyValues: {},
+				statusCode: 500,
+				responseBody: JSON.stringify({
+					error: { message, type: "APIConnectionError" },
+				}),
+			});
+			expect(classifyProviderError(error)).toBe("context_window_exceeded");
+		});
+
+		it("classifies a plain gateway object carrying a definitive overflow under a 5xx status", () => {
+			expect(
+				classifyProviderError({
+					status: 500,
+					error: {
+						type: "APIConnectionError",
+						message:
+							"Prompt is too long: 262272 tokens > 262144 maximum context length",
+					},
+				}),
+			).toBe("context_window_exceeded");
+		});
 	});
 
 	describe("auth", () => {
@@ -208,6 +247,36 @@ describe("classifyProviderError", () => {
 					statusCode: 500,
 					message: "internal error computing context length",
 				}),
+			).toBe("unknown");
+		});
+
+		it("keeps the status veto for a 5xx whose wording does not state the overflow", () => {
+			// Only a definitive overflow (token arithmetic / "prompt is too
+			// long") out-votes the status; a server failure that merely mentions
+			// the context window stays unclassified.
+			expect(
+				classifyProviderError({
+					statusCode: 500,
+					message: "internal error computing maximum context length",
+				}),
+			).toBe("unknown");
+		});
+
+		it("keeps the 429 veto even for a definitive overflow message", () => {
+			expect(
+				classifyProviderError({
+					statusCode: 429,
+					message:
+						"Prompt is too long: 262272 tokens > 262144 maximum context length",
+				}),
+			).toBe("unknown");
+		});
+
+		it("keeps the rate-limit veto for a definitive overflow message with rate-limit wording", () => {
+			expect(
+				classifyProviderError(
+					"Prompt is too long: 262272 tokens > 262144 maximum context length (tokens per minute rate limit)",
+				),
 			).toBe("unknown");
 		});
 
@@ -465,6 +534,16 @@ describe("isRetryableProviderError", () => {
 					),
 				),
 			).toBe(false);
+		});
+
+		it("does not retry a gateway-wrapped overflow served as a 500", () => {
+			// LiteLLM serves an upstream overflow rejection as
+			// APIConnectionError/500, which the SDK would otherwise retry.
+			const message =
+				"Prompt is too long: 262272 tokens > 262144 maximum context length";
+			const error = apiCallError(500, message);
+			expect(isRetryableProviderError(error)).toBe(false);
+			expect(isRetryableBeyondSdkRetries(error)).toBe(false);
 		});
 
 		it("does not retry other client errors (404)", () => {

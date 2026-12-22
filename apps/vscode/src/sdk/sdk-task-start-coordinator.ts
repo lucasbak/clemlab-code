@@ -10,7 +10,7 @@ import { Logger } from "@/shared/services/Logger"
 import { isDirectory } from "@/utils/fs"
 import { ClineProviderRemovedError, isClineProviderRemoved, taskErrorText } from "./cline-provider-gate"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE, type ProviderFailureTelemetry } from "./provider-failure-telemetry"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { historyItemToSessionMetadata, type SdkTaskHistory } from "./sdk-task-history"
@@ -29,7 +29,7 @@ function usesClineAccountAuth(providerId: string): boolean {
 export interface SdkTaskStartCoordinatorOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
-	messages: SdkMessageCoordinator
+	messages: SdkMessageSink
 	taskHistory: SdkTaskHistory
 	sessionConfigBuilder: SdkSessionConfigBuilder
 	buildStartSessionInput: (
@@ -47,6 +47,12 @@ export interface SdkTaskStartCoordinatorOptions {
 	createHistoryItemFromSession: (sessionId: string, prompt: string, modelId?: string, cwd?: string) => HistoryItem
 	clearTask: () => Promise<void>
 	setTask: (task: TaskProxy | undefined) => void
+	/**
+	 * Called right after a task view is installed, before any session event can
+	 * arrive: the new session's runtime starts streaming and drops the previous
+	 * turn's outcome.
+	 */
+	onTaskInstalled?: (task: TaskProxy) => void
 	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
 	onCancelTask: () => Promise<void>
 	getWorkspaceRoot: () => Promise<string>
@@ -70,13 +76,21 @@ export class SdkTaskStartCoordinator {
 		files?: string[],
 		historyItem?: HistoryItem,
 		taskSettings?: Partial<Settings>,
+		/**
+		 * newTab opens the task in a new tab and leaves the focused session
+		 * running in the background. Without it the focused task is replaced,
+		 * which is what editor commands and other single-view entry points expect.
+		 */
+		options: { newTab?: boolean } = {},
 	): Promise<string | undefined> {
 		Logger.log(`[SdkController] initTask called: "${prompt?.substring(0, 50)}"`)
 		let taskSessionId: string | undefined
 		let providerId: string | undefined
 		let modelId: string | undefined
 		try {
-			await this.options.clearTask()
+			if (!options.newTab) {
+				await this.options.clearTask()
+			}
 
 			// Tracked from the mode read until the first prompt is sent, so a mode
 			// toggle in between waits for this session instead of missing it.
@@ -142,6 +156,7 @@ export class SdkTaskStartCoordinator {
 				})
 
 				const task = this.createAndSetTask(taskSessionId)
+				this.options.onTaskInstalled?.(task)
 				this.emitInitialTaskMessage(taskSessionId, prompt ?? "", images, files)
 
 				// The turn phase was already set to "streaming" (in SdkController.initTask), but the
@@ -152,7 +167,9 @@ export class SdkTaskStartCoordinator {
 					Logger.error("[SdkController] Failed to post state after emitting initial task message:", error)
 				})
 
-				const { startResult, sdkHost } = await this.options.sessions.startNewSession(startInput)
+				const { startResult, sdkHost } = await this.options.sessions.startNewSession(startInput, undefined, undefined, {
+					keepExisting: options.newTab === true,
+				})
 				if (startResult.sessionId !== taskSessionId) {
 					Logger.warn(
 						`[SdkController] SDK returned session id ${startResult.sessionId} after requested id ${taskSessionId}`,
@@ -228,7 +245,8 @@ export class SdkTaskStartCoordinator {
 				sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId),
 			})
 
-			this.createAndSetTask(startResult.sessionId)
+			const installed = this.createAndSetTask(startResult.sessionId)
+			this.options.onTaskInstalled?.(installed)
 			await this.options.postStateToWebview()
 
 			Logger.log(`[SdkController] Task resumed: ${taskId} → ${startResult.sessionId}`)

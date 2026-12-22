@@ -32,7 +32,7 @@ import { Logger } from "@/shared/services/Logger"
 import { assertClineProviderAvailable, ClineProviderRemovedError } from "./cline-provider-gate"
 import { buildCompactionMessage, parseCompactionNoticeMetadata } from "./message-translator"
 import { compactSessionMessages } from "./sdk-compaction"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
@@ -49,7 +49,7 @@ export interface SdkCompactionCoordinatorOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	rebuilds: SdkSessionRebuildScheduler
-	messages: SdkMessageCoordinator
+	messages: SdkMessageSink
 	taskHistory: SdkTaskHistory
 	sessionConfigBuilder: SdkSessionConfigBuilder
 	/** The task currently shown in the webview (may have no active session). */

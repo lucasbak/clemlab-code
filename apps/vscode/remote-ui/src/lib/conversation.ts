@@ -82,6 +82,31 @@ export interface ExtensionState {
 	autoApprovalSettings?: { actions?: AutoApprovalActionsLike }
 	/** Live subagent runs published by the extension. */
 	subagentRuns?: SubagentRunSummary[]
+	/** Open task tabs: the focused session plus every background session still live. */
+	openTasks?: OpenTaskTab[]
+}
+
+/**
+ * One open tab in the task view (`ExtensionState.openTasks`).
+ *
+ * `status` drives the tab's indicator: `running` while the session streams a
+ * turn, `needs-input` while a tool approval or ask_question waits for the user,
+ * `idle` when it is open with nothing in flight.
+ */
+export interface OpenTaskTab {
+	/** Session/task id the tab is addressed by. */
+	id: string
+	/** The first user prompt of the tab's transcript, for the tab label. */
+	title: string
+	status: "running" | "needs-input" | "idle"
+	/** True for the tab whose session the task view is showing. */
+	focused: boolean
+	/**
+	 * The host-side remote-control switch for this conversation. Always true on
+	 * a frame that reached a paired device: the bridge drops tabs that are not
+	 * shared (see src/remote/state-frame.ts).
+	 */
+	remote?: boolean
 }
 
 /** A follow-up prompt the SDK is holding for the active session (`ExtensionState.queuedPrompts`). */
@@ -367,6 +392,60 @@ export function parseJson<T>(text: string | undefined | null): T | null {
 export function parseSayTool(message: ClineMessage): ClineSayTool | null {
 	const parsed = parseJson<ClineSayTool>(message.text)
 	return parsed && typeof parsed.tool === "string" ? parsed : null
+}
+
+/** Payload of `ask: "followup"` (the SDK's ask_question tool). */
+export interface ClineAskQuestion {
+	question: string
+	options: string[]
+	selected?: string
+}
+
+/** Payload of `ask: "plan_mode_respond"` / `"act_mode_respond"`. */
+export interface ClinePlanModeResponse {
+	response: string
+	options: string[]
+	selected?: string
+}
+
+function stringOptions(value: unknown): string[] {
+	if (!Array.isArray(value)) {
+		return []
+	}
+	return value.filter((option): option is string => typeof option === "string" && option.trim().length > 0)
+}
+
+/**
+ * Decodes a question ask. The host stores `{ question, options, selected }` as
+ * JSON in `text`; legacy rows carry the question itself as plain text, so the
+ * raw string is the fallback. Rendering the raw JSON (what used to happen) put
+ * an unreadable blob in the transcript instead of the question and its buttons.
+ */
+export function parseAskQuestion(text: string | undefined): ClineAskQuestion {
+	const trimmed = text?.trim() ?? ""
+	const parsed = parseJson<{ question?: unknown; options?: unknown; selected?: unknown }>(trimmed)
+	if (parsed && typeof parsed.question === "string") {
+		return {
+			question: parsed.question,
+			options: stringOptions(parsed.options),
+			selected: typeof parsed.selected === "string" ? parsed.selected : undefined,
+		}
+	}
+	return { question: trimmed, options: [] }
+}
+
+/** Decodes a plan/act mode reply, which uses the same envelope with `response` instead of `question`. */
+export function parsePlanModeResponse(text: string | undefined): ClinePlanModeResponse {
+	const trimmed = text?.trim() ?? ""
+	const parsed = parseJson<{ response?: unknown; options?: unknown; selected?: unknown }>(trimmed)
+	if (parsed && typeof parsed.response === "string") {
+		return {
+			response: parsed.response,
+			options: stringOptions(parsed.options),
+			selected: typeof parsed.selected === "string" ? parsed.selected : undefined,
+		}
+	}
+	return { response: trimmed, options: [] }
 }
 
 export function parseApiReqInfo(message: ClineMessage): ClineApiReqInfo | null {
@@ -839,4 +918,16 @@ export function attachmentCountLabel(count: number | undefined): string | undefi
 		return undefined
 	}
 	return count === 1 ? "1 attachment" : `${count} attachments`
+}
+
+/**
+ * Whether the host has no conversation shared with remote devices.
+ *
+ * `openTasks` on a frame that reached a paired device only holds the shared
+ * conversations (src/remote/state-frame.ts drops the rest), so an empty list
+ * means nothing is shared. A host that predates the per-conversation switch
+ * omits the field altogether, which is not the same as nothing shared.
+ */
+export function hasNothingShared(state: ExtensionState | null | undefined): boolean {
+	return Array.isArray(state?.openTasks) && state.openTasks.length === 0
 }

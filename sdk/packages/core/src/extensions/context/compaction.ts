@@ -332,6 +332,15 @@ export function createContextCompactionPrepareTurn(
 		// Manual compaction and provider-confirmed overflow recovery still need
 		// a working budget, so only those modes use the default.
 		if (effectiveMode === "auto" && modelMaxInputTokens === undefined) {
+			config.logger?.debug(
+				"Skipped auto compaction: model input limit is unknown",
+				{
+					providerId: config.providerId,
+					modelId: config.modelId,
+					requestInputTokens,
+					iteration: context.iteration,
+				},
+			);
 			return undefined;
 		}
 		const rawMaxInputTokens = modelMaxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
@@ -578,6 +587,30 @@ export function createContextCompactionPrepareTurn(
 						{
 							severity: "warn",
 							...describeCompactionError(error),
+						},
+					);
+					executedStrategy = "basic";
+					result = await BUILTIN_COMPACTION_STRATEGIES.basic(builtinOptions);
+				}
+				if (!result?.messages && strategy === "agentic") {
+					// A decline — not a throw — from the agentic strategy (the
+					// summarizer returned no text, its budget was exhausted, or
+					// nothing new could be folded) must not leave a request that
+					// is already over the trigger un-compacted: the next request
+					// would be rejected by the provider and the run would stop
+					// with its raw error. Basic compaction is deterministic and
+					// needs no LLM request, so it is the safety net here exactly
+					// as it is in overflow recovery. If basic cannot shrink the
+					// transcript either, the skip is still reported below.
+					config.logger?.log(
+						"Agentic compaction declined; falling back to basic compaction",
+						{
+							severity: "warn",
+							mode: effectiveMode,
+							requestInputTokens,
+							maxInputTokens,
+							triggerTokens: requestTriggerTokens,
+							iteration: context.iteration,
 						},
 					);
 					executedStrategy = "basic";

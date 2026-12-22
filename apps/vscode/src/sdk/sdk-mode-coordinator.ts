@@ -5,8 +5,8 @@ import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
-import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
-import { nextTranscriptTs, type SdkMessageCoordinator } from "./sdk-message-coordinator"
+import type { SdkInteractionSink } from "./sdk-interaction-coordinator"
+import { nextTranscriptTs, type SdkMessageSink } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
@@ -28,8 +28,8 @@ export { ACT_MODE_CONTINUATION_PROMPT }
 export interface SdkModeCoordinatorOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
-	interactions: SdkInteractionCoordinator
-	messages: SdkMessageCoordinator
+	interactions: SdkInteractionSink
+	messages: SdkMessageSink
 	sessionConfigBuilder: SdkSessionConfigBuilder
 	getTask: () => TaskProxy | undefined
 	getWorkspaceRoot: () => Promise<string>

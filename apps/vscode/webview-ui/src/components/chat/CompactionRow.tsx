@@ -30,7 +30,11 @@ function parseCompactionInfo(text: string | undefined): ClineCompactionInfo | un
 
 /** Mirrors the CLI's formatCompactionDividerLabel wording for product consistency. */
 function formatCompactionLabel(info: ClineCompactionInfo): string {
+	const overflowRecovery = info.mode === "overflow_recovery"
 	if (info.status === "started") {
+		if (overflowRecovery) {
+			return "Compacting context to fit the model window"
+		}
 		return info.mode === "manual" ? "Compacting context" : "Auto compacting context"
 	}
 	if (info.status === "failed") {
@@ -40,9 +44,17 @@ function formatCompactionLabel(info: ClineCompactionInfo): string {
 		return "Compaction cancelled"
 	}
 	if (info.status === "skipped") {
-		return "Compaction skipped"
+		// The provider already rejected the request, so a skip here means the
+		// turn cannot continue — it must not read like a routine no-op.
+		return overflowRecovery ? "Context overflow recovery could not compact" : "Compaction skipped"
 	}
-	const parts: string[] = [info.mode === "manual" ? "Context compacted (manual)" : "Context compacted"]
+	const parts: string[] = [
+		info.mode === "manual"
+			? "Context compacted (manual)"
+			: overflowRecovery
+				? "Context compacted (overflow recovery)"
+				: "Context compacted",
+	]
 	if (typeof info.tokensBefore === "number" && typeof info.tokensAfter === "number") {
 		parts.push(`${formatTokenCount(info.tokensBefore)} → ${formatTokenCount(info.tokensAfter)} tokens`)
 	}

@@ -88,7 +88,7 @@ describe("SdkSessionEventCoordinator", () => {
 
 		await coordinator.handleSessionEvent(event)
 
-		expect(options.sessions.setRunning).toHaveBeenCalledWith(false)
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(false, "session-123")
 	})
 
 	it("posts state on turn end even when the turn-complete event carries NO messages", async () => {
@@ -151,7 +151,7 @@ describe("SdkSessionEventCoordinator", () => {
 
 		expect(clearTurnOutcome).toHaveBeenCalledOnce()
 		expect(options.beginProviderFailureTelemetryTurn).toHaveBeenCalledOnce()
-		expect(options.sessions.setRunning).toHaveBeenCalledWith(true)
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(true, "session-123")
 		expect(options.setTurnPhase).toHaveBeenCalledWith("streaming")
 		expect(options.messages.appendAndEmit).toHaveBeenCalledWith([message], event)
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
@@ -222,7 +222,7 @@ describe("SdkSessionEventCoordinator", () => {
 		await coordinator.handleSessionEvent(event)
 
 		expect(options.setTurnPhase).toHaveBeenCalledWith("awaiting_followup")
-		expect(options.sessions.setRunning).toHaveBeenCalledWith(false)
+		expect(options.sessions.setRunning).toHaveBeenCalledWith(false, "session-123")
 	})
 
 	it("updates task usage when the active session has a start result", async () => {
@@ -472,3 +472,79 @@ interface MakeCoordinatorInput {
 		}
 	}
 }
+
+describe("SdkSessionEventCoordinator — parallel sessions", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+	})
+
+	const target = () => ({
+		translator: new MessageTranslatorState(),
+		messages: { appendAndEmit: vi.fn() },
+		getTask: vi.fn(() => undefined),
+		setTurnPhase: vi.fn(),
+		getTurnPhase: vi.fn(() => "streaming" as const),
+	})
+	const liveSession = (sessionId: string) => ({
+		sessionId,
+		sdkHost: {},
+		unsubscribe: vi.fn(),
+		startResult: { sessionId },
+		isRunning: true,
+	})
+	const eventFor = (sessionId: string) =>
+		({
+			type: "agent_event",
+			payload: { sessionId, event: { type: "done", success: true } },
+		}) as unknown as CoreSessionEvent
+
+	it("applies a background session's event to that session, not the focused one", async () => {
+		const focused = target()
+		const background = target()
+		const message: ClineMessage = { ts: 7, type: "say", say: "text", text: "from tab-b" }
+		const sessions = {
+			getSession: vi.fn((sessionId: string) => liveSession(sessionId)),
+			getActiveSession: vi.fn(() => liveSession("tab-a")),
+			setRunning: vi.fn(),
+			setQueuedPromptCount: vi.fn(),
+		}
+		const coordinator = new SdkSessionEventCoordinator({
+			getSessionTarget: (sessionId: string) =>
+				sessionId === "tab-a" ? focused : sessionId === "tab-b" ? background : undefined,
+			sessions,
+			taskHistory: { updateTaskUsage: vi.fn() },
+			postStateToWebview: vi.fn().mockResolvedValue(undefined),
+			translateSessionEvent: vi.fn(() => ({ messages: [message], sessionEnded: false, turnComplete: true })),
+		} as unknown as SdkSessionEventCoordinatorOptions)
+
+		await coordinator.handleSessionEvent(eventFor("tab-b"))
+
+		expect(background.messages.appendAndEmit).toHaveBeenCalledWith([message], expect.anything())
+		expect(focused.messages.appendAndEmit).not.toHaveBeenCalled()
+		expect(background.setTurnPhase).toHaveBeenCalledWith("awaiting_followup")
+		expect(focused.setTurnPhase).not.toHaveBeenCalled()
+		expect(sessions.setRunning).toHaveBeenCalledWith(false, "tab-b")
+	})
+
+	it("drops events for a session that is no longer live", async () => {
+		const translate = vi.fn()
+		const focused = target()
+		const coordinator = new SdkSessionEventCoordinator({
+			getSessionTarget: () => focused,
+			sessions: {
+				getSession: vi.fn(() => undefined),
+				getActiveSession: vi.fn(() => liveSession("tab-a")),
+				setRunning: vi.fn(),
+				setQueuedPromptCount: vi.fn(),
+			},
+			taskHistory: { updateTaskUsage: vi.fn() },
+			postStateToWebview: vi.fn().mockResolvedValue(undefined),
+			translateSessionEvent: translate,
+		} as unknown as SdkSessionEventCoordinatorOptions)
+
+		await coordinator.handleSessionEvent(eventFor("closed-tab"))
+
+		expect(translate).not.toHaveBeenCalled()
+		expect(focused.messages.appendAndEmit).not.toHaveBeenCalled()
+	})
+})
