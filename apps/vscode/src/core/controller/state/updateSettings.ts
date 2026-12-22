@@ -156,13 +156,16 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 
 		// Update subagents setting
 		if (request.subagentsEnabled !== undefined) {
-			const wasEnabled = controller.stateManager.getGlobalSettingsKey("subagentsEnabled") ?? false
+			const wasEnabled = controller.stateManager.getGlobalSettingsKey("subagentsEnabled") ?? true
 			const isEnabled = !!request.subagentsEnabled
 			controller.stateManager.setGlobalState("subagentsEnabled", isEnabled)
 
 			// Capture telemetry when setting changes
 			if (wasEnabled !== isEnabled) {
 				telemetryService.captureSubagentToggle(isEnabled)
+				// The new value takes effect on the next message. An active turn finishes
+				// first, then its idle session is rebuilt before that message is sent.
+				controller.handleSubagentsSettingChanged(wasEnabled, isEnabled)
 			}
 		}
 

@@ -43,7 +43,7 @@ const mocks = vi.hoisted(() => {
 				apiKey: "test-key",
 			})),
 			getGlobalSettingsKey: vi.fn((key: string): boolean | undefined => {
-				if (key === "subagentsEnabled" || key === "useAutoCondense") {
+				if (key === "useAutoCondense") {
 					return false
 				}
 				return undefined
@@ -105,7 +105,7 @@ beforeEach(() => {
 		apiKey: "test-key",
 	})
 	mocks.stateManager.getGlobalSettingsKey.mockImplementation((key: string) => {
-		if (key === "subagentsEnabled" || key === "useAutoCondense") {
+		if (key === "useAutoCondense") {
 			return false
 		}
 		return undefined
@@ -443,6 +443,23 @@ describe("buildSessionConfig", () => {
 		// loaded and exposed as subagent_* tools when enableSpawnAgent is on.
 		expect(config.enableSpawnAgent).toBe(true)
 		expect(config.enableAgentTeams).toBe(false)
+	})
+
+	it("turns SDK subagent delegation off when the conversation disabled sub-agents", async () => {
+		const config = await buildSessionConfig({ cwd: "/tmp/workspace", taskSettings: { subagentsEnabled: false } })
+
+		expect(config.enableSpawnAgent).toBe(false)
+	})
+
+	it("reads sub-agent delegation from the conversation's task overlay", async () => {
+		mocks.stateManager.getGlobalSettingsKey.mockImplementation((key: string) =>
+			key === "subagentsEnabled" ? false : undefined,
+		)
+
+		const config = await buildSessionConfig({ cwd: "/tmp/workspace", taskId: "task-subagents-off" })
+
+		expect(mocks.stateManager.getTaskSetting).toHaveBeenCalledWith("task-subagents-off", "subagentsEnabled")
+		expect(config.enableSpawnAgent).toBe(false)
 	})
 
 	it("resolves ClinePass from the shared Cline OAuth credentials", async () => {

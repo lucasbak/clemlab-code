@@ -84,6 +84,17 @@ describe("FeatureSettingsSection", () => {
 		expect(mockUpdateSetting).toHaveBeenCalledWith("hooksEnabled", true)
 	})
 
+	it("renders the Sub-agents toggle in the Agent section and reports changes", () => {
+		const { container } = render(<FeatureSettingsSection renderSectionHeader={() => null} />)
+
+		expect(container.querySelector("#agent-features")?.querySelector("#sub-agents-setting-control")).toBeTruthy()
+		expect(container.querySelector("#optional-features")?.querySelector("#sub-agents-setting-control")).toBeNull()
+
+		fireEvent.click(screen.getByRole("switch", { name: "Sub-agents" }))
+
+		expect(mockUpdateSetting).toHaveBeenCalledWith("subagentsEnabled", true)
+	})
+
 	it("calls updateSetting with showFeatureTips when toggled", () => {
 		render(<FeatureSettingsSection renderSectionHeader={() => null} />)
 

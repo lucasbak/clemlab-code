@@ -39,6 +39,13 @@ const agentFeatures: FeatureToggle[] = [
 		stateKey: "useAutoCondense",
 		settingKey: "useAutoCondense",
 	},
+	{
+		id: "sub-agents",
+		label: "Sub-agents",
+		description: "Let the agent delegate self-contained work to background sub-agents.",
+		stateKey: "subagentsEnabled",
+		settingKey: "subagentsEnabled",
+	},
 ]
 
 const editorFeatures: FeatureToggle[] = [

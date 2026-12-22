@@ -1059,6 +1059,10 @@ export class Controller {
 		this.sessionConfigChanges.handleCheckpointsSettingChanged(previous, next)
 	}
 
+	handleSubagentsSettingChanged(previous: boolean, next: boolean): void {
+		this.sessionConfigChanges.handleSubagentsSettingChanged(previous, next)
+	}
+
 	private handleSessionBecameIdle(): void {
 		this.sessionRebuilds?.sessionBecameIdle()
 	}

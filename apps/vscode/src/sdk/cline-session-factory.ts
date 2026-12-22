@@ -1094,6 +1094,9 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 	const globalUseAutoCondense = stateManager.getTaskSetting(input.taskId, "useAutoCondense") ?? true
 	const compactionStrategy = readCompactionStrategyGlobally()
 	const enableCheckpoints = stateManager.getTaskSetting(input.taskId, "enableCheckpointsSetting") ?? true
+	// Sub-agents are on by default; keep this fallback aligned with the
+	// `subagentsEnabled` default in shared/storage/state-keys.ts.
+	const subagentsEnabled = stateManager.getTaskSetting(input.taskId, "subagentsEnabled") ?? true
 	const useAutoCondense = input.taskSettings?.useAutoCondense ?? globalUseAutoCondense
 
 	// Core resolves providers against the SDK registry, which uses the SDK's
@@ -1167,7 +1170,7 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 		checkpoint: {
 			enabled: enableCheckpoints,
 		},
-		enableSpawnAgent: true,
+		enableSpawnAgent: input.taskSettings?.subagentsEnabled ?? subagentsEnabled,
 		enableAgentTeams: false,
 		...(useAutoCondense
 			? {

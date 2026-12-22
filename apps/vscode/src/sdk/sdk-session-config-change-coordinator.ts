@@ -60,6 +60,18 @@ export class SdkSessionConfigChangeCoordinator {
 		})
 	}
 
+	handleSubagentsSettingChanged(previous: boolean, next: boolean): void {
+		if (previous === next) {
+			return
+		}
+		this.requestRebuild({
+			reason: "subagents",
+			description: `sub-agents ${previous ? "enabled" : "disabled"} -> ${next ? "enabled" : "disabled"}`,
+			disposeReason: "subagentsSettingChange",
+			failureMessage: "Failed to reload sub-agent settings. The change may not apply until the next task.",
+		})
+	}
+
 	private requestRebuild(details: RebuildDetails): void {
 		Logger.log(`[SdkController] Session configuration changed: ${details.description}`)
 

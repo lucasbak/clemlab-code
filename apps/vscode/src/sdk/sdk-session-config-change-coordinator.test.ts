@@ -40,6 +40,23 @@ describe("SdkSessionConfigChangeCoordinator", () => {
 		expect(options.rebuilds.request).toHaveBeenCalledWith("checkpoints", expect.any(Function))
 	})
 
+	it("schedules sub-agent setting changes behind a running turn", () => {
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession({ isRunning: true }) })
+
+		coordinator.handleSubagentsSettingChanged(true, false)
+
+		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
+		expect(options.rebuilds.request).toHaveBeenCalledWith("subagents", expect.any(Function))
+	})
+
+	it("does not rebuild when the sub-agent setting did not change", () => {
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession() })
+
+		coordinator.handleSubagentsSettingChanged(true, true)
+
+		expect(options.rebuilds.request).not.toHaveBeenCalled()
+	})
+
 	it("does not replace a newer session that reused the same session ID", async () => {
 		const activeSession = makeActiveSession()
 		const newerSession = makeActiveSession({ isRunning: true })

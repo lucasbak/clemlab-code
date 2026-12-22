@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from "vitest"
 import { refreshRemoteConfig } from "./refreshRemoteConfig"
 import { updateSettings } from "./updateSettings"
 
+vi.mock("@/services/telemetry", () => ({
+	telemetryService: {
+		captureSubagentToggle: vi.fn(),
+	},
+}))
+
 describe("SDK remote-config refresh handlers", () => {
 	it("uses the authoritative SDK path for manual refresh", async () => {
 		const sdkRefresh = vi.fn().mockResolvedValue(undefined)
@@ -79,5 +85,46 @@ describe("SDK session setting handlers", () => {
 		await updateSettings(controller as never, UpdateSettingsRequest.create({ enableCheckpointsSetting: true }))
 
 		expect(handleCheckpointsSettingChanged).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		{ storedValue: undefined, requestedValue: false, expectedPrevious: true },
+		{ storedValue: true, requestedValue: false, expectedPrevious: true },
+		{ storedValue: false, requestedValue: true, expectedPrevious: false },
+	])("rebuilds the active session when sub-agents change from $expectedPrevious to $requestedValue", async ({
+		storedValue,
+		requestedValue,
+		expectedPrevious,
+	}) => {
+		const handleSubagentsSettingChanged = vi.fn()
+		const controller = {
+			handleSubagentsSettingChanged,
+			stateManager: {
+				getGlobalSettingsKey: vi.fn((key: string) => (key === "subagentsEnabled" ? storedValue : undefined)),
+				setGlobalState: vi.fn(),
+			},
+			postStateToWebview: vi.fn().mockResolvedValue(undefined),
+		}
+
+		await updateSettings(controller as never, UpdateSettingsRequest.create({ subagentsEnabled: requestedValue }))
+
+		expect(controller.stateManager.setGlobalState).toHaveBeenCalledWith("subagentsEnabled", requestedValue)
+		expect(handleSubagentsSettingChanged).toHaveBeenCalledWith(expectedPrevious, requestedValue)
+	})
+
+	it("does not rebuild when the effective sub-agents setting is unchanged", async () => {
+		const handleSubagentsSettingChanged = vi.fn()
+		const controller = {
+			handleSubagentsSettingChanged,
+			stateManager: {
+				getGlobalSettingsKey: vi.fn((key: string) => (key === "subagentsEnabled" ? false : undefined)),
+				setGlobalState: vi.fn(),
+			},
+			postStateToWebview: vi.fn().mockResolvedValue(undefined),
+		}
+
+		await updateSettings(controller as never, UpdateSettingsRequest.create({ subagentsEnabled: false }))
+
+		expect(handleSubagentsSettingChanged).not.toHaveBeenCalled()
 	})
 })

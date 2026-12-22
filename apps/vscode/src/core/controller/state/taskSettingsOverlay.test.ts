@@ -71,16 +71,16 @@ describe("StateManager — per-conversation settings overlays", () => {
 	it("keeps each tab's mode and other settings separate across focus switches", async () => {
 		stateManager.setTaskSettings("tab-a", "mode", "plan")
 		stateManager.setTaskSettings("tab-b", "mode", "act")
-		stateManager.setTaskSettings("tab-b", "subagentsEnabled", true)
+		stateManager.setTaskSettings("tab-b", "subagentsEnabled", false)
 
 		await stateManager.focusTask("tab-a")
 		expect(stateManager.getGlobalSettingsKey("mode")).toBe("plan")
-		// tab-b turned subagents on; tab-a still sees the global default.
-		expect(stateManager.getGlobalSettingsKey("subagentsEnabled")).toBe(false)
+		// tab-b turned sub-agents off; tab-a still sees the global default (on).
+		expect(stateManager.getGlobalSettingsKey("subagentsEnabled")).toBe(true)
 
 		await stateManager.focusTask("tab-b")
 		expect(stateManager.getGlobalSettingsKey("mode")).toBe("act")
-		expect(stateManager.getGlobalSettingsKey("subagentsEnabled")).toBe(true)
+		expect(stateManager.getGlobalSettingsKey("subagentsEnabled")).toBe(false)
 
 		expect(stateManager.getTaskSetting("tab-a", "mode")).toBe("plan")
 	})
