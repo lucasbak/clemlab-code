@@ -24,6 +24,14 @@ export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
 							{children}
 						</a>
 					),
+					// Wide GFM tables scroll inside their own box instead of
+					// widening the transcript, which would let iOS pan the whole
+					// conversation sideways.
+					table: ({ children }) => (
+						<div className="md-table-scroll">
+							<table>{children}</table>
+						</div>
+					),
 				}}
 				remarkPlugins={[remarkGfm]}>
 				{text}

@@ -694,15 +694,24 @@ textarea:focus {
 
 .transcript {
 	flex: 1;
+	min-width: 0;
 	overflow-y: auto;
 	overflow-x: hidden;
-	-webkit-overflow-scrolling: touch;
+	/* iOS still lets a touch pan drag an overflow-x: hidden scroller sideways,
+	   and the offset sticks — every row ends up shifted off-screen. Keep the
+	   transcript a vertical-only surface. */
+	overscroll-behavior-x: none;
 }
 
 .transcript-inner {
 	/* Full width: the conversation is the page, not a centred column. */
 	width: 100%;
-	max-width: none;
+	max-width: 100%;
+	min-width: 0;
+	/* Belt and braces for the same iOS behaviour: clip (not scroll) anything
+	   wider than the column so there is no horizontal scroll range to pan
+	   into. Wide tables and code blocks scroll inside their own boxes. */
+	overflow-x: clip;
 	padding: 16px 20px 28px;
 	display: flex;
 	flex-direction: column;
@@ -788,6 +797,7 @@ textarea:focus {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
+	min-width: 0;
 }
 
 .text-row .md {
@@ -1211,6 +1221,15 @@ textarea:focus {
 }
 
 /* Markdown */
+.row .md {
+	min-width: 0;
+	max-width: 100%;
+	/* Paths, hashes and inline code must wrap rather than widen the column:
+	   a single unbreakable run makes the transcript pan sideways on iOS. */
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
 .md > :first-child {
 	margin-top: 0;
 }
@@ -1283,6 +1302,7 @@ textarea:focus {
 
 .md pre {
 	margin: 0 0 6px;
+	max-width: 100%;
 	overflow-x: auto;
 	background: var(--code-bg);
 	border: 1px solid var(--border);
@@ -1305,12 +1325,22 @@ textarea:focus {
 	color: var(--text-soft);
 }
 
+/* Tables scroll inside their own box, never the transcript. The scroll
+   container is a plain block wrapper: `display: block` on the <table> itself
+   is not enough in WebKit, where the table still reports its max-content
+   width to the parent. */
+.md-table-scroll {
+	margin: 0 0 8px;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
 .md table {
 	border-collapse: collapse;
-	margin: 0 0 8px;
+	margin: 0;
 	font-size: 12.5px;
-	display: block;
-	overflow-x: auto;
+	width: max-content;
+	min-width: 100%;
 }
 
 .md th,

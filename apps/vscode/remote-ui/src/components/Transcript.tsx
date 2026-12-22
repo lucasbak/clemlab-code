@@ -132,6 +132,10 @@ export function Transcript({ messages, pendingAskTs, running, actions }: Transcr
 		if (!element) {
 			return
 		}
+		// Only ever scroll vertically. iOS lets a touch pan drag an
+		// overflow-x: hidden scroller sideways and keeps the offset, which
+		// shifts every row off-screen; pin the horizontal offset back to 0.
+		element.scrollLeft = 0
 		element.scrollTo({ top: element.scrollHeight, behavior: smooth ? "smooth" : "auto" })
 	}, [])
 
@@ -139,6 +143,9 @@ export function Transcript({ messages, pendingAskTs, running, actions }: Transcr
 		const element = scrollRef.current
 		if (!element) {
 			return
+		}
+		if (element.scrollLeft !== 0) {
+			element.scrollLeft = 0
 		}
 		const near = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_BOTTOM_PX
 		setAtBottom(near)
