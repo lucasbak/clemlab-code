@@ -8,13 +8,13 @@ import { GitBranch } from "lucide-react"
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import RunningCloudTasks from "@/components/cloud/RunningCloudTasks"
 import { TaskTargetPanel } from "@/components/cloud/TaskTargetPanel"
-import BannerCarousel from "@/components/common/BannerCarousel"
 import WhatsNewModal from "@/components/common/WhatsNewModal"
 import HistoryPreview from "@/components/history/HistoryPreview"
 import { useApiConfigurationHandlers } from "@/components/settings/utils/useApiConfigurationHandlers"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import HomeHeader from "@/components/welcome/HomeHeader"
 import { SuggestedTasks } from "@/components/welcome/SuggestedTasks"
+import { WelcomePromo } from "@/components/welcome/WelcomePromo"
 import CreateWorktreeModal from "@/components/worktrees/CreateWorktreeModal"
 import { useClineAuth } from "@/context/ClineAuthContext"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -305,68 +305,78 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 				version={version}
 				welcomeBanners={visibleWelcomeBanners}
 			/>
-			<div className="overflow-y-auto flex flex-col pb-2.5">
-				<HomeHeader shouldShowQuickWins={shouldShowQuickWins} />
-				{!showWhatsNewModal && (
-					<>
-						<BannerCarousel banners={activeBanners} />
-						{cloudSessionsEnabled && <RunningCloudTasks />}
-						{!shouldShowQuickWins && taskHistory.length > 0 && <HistoryPreview showHistoryView={showHistoryView} />}
-						{/* Quick launch worktree button */}
-						{isGitRepo && worktreesEnabled?.featureFlag && worktreesEnabled?.user && (
-							<div className="flex flex-col items-center gap-3 mt-2 mb-4 px-5">
-								{/* TODO: Re-enable once worktree creation is stable
-								<Tooltip>
-									<TooltipTrigger asChild>
-										<button
-											className="flex items-center gap-2 px-4 py-2 rounded-full border border-[var(--vscode-foreground)]/30 text-[var(--vscode-foreground)] bg-transparent hover:bg-[var(--vscode-list-hoverBackground)] active:opacity-80 text-sm font-medium cursor-pointer"
-											onClick={() => setShowCreateWorktreeModal(true)}
-											type="button">
-											<span className="codicon codicon-empty-window"></span>
-											New Worktree Window
-										</button>
-									</TooltipTrigger>
-									<TooltipContent side="top">
-										Create a new git worktree and open it in a separate window. Great for running parallel
-										Cline tasks.
-									</TooltipContent>
-								</Tooltip>
-								*/}
-								{currentWorktree && (
+			<div className="flex-1 min-h-0 overflow-y-auto flex flex-col px-6 py-8">
+				{/* Centred hero: masthead, recent sessions, announcements. `my-auto` centres
+				    it while there is room and still scrolls from the top when there is not. */}
+				<div className="w-full max-w-[26rem] mx-auto my-auto flex flex-col">
+					<HomeHeader shouldShowQuickWins={shouldShowQuickWins} />
+					{!showWhatsNewModal && (
+						<>
+							{!shouldShowQuickWins && taskHistory.length > 0 && (
+								<HistoryPreview showHistoryView={showHistoryView} />
+							)}
+							<WelcomePromo banners={activeBanners} />
+							{cloudSessionsEnabled && (
+								<div className="mt-4">
+									<RunningCloudTasks />
+								</div>
+							)}
+							{/* Quick launch worktree button */}
+							{isGitRepo && worktreesEnabled?.featureFlag && worktreesEnabled?.user && (
+								<div className="flex flex-col items-center gap-3 mt-4 px-5">
+									{/* TODO: Re-enable once worktree creation is stable
 									<Tooltip>
 										<TooltipTrigger asChild>
 											<button
-												className="flex flex-col items-center gap-0.5 text-xs text-[var(--vscode-descriptionForeground)] hover:text-[var(--vscode-foreground)] cursor-pointer bg-transparent border-none p-1 rounded"
-												onClick={handleWorktreeClick}
+												className="flex items-center gap-2 px-4 py-2 rounded-full border border-[var(--vscode-foreground)]/30 text-[var(--vscode-foreground)] bg-transparent hover:bg-[var(--vscode-list-hoverBackground)] active:opacity-80 text-sm font-medium cursor-pointer"
+												onClick={() => setShowCreateWorktreeModal(true)}
 												type="button">
-												<div className="flex items-center gap-1.5 text-xs">
-													<GitBranch className="w-3 h-3 stroke-[2.5] flex-shrink-0" />
-													<span className="break-all text-center">
-														<span className="font-semibold">Current:</span>{" "}
-														{currentWorktree.branch || "detached HEAD"}
-													</span>
-												</div>
-												<span className="break-all text-center max-w-[300px]">
-													{currentWorktree.path}
-												</span>
+												<span className="codicon codicon-empty-window"></span>
+												New Worktree Window
 											</button>
 										</TooltipTrigger>
-										<TooltipContent side="bottom">
-											View and manage git worktrees. Great for running parallel Cline tasks.
+										<TooltipContent side="top">
+											Create a new git worktree and open it in a separate window. Great for running parallel
+											Cline tasks.
 										</TooltipContent>
 									</Tooltip>
-								)}
-							</div>
-						)}
-					</>
+									*/}
+									{currentWorktree && (
+										<Tooltip>
+											<TooltipTrigger asChild>
+												<button
+													className="flex flex-col items-center gap-0.5 text-xs text-description hover:text-foreground cursor-pointer bg-transparent border-none p-1 rounded"
+													onClick={handleWorktreeClick}
+													type="button">
+													<div className="flex items-center gap-1.5 text-xs">
+														<GitBranch className="w-3 h-3 stroke-[2.5] flex-shrink-0" />
+														<span className="break-all text-center">
+															<span className="font-semibold">Current:</span>{" "}
+															{currentWorktree.branch || "detached HEAD"}
+														</span>
+													</div>
+													<span className="break-all text-center max-w-[300px]">
+														{currentWorktree.path}
+													</span>
+												</button>
+											</TooltipTrigger>
+											<TooltipContent side="bottom">
+												View and manage git worktrees. Great for running parallel Cline tasks.
+											</TooltipContent>
+										</Tooltip>
+									)}
+								</div>
+							)}
+						</>
+					)}
+				</div>
+				<SuggestedTasks shouldShowQuickWins={shouldShowQuickWins} />
+				{cloudSessionsEnabled && isVisible && (
+					<div className="mt-auto pt-2">
+						<TaskTargetPanel />
+					</div>
 				)}
 			</div>
-			<SuggestedTasks shouldShowQuickWins={shouldShowQuickWins} />
-			{cloudSessionsEnabled && isVisible && (
-				<div className="mt-auto pt-2">
-					<TaskTargetPanel />
-				</div>
-			)}
 
 			{/* Quick launch worktree modal */}
 			<CreateWorktreeModal

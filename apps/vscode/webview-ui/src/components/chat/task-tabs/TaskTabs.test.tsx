@@ -21,10 +21,21 @@ function renderTabs(overrides: Partial<React.ComponentProps<typeof TaskTabs>> = 
 }
 
 describe("TaskTabs", () => {
-	it("renders nothing when no task is open", () => {
-		const { container } = render(<TaskTabs onClose={vi.fn()} onFocus={vi.fn()} onNewTab={vi.fn()} tabs={[]} />)
+	it("keeps the strip and its plus button on screen when no task is open", () => {
+		const handlers = {
+			onFocus: vi.fn(),
+			onClose: vi.fn(),
+			onNewTab: vi.fn(),
+		}
+		render(<TaskTabs tabs={[]} {...handlers} />)
 
-		expect(container.firstChild).toBeNull()
+		// The welcome screen has no session yet, so the strip is the only place
+		// to open a second conversation — it must not collapse to nothing.
+		expect(screen.queryAllByRole("tab")).toHaveLength(0)
+		expect(screen.getByRole("tablist", { name: "Open tasks" })).toBeTruthy()
+
+		fireEvent.click(screen.getByRole("button", { name: "New tab" }))
+		expect(handlers.onNewTab).toHaveBeenCalledTimes(1)
 	})
 
 	it("marks the focused tab as selected and shows each tab's status", () => {

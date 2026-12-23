@@ -32,12 +32,12 @@ const STATUS_LABEL: Record<OpenTaskTab["status"], string> = {
  * The task view's tab bar: one tab per live session. Background tabs keep
  * running while another tab is shown, so each tab carries its own status dot;
  * a tab whose session already ended is reopened from history when clicked.
+ *
+ * The bar is always on screen — including on the welcome screen, where the
+ * `+` is the only way to open a second conversation — the same always-visible
+ * strip the paired remote UI and the Claude Code panel show.
  */
 export const TaskTabs: React.FC<TaskTabsProps> = ({ tabs, onFocus, onClose, onNewTab, draftTabOpen = false }) => {
-	if (tabs.length === 0) {
-		return null
-	}
-
 	return (
 		<div
 			aria-label="Open tasks"

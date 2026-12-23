@@ -62,3 +62,36 @@ export function formatSize(bytes?: number) {
 
 	return prettyBytes(bytes)
 }
+
+/**
+ * Compact age of a session timestamp for the welcome screen's recent-sessions
+ * list: "just now", "12m", "3h", "2d", then a locale date once it is a month
+ * old. Mirrors the paired remote UI's recents list so both surfaces read the
+ * same session the same way. `now` is injectable for tests.
+ */
+export function formatRelativeTime(ts: number, now: number = Date.now()): string {
+	if (!ts) {
+		return ""
+	}
+	const seconds = Math.max(0, Math.round((now - ts) / 1000))
+	if (seconds < 60) {
+		return "just now"
+	}
+	const minutes = Math.round(seconds / 60)
+	if (minutes < 60) {
+		return `${minutes}m`
+	}
+	const hours = Math.round(minutes / 60)
+	if (hours < 24) {
+		return `${hours}h`
+	}
+	const days = Math.round(hours / 24)
+	if (days < 30) {
+		return `${days}d`
+	}
+	try {
+		return new Date(ts).toLocaleDateString()
+	} catch {
+		return ""
+	}
+}

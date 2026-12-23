@@ -22,11 +22,12 @@ const STATUS_LABEL: Record<OpenTaskTab["status"], string> = {
  * Open task tabs. Mirrors the VS Code webview's tab bar: background tabs keep
  * running while another tab is shown, so each tab carries its own status dot;
  * a tab whose session already ended is reopened from history when clicked.
+ *
+ * The strip stays on screen even with no shared conversation, so `+` is always
+ * there to start a new one — the same always-visible strip the VS Code webview
+ * now shows.
  */
 export function TaskTabs({ tabs, busy, draftTabOpen = false, onFocus, onClose, onNewTab }: TaskTabsProps) {
-	if (tabs.length === 0) {
-		return null
-	}
 	return (
 		<div aria-label="Open tasks" className="task-tabs" role="tablist">
 			{tabs.map((tab) => (

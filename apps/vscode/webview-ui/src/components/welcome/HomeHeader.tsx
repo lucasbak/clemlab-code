@@ -1,16 +1,18 @@
 import { EmptyRequest } from "@shared/proto/cline/common"
-import ClineLogoSanta from "@/assets/ClineLogoSanta"
-import ClineLogoVariable from "@/assets/ClineLogoVariable"
-import { useExtensionState } from "@/context/ExtensionStateContext"
+import ClemlabMark from "@/assets/ClemlabMark"
 import { UiServiceClient } from "@/services/grpc-client"
 
 interface HomeHeaderProps {
 	shouldShowQuickWins?: boolean
 }
 
+/**
+ * The welcome screen's masthead: the Clemlab mark beside the product name,
+ * centred over the recent-sessions list. Sized like the paired remote UI's
+ * empty state so both surfaces read as the same app — a small mark and a
+ * wordmark instead of the old full-bleed logo and "What can I do for you?".
+ */
 const HomeHeader = ({ shouldShowQuickWins = false }: HomeHeaderProps) => {
-	const { environment } = useExtensionState()
-
 	const handleTakeATour = async () => {
 		try {
 			await UiServiceClient.openWalkthrough(EmptyRequest.create())
@@ -19,28 +21,20 @@ const HomeHeader = ({ shouldShowQuickWins = false }: HomeHeaderProps) => {
 		}
 	}
 
-	const isDecember = new Date().getMonth() === 11 // 11 = December (0-indexed)
-	const LogoComponent = isDecember ? ClineLogoSanta : ClineLogoVariable
-	const headingText = "What can I do for you?"
-
 	return (
-		<div className="flex flex-col items-center mb-5">
-			<div className="my-7">
-				<LogoComponent className="size-20" environment={environment} />
-			</div>
-			<div className="text-center flex items-center justify-center px-4">
-				<h1 className="m-0 font-bold">{headingText}</h1>
+		<div className="flex flex-col items-center mb-7">
+			<div className="flex items-center gap-2.5 text-foreground">
+				<ClemlabMark className="size-8 shrink-0 text-brand" data-testid="welcome-mark" />
+				<span className="text-[26px] font-semibold leading-none tracking-tight">Clemlab Code</span>
 			</div>
 			{shouldShowQuickWins && (
-				<div className="mt-4">
-					<button
-						className="flex items-center gap-2 px-4 py-2 rounded-full border border-border-panel bg-white/2 hover:bg-list-background-hover transition-colors duration-150 ease-in-out text-code-foreground text-sm font-medium cursor-pointer"
-						onClick={handleTakeATour}
-						type="button">
-						Take a Tour
-						<span className="codicon codicon-play scale-90" />
-					</button>
-				</div>
+				<button
+					className="mt-5 flex items-center gap-2 px-4 py-1.5 rounded-full border border-border-panel bg-transparent hover:bg-list-hover transition-colors duration-150 ease-in-out text-description hover:text-foreground text-xs font-medium cursor-pointer"
+					onClick={handleTakeATour}
+					type="button">
+					Take a Tour
+					<span className="codicon codicon-play scale-90" />
+				</button>
 			)}
 		</div>
 	)
