@@ -180,25 +180,28 @@ export const BUTTON_CONFIGS: Record<string, ButtonConfig> = {
 		secondaryAction: undefined,
 	},
 
-	// Streaming/partial states - disable interaction during streaming
+	// Streaming/partial states - disable interaction during streaming.
+	// No footer Cancel button: the composer's send arrow turns into a stop
+	// button while a turn is running, and that is the single cancel surface.
 	partial: {
 		sendingDisabled: true,
 		enableButtons: true,
 		primaryText: undefined,
-		secondaryText: "Cancel",
+		secondaryText: undefined,
 		primaryAction: undefined,
-		secondaryAction: "cancel",
+		secondaryAction: undefined,
 	},
 
 	// A foreground terminal command is running (SDK path): the user can detach
-	// it and let the agent proceed with the partial output, or cancel the task.
+	// it and let the agent proceed with the partial output. Cancelling is the
+	// composer's stop button, so no Cancel button here.
 	foreground_command_running: {
 		sendingDisabled: true,
 		enableButtons: true,
 		primaryText: "Proceed While Running",
-		secondaryText: "Cancel",
+		secondaryText: undefined,
 		primaryAction: "proceed_while_running",
-		secondaryAction: "cancel",
+		secondaryAction: undefined,
 	},
 
 	// Default states
@@ -214,9 +217,9 @@ export const BUTTON_CONFIGS: Record<string, ButtonConfig> = {
 		sendingDisabled: true,
 		enableButtons: true,
 		primaryText: undefined,
-		secondaryText: "Cancel",
+		secondaryText: undefined,
 		primaryAction: undefined,
-		secondaryAction: "cancel",
+		secondaryAction: undefined,
 	},
 }
 

@@ -18,6 +18,7 @@ import { DiffView, diffSummaryText } from "./DiffView"
 import { DividerRow } from "./DividerRow"
 import { ErrorRow } from "./ErrorRow"
 import { FallbackRow } from "./FallbackRow"
+import { OutputRow } from "./OutputRow"
 import { QuestionRow } from "./QuestionRow"
 import { ReasoningRow } from "./ReasoningRow"
 import "./rows.css"
@@ -93,7 +94,7 @@ function SayRow({ message, isLast, actions, canEdit, canRestoreWorkspace, showVi
 			return <CommandRow command={command} output={output} partial={partial} />
 		}
 		case "command_output":
-			return <pre className="code row">{text}</pre>
+			return <OutputRow text={text} />
 		case "use_subagents":
 			return <SubagentPromptsRow prompts={parseSubagentPrompts(text)} />
 		case "subagent": {
@@ -205,6 +206,8 @@ function AskMessageRow({ message, pending, actions }: StepRowProps) {
 		}
 		case "use_subagents":
 			return <SubagentPromptsRow prompts={parseSubagentPrompts(text)} />
+		case "command_output":
+			return <OutputRow running={pending} text={text} />
 		case "api_req_failed":
 		case "mistake_limit_reached":
 			return <ErrorRow actions={actions} pending={pending} text={text} />

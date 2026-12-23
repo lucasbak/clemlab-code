@@ -135,6 +135,62 @@ export function parseCommandText(text: string | undefined): { command: string; o
 	return { command, output }
 }
 
+/** Leading plumbing that says nothing about what a command does. */
+const COMMAND_WRAPPERS = new Set(["timeout", "env", "nohup", "sudo", "command", "nice", "time", "cd"])
+
+const DESCRIPTION_MAX_CHARS = 64
+
+function baseName(path: string): string {
+	const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
+	return index === -1 ? path : path.slice(index + 1)
+}
+
+/**
+ * A short, readable description of a shell command for the collapsed row.
+ *
+ * The model sends only the command line (`run_commands` has no description
+ * field), and the raw line is mostly noise: an absolute `cd`, a timeout, a
+ * flag wall. Derive the label from the meaningful part instead — the last
+ * segment of the chain, minus wrappers and flags: `bunx biome lint`,
+ * `git commit`, `npm test`. The full command stays one click away.
+ */
+export function describeCommand(command: string | undefined): string {
+	const firstLine =
+		(command ?? "")
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line.length > 0)
+			?.replace(/^`+|`+$/g, "") ?? ""
+	if (!firstLine) {
+		return ""
+	}
+	const segments = firstLine
+		.split(/&&|\|\||;|\|/)
+		.map((segment) => segment.trim())
+		.filter(Boolean)
+	const segment = segments.at(-1) ?? firstLine
+	const words: string[] = []
+	for (const token of segment.split(/\s+/).filter(Boolean)) {
+		if (words.length === 0) {
+			// Leading plumbing: `FOO=bar`, `timeout 120`, `env`, `sudo`.
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || COMMAND_WRAPPERS.has(token) || /^\d+[smhd]?$/.test(token)) {
+				continue
+			}
+			words.push(baseName(token))
+			continue
+		}
+		if (token.startsWith("-") || /^[|<>]/.test(token) || token.includes("=")) {
+			break
+		}
+		words.push(token)
+		if (words.length >= 3) {
+			break
+		}
+	}
+	const label = words.length > 0 ? words.join(" ") : segment
+	return label.length > DESCRIPTION_MAX_CHARS ? `${label.slice(0, DESCRIPTION_MAX_CHARS - 1)}…` : label
+}
+
 const SEARCH_HEADER = "------- SEARCH"
 const REPLACE_DIVIDER = "======="
 const REPLACE_HEADER = "+++++++ REPLACE"

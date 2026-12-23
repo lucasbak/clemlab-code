@@ -101,7 +101,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 
 	if (isActionGroup(messageOrGroup)) {
 		return (
-			<div className="cline-rows" data-message-ts={messageOrGroup[0]?.ts}>
+			<div className="cline-rows px-3.5" data-message-ts={messageOrGroup[0]?.ts}>
 				<ActionGroupRow group={messageOrGroup} />
 			</div>
 		)
@@ -110,7 +110,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	const message = messageOrGroup as ClineMessage
 
 	return (
-		<div className="cline-rows" data-message-ts={message.ts}>
+		<div className="cline-rows px-3.5" data-message-ts={message.ts}>
 			<StepRow
 				actions={actions}
 				canEdit={!currentCloudTask}

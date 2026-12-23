@@ -197,3 +197,37 @@ describe("ChatTextArea image attachments vs. model capability", () => {
 		expect(screen.queryByTestId("images-unsupported-notice")).not.toBeInTheDocument()
 	})
 })
+
+describe("ChatTextArea stop button", () => {
+	it("turns the send arrow into a stop button while a turn is running", () => {
+		const onCancel = vi.fn()
+		render(
+			<ChatTextArea
+				activeQuote={null}
+				inputValue=""
+				onCancel={onCancel}
+				onSelectFilesAndImages={vi.fn()}
+				onSend={vi.fn()}
+				placeholderText="Type a message"
+				selectedFiles={[]}
+				selectedImages={[]}
+				sendingDisabled={true}
+				setInputValue={vi.fn()}
+				setSelectedFiles={vi.fn()}
+				setSelectedImages={vi.fn()}
+				shouldDisableFilesAndImages={false}
+			/>,
+		)
+
+		// The composer is the single cancel surface: no arrow while running.
+		expect(screen.queryByTestId("send-button")).not.toBeInTheDocument()
+		fireEvent.click(screen.getByTestId("stop-button"))
+		expect(onCancel).toHaveBeenCalledTimes(1)
+	})
+
+	it("keeps the send arrow when no turn is running", () => {
+		renderTextArea()
+		expect(screen.getByTestId("send-button")).toBeInTheDocument()
+		expect(screen.queryByTestId("stop-button")).not.toBeInTheDocument()
+	})
+})

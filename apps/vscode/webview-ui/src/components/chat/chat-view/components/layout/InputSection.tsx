@@ -57,6 +57,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
 		legacyTaskRunning
 	const cloudSelectedForNewTask =
 		(newTaskDraft || clineMessages.length === 0) && !!cloudSessionsEnabled && cloudTaskTarget?.target === "cloud"
+	// A turn is in flight: the composer's send arrow becomes the stop button.
+	// This is the only cancel surface — the footer carries no Cancel button.
+	const taskRunning = turnState ? turnState.phase === "streaming" : legacyTaskRunning
 	// The task-target panel above the composer shows what is still missing.
 	const cloudTargetIncomplete = cloudSelectedForNewTask && !isCloudTargetReady(cloudTaskTarget)
 	// Local file paths cannot be read from a cloud sandbox. Refuse the send
@@ -91,6 +94,13 @@ export const InputSection: React.FC<InputSectionProps> = ({
 				activeQuote={activeQuote}
 				inputValue={inputValue}
 				newTaskDraft={newTaskDraft}
+				onCancel={
+					taskRunning
+						? () => {
+								void messageHandlers.executeButtonAction({ type: "cancel" })
+							}
+						: undefined
+				}
 				onFocusChange={handleFocusChange}
 				onHeightChange={() => {
 					if (isAtBottom) {

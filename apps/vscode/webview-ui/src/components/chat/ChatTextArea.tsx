@@ -6,7 +6,7 @@ import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state
 import { type SlashCommand } from "@shared/slashCommands"
 import { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
-import { ArrowUpIcon, AtSignIcon, PlusIcon, TriangleAlertIcon } from "lucide-react"
+import { ArrowUpIcon, AtSignIcon, PlusIcon, SquareIcon, TriangleAlertIcon } from "lucide-react"
 import type React from "react"
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import DynamicTextArea from "react-textarea-autosize"
@@ -84,6 +84,11 @@ interface ChatTextAreaProps {
 	setSelectedImages: React.Dispatch<React.SetStateAction<string[]>>
 	setSelectedFiles: React.Dispatch<React.SetStateAction<string[]>>
 	onSend: () => void
+	/**
+	 * Cancels the running turn. When provided the send arrow becomes a stop
+	 * button: the composer is the single cancel surface (no footer Cancel).
+	 */
+	onCancel?: () => void
 	onSelectFilesAndImages: () => void
 	shouldDisableFilesAndImages: boolean
 	/**
@@ -217,6 +222,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			setSelectedImages,
 			setSelectedFiles,
 			onSend,
+			onCancel,
 			onSelectFilesAndImages,
 			shouldDisableFilesAndImages,
 			newTaskDraft = false,
@@ -1584,12 +1590,12 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							cursor: "text",
 							flex: 1,
 							zIndex: 1,
+							// The composer card already frames the input (the crimson
+							// border); a focus ring around the bare textarea inside it
+							// read as a second, blue border. Only the drag-over hint
+							// still draws an outline.
 							outline:
-								isDraggingOver && !showUnsupportedFileError // Only show drag outline if not showing error
-									? "2px dashed var(--vscode-focusBorder)"
-									: isTextAreaFocused
-										? `1px solid ${mode === "plan" ? PLAN_MODE_COLOR : "var(--vscode-focusBorder)"}`
-										: "none",
+								isDraggingOver && !showUnsupportedFileError ? "2px dashed var(--vscode-focusBorder)" : "none",
 							outlineOffset: isDraggingOver && !showUnsupportedFileError ? "1px" : "0px", // Add offset for drag-over outline
 						}}
 						value={inputValue}
@@ -1623,25 +1629,37 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						className="absolute flex items-end bottom-4.5 right-5 z-10 h-8 text-xs"
 						style={{ height: textAreaBaseHeight }}>
 						<div className="flex flex-row items-center">
-							<button
-								aria-label="Send message"
-								className={cn(
-									"flex items-center justify-center size-7 rounded-[9px] border-0 p-0 transition-colors",
-									sendingDisabled
-										? "bg-muted text-description cursor-not-allowed opacity-60"
-										: "bg-brand text-brand-foreground cursor-pointer hover:opacity-90",
-								)}
-								data-testid="send-button"
-								disabled={sendingDisabled}
-								onClick={() => {
-									if (!sendingDisabled) {
-										onSend()
-									}
-								}}
-								title="Send message"
-								type="button">
-								<ArrowUpIcon size={14} strokeWidth={2.5} />
-							</button>
+							{onCancel ? (
+								<button
+									aria-label="Stop task"
+									className="flex items-center justify-center size-7 rounded-[9px] border-0 p-0 transition-colors bg-brand text-brand-foreground cursor-pointer hover:opacity-90"
+									data-testid="stop-button"
+									onClick={onCancel}
+									title="Stop the task"
+									type="button">
+									<SquareIcon fill="currentColor" size={11} strokeWidth={0} />
+								</button>
+							) : (
+								<button
+									aria-label="Send message"
+									className={cn(
+										"flex items-center justify-center size-7 rounded-[9px] border-0 p-0 transition-colors",
+										sendingDisabled
+											? "bg-muted text-description cursor-not-allowed opacity-60"
+											: "bg-brand text-brand-foreground cursor-pointer hover:opacity-90",
+									)}
+									data-testid="send-button"
+									disabled={sendingDisabled}
+									onClick={() => {
+										if (!sendingDisabled) {
+											onSend()
+										}
+									}}
+									title="Send message"
+									type="button">
+									<ArrowUpIcon size={14} strokeWidth={2.5} />
+								</button>
+							)}
 						</div>
 					</div>
 				</div>

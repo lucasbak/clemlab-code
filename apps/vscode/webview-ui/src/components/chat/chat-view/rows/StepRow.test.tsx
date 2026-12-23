@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import { parseCommandText, parseDiff, parseSubagentPrompts, parseSubagentStatus } from "./conversation"
+import { describeCommand, parseCommandText, parseDiff, parseSubagentPrompts, parseSubagentStatus } from "./conversation"
 import { groupActionRuns, isActionGroup, summarizeActions } from "./grouping"
 import { StepRow } from "./StepRow"
 
@@ -11,6 +11,17 @@ describe("step row parsers", () => {
 			output: "1 passing",
 		})
 		expect(parseCommandText("git status")).toEqual({ command: "git status", output: "" })
+	})
+
+	it("derives a short command description without the cd/timeout noise", () => {
+		expect(
+			describeCommand("cd /home/lbakalian/clemlab-code && timeout 120 bunx biome lint --max-diagnostics=200 webview-ui"),
+		).toBe("bunx biome lint")
+		expect(describeCommand("git commit -q -m 'msg'")).toBe("git commit")
+		expect(describeCommand("npm test")).toBe("npm test")
+		expect(describeCommand("FOO=bar ./node_modules/.bin/vitest run")).toBe("vitest run")
+		expect(describeCommand("`pwd`")).toBe("pwd")
+		expect(describeCommand("")).toBe("")
 	})
 
 	it("counts adds and removes in a SEARCH/REPLACE diff", () => {
@@ -106,6 +117,39 @@ describe("StepRow", () => {
 
 		fireEvent.click(screen.getByRole("button"))
 		expect(screen.getByText(/line one/)).toBeTruthy()
+	})
+
+	it("shows a description in the head and keeps the raw command behind the fold", () => {
+		render(
+			<StepRow
+				message={{
+					ts: 1,
+					type: "say",
+					say: "command",
+					text: "cd /home/lbakalian/clemlab-code && bunx biome lint --max-diagnostics=200 webview-ui\nOutput:\nChecked 42 files",
+				}}
+			/>,
+		)
+
+		expect(screen.getByText("bunx biome lint")).toBeTruthy()
+		expect(screen.queryByText(/cd \/home\/lbakalian/)).toBeNull()
+
+		fireEvent.click(screen.getByRole("button"))
+		expect(screen.getByText("Command")).toBeTruthy()
+		expect(screen.getByText(/cd \/home\/lbakalian/)).toBeTruthy()
+		expect(screen.getByText("Output")).toBeTruthy()
+		expect(screen.getByText(/Checked 42 files/)).toBeTruthy()
+	})
+
+	it("folds a bare command_output stream behind one line", () => {
+		render(<StepRow message={{ ts: 1, type: "say", say: "command_output", text: "webpack compiled\nwatch mode on" }} />)
+
+		expect(screen.getByText("Output")).toBeTruthy()
+		expect(screen.getByText("2 lines")).toBeTruthy()
+		expect(screen.queryByText(/webpack compiled/)).toBeNull()
+
+		fireEvent.click(screen.getByRole("button"))
+		expect(screen.getByText(/webpack compiled/)).toBeTruthy()
 	})
 
 	it("renders a file edit as Edit <path> with diff stats", () => {

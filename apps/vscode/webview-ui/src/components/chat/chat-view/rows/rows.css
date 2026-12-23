@@ -377,6 +377,28 @@
 	margin-left: 3px;
 }
 
+/* The folded details of a command row: a quiet label above the full command and
+   above the output, so the command line reads as context rather than the row. */
+.cline-rows .command-output-label {
+	display: block;
+	margin: 0 0 3px;
+	font-size: 10.5px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.cline-rows .command-output-label + .code {
+	margin-bottom: 8px;
+}
+
+.cline-rows .command-output .command-line {
+	font-family: var(--mono);
+	color: var(--text);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
 .cline-rows .command-output .link {
 	display: block;
 	margin-bottom: 4px;

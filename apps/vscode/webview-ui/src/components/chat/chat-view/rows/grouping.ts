@@ -14,7 +14,7 @@
  * summary shows the individual rows, unchanged.
  */
 import type { ClineMessage } from "@shared/ExtensionMessage"
-import { parseDiff, diffStats as parseDiffStats, parseSayTool } from "./conversation"
+import { describeCommand, parseCommandText, parseDiff, diffStats as parseDiffStats, parseSayTool } from "./conversation"
 
 export interface ActionGroupSummary {
 	commands: number
@@ -82,7 +82,8 @@ export function summarizeActions(rows: ClineMessage[]): ActionGroupSummary {
 		if (message.say === "command") {
 			commands++
 			if (message.partial) {
-				liveCommand = (message.text ?? "").split("\n")[0].replace(/^`|`$/g, "")
+				const { command } = parseCommandText(message.text)
+				liveCommand = describeCommand(command) || command.split("\n")[0].replace(/^`|`$/g, "")
 			}
 			continue
 		}
