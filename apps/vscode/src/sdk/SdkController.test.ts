@@ -817,6 +817,7 @@ describe("cancelling a provisioning cloud task", () => {
 	it("returns to the home view instead of offering Resume Task", async () => {
 		const phases: string[] = []
 		const controller = {
+			sessions: { getActiveSession: vi.fn(() => undefined) },
 			turnStateTracker: { set: (phase: string) => phases.push(phase) },
 			cloud: { cancelPendingStartFor: vi.fn(() => true) },
 			clearTask: vi.fn(async () => phases.push("cleared")),
@@ -843,6 +844,63 @@ describe("cancelling a provisioning cloud task", () => {
 
 		expect(cancelPendingStart).toHaveBeenCalledOnce()
 		expect(controller.taskControl.clearTask).toHaveBeenCalledOnce()
+	})
+})
+
+describe("cancelling a conversation that is not running", () => {
+	function makeCancelController(session: { isRunning: boolean; queuedPromptCount?: number; pending?: boolean }) {
+		const focusedSession = {
+			sessionId: "tab-a",
+			isRunning: session.isRunning,
+			queuedPromptCount: session.queuedPromptCount ?? 0,
+			sdkHost: { abort: vi.fn(async () => undefined) },
+			unsubscribe: vi.fn(),
+		}
+		return {
+			focusedSession,
+			controller: {
+				sessions: { getActiveSession: vi.fn(() => focusedSession) },
+				interactionsFor: vi.fn(() => ({ hasPendingInteraction: () => session.pending ?? false })),
+				cloud: { cancelPendingStartFor: vi.fn(() => false) },
+				turnStateTracker: { set: vi.fn() },
+				taskControl: { cancelTask: vi.fn(async () => undefined) },
+				messageTranslatorState: { subagentRegistry: { cancelRunning: vi.fn() } },
+				task: undefined,
+			},
+		}
+	}
+
+	it("ignores the Cancel instead of marking it resumable and offering Resume Task", async () => {
+		// A Cancel can arrive for a conversation with nothing to abort: the client still
+		// shows "streaming" from before the turn ended, or the user clicked twice. It must
+		// not stamp "resumable" on the idle conversation, fence the epoch for the other
+		// tabs, or append a resume_task ask for a turn that never existed.
+		const { controller } = makeCancelController({ isRunning: false })
+
+		await SdkController.prototype.cancelTask.call(controller as never)
+
+		expect(controller.turnStateTracker.set).not.toHaveBeenCalled()
+		expect(controller.taskControl.cancelTask).not.toHaveBeenCalled()
+		expect(controller.messageTranslatorState.subagentRegistry.cancelRunning).not.toHaveBeenCalled()
+	})
+
+	it("cancels the focused conversation while its turn is running", async () => {
+		const { controller } = makeCancelController({ isRunning: true })
+
+		await SdkController.prototype.cancelTask.call(controller as never)
+
+		expect(controller.turnStateTracker.set).toHaveBeenCalledWith("resumable")
+		expect(controller.taskControl.cancelTask).toHaveBeenCalledOnce()
+	})
+
+	it("cancels a conversation waiting on a queued prompt or a pending approval", async () => {
+		const queued = makeCancelController({ isRunning: false, queuedPromptCount: 1 })
+		await SdkController.prototype.cancelTask.call(queued.controller as never)
+		expect(queued.controller.taskControl.cancelTask).toHaveBeenCalledOnce()
+
+		const pending = makeCancelController({ isRunning: false, pending: true })
+		await SdkController.prototype.cancelTask.call(pending.controller as never)
+		expect(pending.controller.taskControl.cancelTask).toHaveBeenCalledOnce()
 	})
 })
 

@@ -301,6 +301,13 @@ export class Controller {
 			if (previous) {
 				this.disposeRuntime(previous)
 			}
+			if (conversationChanged) {
+				// The home view's phase comes from the idle tracker, whose seq was minted
+				// at construction. Re-stamp it for the same reason the incoming tab's is
+				// touched below: a client that keeps only the highest-seq TurnState would
+				// drop it and keep the closed conversation's phase on the home view.
+				this.idleTurnState.touch()
+			}
 			return
 		}
 		this.ensureRuntime(task)
@@ -1965,11 +1972,27 @@ export class Controller {
 	}
 
 	async cancelTask(): Promise<void> {
+		const focusedSession = this.sessions.getActiveSession()
+		// A Cancel only acts on a conversation that is actually running. One that reaches an
+		// idle conversation — a client still showing a phase from before the turn ended, or
+		// the second click after the abort landed — must not stamp "resumable" on it, fence
+		// the epoch for the other tabs, or append a resume_task ask that offers to resume a
+		// turn that never existed.
+		const hasWorkToCancel =
+			focusedSession !== undefined &&
+			(focusedSession.isRunning ||
+				focusedSession.queuedPromptCount > 0 ||
+				this.interactionsFor(focusedSession.sessionId).hasPendingInteraction())
+		const pendingCloudStart = this.cloud.cancelPendingStartFor(this.task)
+		if (!hasWorkToCancel && !pendingCloudStart) {
+			Logger.log("[SdkController] cancelTask: the focused conversation is not running; ignoring")
+			return
+		}
 		// Fence first: mark resumable and invalidate provisioning before any abort await,
 		// so straggler work cannot restore the cancelled turn's streaming state.
 		this.turnStateTracker.set("resumable")
 		this.messageTranslatorState.subagentRegistry.cancelRunning()
-		if (this.cloud.cancelPendingStartFor(this.task)) {
+		if (pendingCloudStart) {
 			// The sandbox never started and its record is being deleted, so there is
 			// nothing to resume: return to the home view instead of offering Resume Task.
 			await this.clearTask()

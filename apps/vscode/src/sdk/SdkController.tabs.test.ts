@@ -83,7 +83,7 @@ function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: s
 		},
 		postStateToWebview: vi.fn(async () => {}),
 		stateManager: { focusTask: vi.fn(async () => {}) },
-		idleTurnState: { set: vi.fn(), get: vi.fn() },
+		idleTurnState: { set: vi.fn(), get: vi.fn(), touch: vi.fn() },
 		remoteOriginatedTasks: 0,
 	})
 	return { controller, sessions }
@@ -182,6 +182,18 @@ describe("SdkController — open tabs", () => {
 
 		controller.task = tabA.task
 		expect(tabA.turnState.touch).toHaveBeenCalledTimes(1)
+	})
+
+	it("re-stamps the home view's phase when the focused conversation is closed", () => {
+		const tabA = makeRuntime("tab-a")
+		const { controller } = makeController([tabA], "tab-a")
+
+		// Closing the view hands the client the idle tracker's phase. Its seq was minted
+		// at construction, so without a touch a client that keeps only the highest-seq
+		// TurnState would drop it and keep the closed conversation's "thinking + Cancel".
+		controller.task = undefined
+
+		expect(controller.idleTurnState.touch).toHaveBeenCalledTimes(1)
 	})
 
 	it("does nothing when the tab is already focused", async () => {
