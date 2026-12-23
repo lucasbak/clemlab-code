@@ -1,56 +1,89 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
-import { memo } from "react"
+import { memo, useState } from "react"
+import { AskRow } from "./AskRow"
+import type { RowActions } from "./actions"
 import { CommandRow } from "./CommandRow"
 import {
+	type ClineSayTool,
 	type ClineSubagentUsageInfo,
+	parseApiReqInfo,
 	parseCommandText,
+	parseDiff,
 	parseJson,
 	parseSayTool,
 	parseSubagentPrompts,
 	parseSubagentStatus,
 } from "./conversation"
+import { DiffView, diffSummaryText } from "./DiffView"
 import { DividerRow } from "./DividerRow"
+import { ErrorRow } from "./ErrorRow"
 import { FallbackRow } from "./FallbackRow"
-import { SubagentPromptsRow, SubagentStatusRow, SubagentUsageRow } from "./SubagentRow"
-import { ToolRow } from "./ToolRow"
+import { QuestionRow } from "./QuestionRow"
+import { ReasoningRow } from "./ReasoningRow"
 import "./rows.css"
+import { SubagentPromptsRow, SubagentStatusRow, SubagentUsageRow } from "./SubagentRow"
+import { TextRow } from "./TextRow"
+import { ToolRow } from "./ToolRow"
+import { UserRow } from "./UserRow"
 
-/**
- * `say` kinds the step-row renderer owns — the compact "Bash  cmd  6 lines ›"
- * rows of the paired remote UI.
- *
- * Deliberately NOT ported yet: `text` / `completion_result` (quote + copy +
- * view-changes affordances), `user_feedback` (edit-and-regenerate), `error`
- * (retry), `reasoning` (the streaming/waiting loader shares its row),
- * `compaction` / `cloud_provisioning` (live progress). Those keep rendering
- * through ChatRow until they are ported, so no affordance is lost in the
- * meantime.
- */
-const STEP_ROW_SAYS = new Set([
-	"tool",
-	"command",
-	"command_output",
-	"use_subagents",
-	"subagent",
-	"subagent_usage",
-	"load_mcp_documentation",
-	"mcp_notification",
-	"hook_status",
-	"info",
-])
-
-export function isStepRowMessage(message: ClineMessage): boolean {
-	return message.type === "say" && STEP_ROW_SAYS.has(message.say ?? "")
+export interface StepRowProps {
+	message: ClineMessage
+	/** True when this message is the ask the extension is blocked on. */
+	pending?: boolean
+	/** True for the last row in the transcript. */
+	isLast?: boolean
+	actions?: RowActions
+	/** False for cloud tasks: edit-and-regenerate rebuilds a local session. */
+	canEdit?: boolean
+	/** True when a workspace checkpoint exists for this prompt (Reset code). */
+	canRestoreWorkspace?: boolean
+	/** Offer "View changes" on the completion row. */
+	showViewChanges?: boolean
 }
 
-/**
- * Renders one `say` message as a step row. Only called for messages where
- * `isStepRowMessage` is true; anything else falls back to ChatRow.
- */
-export const StepRow = memo(function StepRow({ message }: { message: ClineMessage }) {
+function baseName(path: string): string {
+	const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
+	return index === -1 ? path : path.slice(index + 1)
+}
+
+/** A diff the user edited into the conversation (`say: "user_feedback_diff"`). */
+function FeedbackDiffRow({ text }: { text: string | undefined }) {
+	const [open, setOpen] = useState(false)
+	const tool = parseJson<ClineSayTool>(text ?? "")
+	const lines = parseDiff(tool?.diff)
+	if (lines.length === 0) {
+		return <FallbackRow label="user_feedback_diff" text={text} />
+	}
+	return (
+		<div className="row tool-row">
+			<button aria-expanded={open} className="row-head" onClick={() => setOpen((value) => !value)} type="button">
+				<span className="row-verb">Edited</span>
+				{tool?.path ? <span className="row-detail mono">{baseName(tool.path)}</span> : null}
+				<span className="row-stats mono">{diffSummaryText(lines)}</span>
+				<span className="row-chevron">{open ? "⌄" : "›"}</span>
+			</button>
+			{open ? <DiffView lines={lines} /> : null}
+		</div>
+	)
+}
+
+function SayRow({ message, isLast, actions, canEdit, canRestoreWorkspace, showViewChanges }: StepRowProps) {
 	const text = message.text
 	const partial = message.partial
 	switch (message.say) {
+		case "text":
+			return <TextRow onSetQuote={actions?.onSetQuote} partial={partial} text={text} ts={message.ts} />
+		case "task":
+		case "user_feedback":
+			return (
+				<UserRow
+					canRestoreWorkspace={canRestoreWorkspace}
+					message={message}
+					messageTs={canEdit === false ? undefined : message.ts}
+				/>
+			)
+		case "reasoning":
+			return <ReasoningRow partial={partial} text={text} />
 		case "tool": {
 			const tool = parseSayTool(message)
 			return tool ? <ToolRow partial={partial} tool={tool} /> : <FallbackRow label="tool" text={text} />
@@ -71,10 +104,58 @@ export const StepRow = memo(function StepRow({ message }: { message: ClineMessag
 			const usage = parseJson<ClineSubagentUsageInfo>(text)
 			return usage ? <SubagentUsageRow usage={usage} /> : null
 		}
+		case "api_req_started":
+		case "api_req_finished": {
+			// Model-call rows are absorbed by the action run they produced; one only
+			// surfaces here when it carries a failure or a cancellation.
+			const info = parseApiReqInfo(message)
+			if (info?.streamingFailedMessage) {
+				return <ErrorRow text={JSON.stringify({ message: info.streamingFailedMessage })} />
+			}
+			if (info?.cancelReason) {
+				return <DividerRow label={`Request cancelled: ${info.cancelReason}`} tone="error" />
+			}
+			return null
+		}
+		case "completion_result":
+		case "plan_completion_result":
+			return (
+				<TextRow
+					completion
+					onSetQuote={actions?.onSetQuote}
+					partial={partial}
+					showViewChanges={isLast === true && showViewChanges === true}
+					text={text}
+					ts={message.ts}
+				/>
+			)
+		case "error":
+		case "diff_error":
+		case "clineignore_error":
+			return <ErrorRow actions={actions} text={text} />
+		case "user_feedback_diff":
+			return <FeedbackDiffRow text={text} />
 		case "load_mcp_documentation":
 			return <DividerRow label="Loading MCP documentation" />
 		case "mcp_notification":
 			return <DividerRow label={text ? `MCP notification: ${text}` : "MCP notification"} />
+		case "cloud_provisioning":
+			return <DividerRow label={text || "Provisioning cloud sandbox"} />
+		case "compaction": {
+			const info = parseJson<{
+				messagesBefore?: number
+				messagesAfter?: number
+				tokensBefore?: number
+				tokensAfter?: number
+			}>(text)
+			const label = info
+				? `Compacted · ${info.messagesBefore ?? "?"} → ${info.messagesAfter ?? "?"} messages, ${info.tokensBefore ?? "?"} → ${info.tokensAfter ?? "?"} tokens`
+				: "Conversation compacted"
+			return <DividerRow label={label} />
+		}
+		case "shell_integration_warning":
+		case "shell_integration_warning_with_suggestion":
+			return <DividerRow label="Shell integration unavailable" />
 		case "info":
 			return <DividerRow label={text || "Info"} />
 		case "hook_status": {
@@ -84,7 +165,74 @@ export const StepRow = memo(function StepRow({ message }: { message: ClineMessag
 				: (text ?? "Hook")
 			return <DividerRow label={label} />
 		}
+		case "use_mcp_server": {
+			const parsed = parseJson<{ serverName?: string; toolName?: string }>(text)
+			return <DividerRow label={parsed ? `MCP · ${parsed.serverName ?? "?"}/${parsed.toolName ?? "?"}` : "MCP tool"} />
+		}
+		case "browser_action":
+		case "browser_action_launch":
+		case "browser_action_result": {
+			const parsed = parseJson<{ action?: string }>(text)
+			return <DividerRow label={parsed?.action ? `Browser · ${parsed.action}` : "Browser action"} />
+		}
+		case "hook_output_stream":
+		case "mcp_server_request_started":
+		case "mcp_server_response":
+		case "checkpoint_created":
+		case "deleted_api_reqs":
+		case "conditional_rules_applied":
+			return null
 		default:
 			return <FallbackRow label={message.say ?? "unknown"} text={text} />
 	}
+}
+
+function AskMessageRow({ message, pending, actions }: StepRowProps) {
+	const ask = message.ask ?? "unknown"
+	const text = message.text
+	switch (ask) {
+		case "tool": {
+			const tool = parseSayTool(message)
+			return tool ? (
+				<ToolRow pending={pending} tool={tool} />
+			) : (
+				<AskRow actions={actions} ask={ask} pending={pending} text={text} />
+			)
+		}
+		case "command": {
+			const { command, output } = parseCommandText(text)
+			return <CommandRow command={command} output={output} pending={pending} />
+		}
+		case "use_subagents":
+			return <SubagentPromptsRow prompts={parseSubagentPrompts(text)} />
+		case "api_req_failed":
+		case "mistake_limit_reached":
+			return <ErrorRow actions={actions} pending={pending} text={text} />
+		case "followup":
+		case "plan_mode_respond":
+		case "act_mode_respond":
+			return <QuestionRow actions={actions} ask={ask} pending={pending} text={text} />
+		case "completion_result":
+			return (
+				<TextRow
+					onSetQuote={actions?.onSetQuote}
+					pendingHint={pending ? "Waiting for your reply" : undefined}
+					text={text}
+					ts={message.ts}
+				/>
+			)
+		default:
+			return <AskRow actions={actions} ask={ask} pending={pending} text={text} />
+	}
+}
+
+/**
+ * Renders one transcript message as a compact row (the paired remote UI's
+ * design): step rows, prose, the user bubble, errors, asks and dividers.
+ * Memoized: the transcript re-renders on every streamed partial, and re-parsing
+ * the markdown of every earlier message on each chunk is what makes a long
+ * conversation lag.
+ */
+export const StepRow = memo(function StepRow(props: StepRowProps) {
+	return props.message.type === "ask" ? <AskMessageRow {...props} /> : <SayRow {...props} />
 })

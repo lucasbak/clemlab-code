@@ -265,3 +265,94 @@ export function formatClockTime(ts: number | undefined): string {
 		return ""
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Ask payloads
+// ---------------------------------------------------------------------------
+
+/** Payload of `ask: "followup"` (the SDK's ask_question tool). */
+export interface ClineAskQuestion {
+	question: string
+	options: string[]
+	selected?: string
+}
+
+/** Payload of `ask: "plan_mode_respond"` / `"act_mode_respond"`. */
+export interface ClinePlanModeResponse {
+	response: string
+	options: string[]
+	selected?: string
+}
+
+function stringOptions(value: unknown): string[] {
+	if (!Array.isArray(value)) {
+		return []
+	}
+	return value.filter((option): option is string => typeof option === "string" && option.trim().length > 0)
+}
+
+/**
+ * Decodes a question ask. The host stores `{ question, options, selected }` as
+ * JSON in `text`; legacy rows carry the question itself as plain text, so the
+ * raw string is the fallback.
+ */
+export function parseAskQuestion(text: string | undefined): ClineAskQuestion {
+	const trimmed = text?.trim() ?? ""
+	const parsed = parseJson<{ question?: unknown; options?: unknown; selected?: unknown }>(trimmed)
+	if (parsed && typeof parsed.question === "string") {
+		return {
+			question: parsed.question,
+			options: stringOptions(parsed.options),
+			selected: typeof parsed.selected === "string" ? parsed.selected : undefined,
+		}
+	}
+	return { question: trimmed, options: [] }
+}
+
+/** Decodes a plan/act mode reply, which uses the same envelope with `response` instead of `question`. */
+export function parsePlanModeResponse(text: string | undefined): ClinePlanModeResponse {
+	const trimmed = text?.trim() ?? ""
+	const parsed = parseJson<{ response?: unknown; options?: unknown; selected?: unknown }>(trimmed)
+	if (parsed && typeof parsed.response === "string") {
+		return {
+			response: parsed.response,
+			options: stringOptions(parsed.options),
+			selected: typeof parsed.selected === "string" ? parsed.selected : undefined,
+		}
+	}
+	return { response: trimmed, options: [] }
+}
+
+export type AskActionKind = "yesno" | "text" | "resume"
+
+export interface AskActionPlan {
+	kind: AskActionKind
+	yesLabel?: string
+	noLabel?: string
+}
+
+const TEXT_ASKS = new Set(["followup", "plan_mode_respond", "act_mode_respond", "completion_result", "command_output"])
+const RESUME_ASKS = new Set(["resume_task", "resume_completed_task"])
+
+const BUTTON_LABELS: Record<string, { yesLabel: string; noLabel: string }> = {
+	command: { yesLabel: "Run command", noLabel: "Reject" },
+	tool: { yesLabel: "Approve", noLabel: "Reject" },
+	api_req_failed: { yesLabel: "Retry", noLabel: "Cancel" },
+	browser_action_launch: { yesLabel: "Allow", noLabel: "Deny" },
+	use_mcp_server: { yesLabel: "Approve", noLabel: "Reject" },
+	mistake_limit_reached: { yesLabel: "Proceed", noLabel: "Cancel" },
+	condense: { yesLabel: "Yes", noLabel: "No" },
+	summarize_task: { yesLabel: "Yes", noLabel: "No" },
+	new_task: { yesLabel: "Start new task", noLabel: "No" },
+}
+
+/** Decides which controls an ask row shows. */
+export function planForAsk(ask: string | undefined): AskActionPlan {
+	if (ask && RESUME_ASKS.has(ask)) {
+		return { kind: "resume", yesLabel: "Resume" }
+	}
+	if (!ask || TEXT_ASKS.has(ask)) {
+		return { kind: "text" }
+	}
+	return { kind: "yesno", ...(BUTTON_LABELS[ask] ?? { yesLabel: "Yes", noLabel: "No" }) }
+}

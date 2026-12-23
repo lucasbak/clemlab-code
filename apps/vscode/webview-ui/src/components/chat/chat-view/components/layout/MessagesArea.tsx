@@ -2,11 +2,11 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
-import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
+import { StepRow } from "../../rows/StepRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
 import { createMessageRenderer } from "../messages/MessageRenderer"
@@ -250,19 +250,9 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 				    already warm when the first real row arrives. */}
 				{showEmptyListLoader && (
 					<div className="absolute inset-0 overflow-hidden">
-						<ChatRow
-							inputValue={inputValue}
-							isExpanded={false}
-							isLast={true}
-							lastModifiedMessage={modifiedMessages.at(-1)}
-							message={WAITING_ROW}
-							onCancelCommand={() => messageHandlers.executeButtonAction({ type: "cancel" })}
-							onHeightChange={handleRowHeightChange}
-							onLastRowContentChange={handleLastRowContentChange}
-							onSetQuote={setActiveQuote}
-							onToggleExpand={toggleRowExpansion}
-							sendMessageFromChatRow={messageHandlers.handleSendMessage}
-						/>
+						<div className="cline-rows px-3.5 pt-2">
+							<StepRow isLast message={WAITING_ROW} />
+						</div>
 					</div>
 				)}
 				<Virtuoso

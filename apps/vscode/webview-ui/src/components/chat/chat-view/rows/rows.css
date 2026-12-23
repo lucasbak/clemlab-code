@@ -786,3 +786,203 @@
 .cline-rows .glyph.status-pending {
 	color: var(--muted);
 }
+
+/* Attachments under the user bubble, and the diff tint the group header uses. */
+.cline-rows .user-attachments {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 8px;
+}
+
+.cline-rows .user-attachment-image {
+	max-width: 160px;
+	max-height: 160px;
+	border-radius: 8px;
+	border: 1px solid var(--border);
+	object-fit: cover;
+}
+
+.cline-rows .attachment-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 260px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 4px 6px 4px 8px;
+	background: var(--bg-soft);
+	font-size: 12px;
+	color: var(--text-soft);
+}
+
+.cline-rows .attachment-chip.static {
+	padding: 3px 8px;
+	border-radius: 999px;
+}
+
+.cline-rows .attachment-icon {
+	flex: none;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.cline-rows .attachment-name {
+	min-width: 0;
+	max-width: 150px;
+}
+
+.cline-rows .ellipsis {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cline-rows .plus {
+	color: var(--ok);
+}
+
+.cline-rows .minus {
+	color: var(--danger);
+}
+
+/* Edit affordance on the user bubble: appears on hover, opens the inline editor. */
+.cline-rows .user-bubble .user-edit {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted);
+	opacity: 0;
+	transition: opacity 120ms ease;
+}
+
+.cline-rows .user-bubble:hover .user-edit,
+.cline-rows .user-bubble:focus-within .user-edit {
+	opacity: 1;
+}
+
+.cline-rows .user-bubble .user-edit:hover {
+	background: var(--panel-2);
+	color: var(--text);
+}
+
+.cline-rows .user-bubble.editing {
+	max-width: 88%;
+	width: 88%;
+	padding: 10px 12px;
+}
+
+.cline-rows .user-editor {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 100%;
+}
+
+.cline-rows .user-editor textarea {
+	width: 100%;
+	box-sizing: border-box;
+	border-radius: 6px;
+	border: 1px solid var(--border-strong);
+	background: var(--vscode-input-background, var(--panel));
+	color: var(--vscode-input-foreground, var(--text));
+	padding: 8px;
+	font-family: var(--sans);
+	font-size: 13px;
+	resize: vertical;
+}
+
+.cline-rows .user-editor-actions {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.cline-rows .user-editor-actions .btn {
+	border: 1px solid var(--border-strong);
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text);
+	padding: 4px 8px;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.cline-rows .user-editor-actions .btn.ghost {
+	border-color: transparent;
+	color: var(--muted);
+}
+
+.cline-rows .user-editor-actions .btn:hover:not(:disabled) {
+	background: var(--panel-2);
+}
+
+.cline-rows .user-editor-error {
+	font-size: 12px;
+	color: var(--danger);
+}
+
+/* "View changes" under a completed turn. */
+.cline-rows .completion-changes {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-start;
+	border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--ok);
+	padding: 4px 10px;
+	font-size: 12px;
+}
+
+.cline-rows .completion-changes:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+/* The paused / resume bar that replaces the old full-width Resume Task button. */
+.cline-rows .paused-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--bg-soft);
+	padding: 6px 8px 6px 10px;
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.cline-rows .paused-row .paused-label {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.cline-rows .paused-row .paused-hint {
+	color: var(--text-soft);
+}
+
+.cline-rows .paused-row .paused-action {
+	flex: none;
+	border: 1px solid var(--border-strong);
+	border-radius: 999px;
+	background: transparent;
+	color: var(--text);
+	padding: 3px 10px;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.cline-rows .paused-row .paused-action:hover:not(:disabled) {
+	background: var(--panel-2);
+}

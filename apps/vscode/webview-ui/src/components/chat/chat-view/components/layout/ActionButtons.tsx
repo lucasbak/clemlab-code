@@ -4,7 +4,7 @@ import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useExtensionState } from "../../../../../context/ExtensionStateContext"
-import { type ButtonActionType, getButtonConfigFromState } from "../../shared/buttonConfig"
+import { BUTTON_CONFIGS, type ButtonActionType, getButtonConfigFromState } from "../../shared/buttonConfig"
 import type { ButtonActionInvocation, ChatState, DraftSnapshot, MessageHandlers } from "../../types/chatTypes"
 
 function createActionInvocation(action: ButtonActionType, getDraftSnapshot: () => DraftSnapshot): ButtonActionInvocation {
@@ -130,6 +130,30 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	}
 
 	const opacity = canInteract || isStreaming ? 1 : 0.5
+
+	// A cancelled turn is resumable: instead of a full-width primary "Resume Task"
+	// button (which read as the only way forward) the footer shows a quiet paused
+	// bar — typing in the composer continues the conversation just as well.
+	const isPaused = turnState?.phase === "resumable" || buttonConfig === BUTTON_CONFIGS.resume_task
+	if (isPaused && primaryAction === "proceed") {
+		return (
+			<div className="cline-rows flex px-3.5" style={{ opacity }}>
+				<div className="paused-row" role="status">
+					<span className="paused-label">
+						<span className="paused-hint">Paused</span> — type below to continue
+					</span>
+					<button
+						className="paused-action"
+						disabled={!canInteract}
+						onClick={() => handleActionClick(createActionInvocation("proceed", getDraftSnapshot))}
+						title="Continue the interrupted turn"
+						type="button">
+						Resume
+					</button>
+				</div>
+			</div>
+		)
+	}
 
 	return (
 		<div className="flex px-3.5" style={{ opacity }}>

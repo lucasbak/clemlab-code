@@ -1,5 +1,6 @@
 import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { isActionGroup } from "../rows/grouping"
 import { isToolGroup } from "../utils/messageUtils"
 
 /**
@@ -78,7 +79,7 @@ export function computeIsWaitingForResponse({
 		if (groupedMessages.length === 0 || !lastVisibleMessage) {
 			return true
 		}
-		if (lastVisibleRow && isToolGroup(lastVisibleRow)) {
+		if (lastVisibleRow && (isToolGroup(lastVisibleRow) || isActionGroup(lastVisibleRow))) {
 			return true
 		}
 		return lastVisibleMessage.partial !== true
@@ -123,7 +124,7 @@ export function computeIsWaitingForResponse({
 	}
 
 	// Always show when the last rendered row is a toolgroup.
-	if (lastVisibleRow && isToolGroup(lastVisibleRow)) {
+	if (lastVisibleRow && (isToolGroup(lastVisibleRow) || isActionGroup(lastVisibleRow))) {
 		return true
 	}
 

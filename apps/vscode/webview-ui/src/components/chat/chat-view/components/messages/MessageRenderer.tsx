@@ -1,13 +1,16 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import { AskResponseRequest } from "@shared/proto/cline/task"
 import type React from "react"
 import { useMemo } from "react"
 import BrowserSessionRow from "@/components/chat/BrowserSessionRow"
-import ChatRow from "@/components/chat/ChatRow"
 import { useExtensionState } from "@/context/ExtensionStateContext"
-import { cn } from "@/lib/utils"
-import { isStepRowMessage, StepRow } from "../../rows/StepRow"
+import { TaskServiceClient } from "@/services/grpc-client"
+import { ActionGroupRow } from "../../rows/ActionGroupRow"
+import type { RowActions } from "../../rows/actions"
+import { isActionGroup } from "../../rows/grouping"
+import { StepRow } from "../../rows/StepRow"
 import type { MessageHandlers } from "../../types/chatTypes"
-import { findReasoningForApiReq, isToolGroup } from "../../utils/messageUtils"
+import { canRestoreWorkspaceFromMessage, isToolGroup } from "../../utils/messageUtils"
 import { ToolGroupRenderer } from "./ToolGroupRenderer"
 
 interface MessageRendererProps {
@@ -26,8 +29,10 @@ interface MessageRendererProps {
 }
 
 /**
- * Specialized component for rendering different message types
- * Handles browser sessions, regular messages, and checkpoint logic
+ * Renders one transcript item in the paired remote UI's design: a collapsed
+ * action run, a browser session, or one compact row. Everything else the old
+ * ChatRow rendered (prose, the user bubble, reasoning, errors, asks, dividers)
+ * is now a row too.
  */
 const MessageRenderer: React.FC<MessageRendererProps> = ({
 	index,
@@ -43,26 +48,15 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	messageHandlers,
 	footerActive,
 }) => {
-	const { mode } = useExtensionState()
+	const { enableCheckpointsSetting, currentCloudTask } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])
 
-	// Get reasoning content and response status for api_req_started messages
-	const reasoningData = useMemo(() => {
-		if (!Array.isArray(messageOrGroup) && messageOrGroup.say === "api_req_started") {
-			// Use the same message source-of-truth that `groupedMessages` is derived from.
-			return findReasoningForApiReq(messageOrGroup.ts, modifiedMessages)
-		}
-		return { reasoning: undefined, responseStarted: false }
-	}, [messageOrGroup, modifiedMessages])
-
-	// Tool group (low-stakes tools grouped together)
-	// Determine if this is the last tool group to show active items
+	// Tool group (low-stakes tools grouped together by the legacy pipeline)
 	const isLastToolGroup = useMemo(() => {
 		if (!isToolGroup(messageOrGroup)) {
 			return false
 		}
-		// Find the last tool group in groupedMessages
 		for (let i = groupedMessages.length - 1; i >= 0; i--) {
 			if (isToolGroup(groupedMessages[i])) {
 				return i === index
@@ -71,12 +65,11 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 		return false
 	}, [messageOrGroup, groupedMessages, index])
 
-	if (isToolGroup(messageOrGroup)) {
-		return <ToolGroupRenderer allMessages={modifiedMessages} isLastGroup={isLastToolGroup} messages={messageOrGroup} />
-	}
-
 	// Browser session group
-	if (Array.isArray(messageOrGroup)) {
+	if (Array.isArray(messageOrGroup) && !isActionGroup(messageOrGroup)) {
+		if (isToolGroup(messageOrGroup)) {
+			return <ToolGroupRenderer allMessages={modifiedMessages} isLastGroup={isLastToolGroup} messages={messageOrGroup} />
+		}
 		return (
 			<BrowserSessionRow
 				expandedRows={expandedRows}
@@ -91,48 +84,42 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 		)
 	}
 
-	// Step row (the paired remote UI's compact transcript row). Rows that need
-	// webview affordances the port does not cover yet keep using ChatRow.
-	if (isStepRowMessage(messageOrGroup)) {
+	if (isActionGroup(messageOrGroup)) {
 		return (
-			<div className="cline-rows" data-message-ts={messageOrGroup.ts}>
-				<StepRow message={messageOrGroup} />
+			<div className="cline-rows" data-message-ts={messageOrGroup[0]?.ts}>
+				<ActionGroupRow group={messageOrGroup} />
 			</div>
 		)
 	}
 
-	// Regular message
+	const message = messageOrGroup as ClineMessage
+	const actions: RowActions = {
+		onSetQuote: (quote) => onSetQuote(quote),
+		onReply: (text) => {
+			const suffix = inputValue?.trim() ? `: ${inputValue.trim()}` : ""
+			void TaskServiceClient.askResponse(
+				AskResponseRequest.create({ responseType: "messageResponse", text: text + suffix, images: [] }),
+			).catch((error) => console.error("Error sending option response:", error))
+		},
+	}
+
 	return (
-		<div
-			className={cn({
-				"pb-2.5": isLastMessage && !footerActive,
-			})}
-			data-message-ts={messageOrGroup.ts}>
-			<ChatRow
-				inputValue={inputValue}
-				isExpanded={expandedRows[messageOrGroup.ts] || false}
+		<div className="cline-rows" data-message-ts={message.ts}>
+			<StepRow
+				actions={actions}
+				canEdit={!currentCloudTask}
+				canRestoreWorkspace={enableCheckpointsSetting && canRestoreWorkspaceFromMessage(modifiedMessages, message.ts)}
 				isLast={isLastMessage}
-				key={messageOrGroup.ts}
-				lastModifiedMessage={modifiedMessages.at(-1)}
-				message={messageOrGroup}
-				mode={mode}
-				onCancelCommand={() => messageHandlers.executeButtonAction({ type: "cancel" })}
-				onHeightChange={onHeightChange}
-				onLastRowContentChange={onLastRowContentChange}
-				onSetQuote={onSetQuote}
-				onToggleExpand={onToggleExpand}
-				reasoningContent={reasoningData.reasoning}
-				responseStarted={reasoningData.responseStarted}
-				retryFailedRequest={messageHandlers.retryFailedRequest}
-				sendMessageFromChatRow={messageHandlers.handleSendMessage}
+				message={message}
+				showViewChanges={isLastMessage && message.partial !== true && enableCheckpointsSetting}
 			/>
 		</div>
 	)
 }
 
 /**
- * Factory function to create the itemContent callback for Virtuoso
- * This allows us to encapsulate the rendering logic while maintaining performance
+ * Factory function to create the itemContent callback for Virtuoso.
+ * This encapsulates the rendering logic while maintaining performance.
  */
 export const createMessageRenderer = (
 	groupedMessages: (ClineMessage | ClineMessage[])[],

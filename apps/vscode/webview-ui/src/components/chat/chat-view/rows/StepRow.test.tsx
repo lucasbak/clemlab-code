@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import { parseCommandText, parseDiff, parseSubagentPrompts, parseSubagentStatus } from "./conversation"
-import { isStepRowMessage, StepRow } from "./StepRow"
+import { groupActionRuns, isActionGroup, summarizeActions } from "./grouping"
+import { StepRow } from "./StepRow"
 
 describe("step row parsers", () => {
 	it("splits a combined command row into command and output", () => {
@@ -32,15 +33,64 @@ describe("step row parsers", () => {
 	})
 })
 
-describe("isStepRowMessage", () => {
-	it("claims only the ported say kinds", () => {
-		expect(isStepRowMessage({ ts: 1, type: "say", say: "command", text: "ls" })).toBe(true)
-		expect(isStepRowMessage({ ts: 1, type: "say", say: "tool", text: "{}" })).toBe(true)
-		// Asks and the rows that still carry webview affordances stay on ChatRow.
-		expect(isStepRowMessage({ ts: 1, type: "ask", ask: "command", text: "ls" })).toBe(false)
-		expect(isStepRowMessage({ ts: 1, type: "say", say: "text", text: "hello" })).toBe(false)
-		expect(isStepRowMessage({ ts: 1, type: "say", say: "reasoning", text: "hmm", partial: true })).toBe(false)
-		expect(isStepRowMessage({ ts: 1, type: "say", say: "user_feedback", text: "hi" })).toBe(false)
+describe("groupActionRuns", () => {
+	const command = (ts: number, text: string, partial?: boolean) => ({
+		ts,
+		type: "say" as const,
+		say: "command" as const,
+		text,
+		partial,
+	})
+	const prose = (ts: number) => ({ ts, type: "say" as const, say: "text" as const, text: "hi" })
+
+	it("folds a run of two or more actions into one summary group", () => {
+		const grouped = groupActionRuns([command(1, "ls"), command(2, "pwd"), prose(3)])
+		expect(grouped).toHaveLength(2)
+		expect(isActionGroup(grouped[0] as never)).toBe(true)
+		if (isActionGroup(grouped[0] as never)) {
+			expect(grouped[0]._summary.commands).toBe(2)
+			expect(grouped[0]._summary.label).toBe("ran 2 commands")
+		}
+	})
+
+	it("leaves a single action row alone", () => {
+		const grouped = groupActionRuns([prose(1), command(2, "ls")])
+		expect(grouped).toHaveLength(2)
+		expect(isActionGroup(grouped[1] as never)).toBe(false)
+	})
+
+	it("drops a command_output row that repeats the combined command row", () => {
+		const grouped = groupActionRuns([
+			command(1, "npm test\nOutput:\nok"),
+			{ ts: 2, type: "say", say: "command_output", text: "ok" },
+			prose(3),
+		])
+		expect(grouped).toHaveLength(2)
+	})
+
+	it("summarizes file edits with their diff totals", () => {
+		const summary = summarizeActions([
+			{
+				ts: 1,
+				type: "say",
+				say: "tool",
+				text: JSON.stringify({
+					tool: "editedExistingFile",
+					path: "a.ts",
+					diff: ["------- SEARCH", "old", "=======", "new", "new2", "+++++++ REPLACE"].join("\n"),
+				}),
+			},
+			{ ts: 2, type: "say", say: "command", text: "ls" },
+		])
+		expect(summary.label).toBe("Edited 1 file, ran 1 command")
+		expect(summary.adds).toBe(2)
+		expect(summary.removes).toBe(1)
+	})
+
+	it("reports a still-running command in the label inputs", () => {
+		const summary = summarizeActions([command(1, "npm test", true)])
+		expect(summary.running).toBe(true)
+		expect(summary.liveCommand).toBe("npm test")
 	})
 })
 
@@ -86,5 +136,69 @@ describe("StepRow", () => {
 
 		expect(screen.getByText("tool")).toBeTruthy()
 		expect(screen.getByText("not json")).toBeTruthy()
+	})
+})
+
+describe("prose, user and ask rows", () => {
+	it("renders assistant prose as markdown with the meta line", () => {
+		render(<StepRow message={{ ts: 1, type: "say", say: "text", text: "All **done** here" }} />)
+
+		expect(screen.getByText("done")).toBeTruthy()
+		expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy()
+	})
+
+	it("renders a completion row with the Task completed badge", () => {
+		render(<StepRow message={{ ts: 1, type: "say", say: "completion_result", text: "Finished" }} />)
+
+		expect(screen.getByText("Task completed")).toBeTruthy()
+		expect(screen.getByText("Finished")).toBeTruthy()
+	})
+
+	it("renders the user prompt as a bubble with its attachments", () => {
+		render(
+			<StepRow
+				canEdit={false}
+				message={{ ts: 1, type: "say", say: "user_feedback", text: "Fix the test", files: ["src/a.ts"] }}
+			/>,
+		)
+
+		expect(screen.getByText("Fix the test")).toBeTruthy()
+		expect(screen.getByText("a.ts")).toBeTruthy()
+		// Read-only without a timestamp: no edit affordance.
+		expect(screen.queryByRole("button", { name: /Edit and regenerate/ })).toBeNull()
+	})
+
+	it("renders a failed request as an error row with its details collapsed", () => {
+		render(<StepRow message={{ ts: 1, type: "say", say: "error", text: JSON.stringify({ message: "boom", code: 500 }) }} />)
+
+		expect(screen.getByText("Error")).toBeTruthy()
+		expect(screen.getByText("boom")).toBeTruthy()
+		expect(screen.queryByText(/500/)).toBeNull()
+
+		fireEvent.click(screen.getByRole("button"))
+		expect(screen.getByText(/500/)).toBeTruthy()
+	})
+
+	it("renders a followup ask as its question with option buttons", () => {
+		render(
+			<StepRow
+				message={{
+					ts: 1,
+					type: "ask",
+					ask: "followup",
+					text: JSON.stringify({ question: "Which file?", options: ["a.ts", "b.ts"] }),
+				}}
+			/>,
+		)
+
+		expect(screen.getByText("Which file?")).toBeTruthy()
+		expect(screen.getByRole("button", { name: "a.ts" })).toBeTruthy()
+		expect(screen.getByRole("button", { name: "b.ts" })).toBeTruthy()
+	})
+
+	it("renders a resume ask as its own row (no synthetic resume button)", () => {
+		render(<StepRow message={{ ts: 1, type: "ask", ask: "resume_task", text: "" }} />)
+
+		expect(screen.getByText("Resume the task")).toBeTruthy()
 	})
 })

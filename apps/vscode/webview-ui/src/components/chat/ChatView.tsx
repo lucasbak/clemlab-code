@@ -17,7 +17,6 @@ import {
 	ChatLayout,
 	convertHtmlToMarkdown,
 	filterVisibleMessages,
-	groupLowStakesTools,
 	groupMessages,
 	InputSection,
 	MessagesArea,
@@ -28,6 +27,7 @@ import {
 	useScrollBehavior,
 	WelcomeSection,
 } from "./chat-view"
+import { groupActionRuns } from "./chat-view/rows/grouping"
 import {
 	hasPendingMessageConfirmation,
 	isPendingResponseUnconfirmed,
@@ -376,7 +376,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	}, [modifiedMessages])
 
 	const groupedMessages = useMemo(() => {
-		return groupLowStakesTools(groupMessages(visibleMessages))
+		return groupActionRuns(groupMessages(visibleMessages))
 	}, [visibleMessages])
 
 	// Use scroll behavior hook
