@@ -151,6 +151,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.commands.registerCommand(commands.HistoryButton, () => sendHistoryButtonClickedEvent()))
 	context.subscriptions.push(vscode.commands.registerCommand(commands.AccountButton, () => sendAccountButtonClickedEvent()))
 	context.subscriptions.push(vscode.commands.registerCommand(commands.WorktreesButton, () => sendWorktreesButtonClickedEvent()))
+	// Opens the UI in an editor tab. The panel is its own view: its own conversation,
+	// its own transcript — the sidebar keeps the one it is showing.
+	context.subscriptions.push(vscode.commands.registerCommand(commands.OpenInEditorTab, () => webview.openInEditorTab()))
 
 	// Clemlab Code: opt-in remote control bridge. Off by default — nothing listens
 	// until the user runs "Clemlab Code: Remote: Arm Remote Control".

@@ -2,7 +2,7 @@
 	"name": "clemlab-code",
 	"displayName": "Clemlab Code",
 	"description": "Clemlab Code: autonomous coding agent in your IDE, with remote control from macOS/iOS.",
-	"version": "4.1.35",
+	"version": "4.1.36",
 	"icon": "assets/icons/clemlab-code.png",
 	"engines": {
 		"vscode": "^1.101.0"
@@ -256,6 +256,12 @@
 				"command": "clemlab-code.openWalkthrough",
 				"title": "Open Walkthrough",
 				"category": "Clemlab Code"
+			},
+			{
+				"command": "clemlab-code.openInEditorTab",
+				"title": "Open in New Editor Tab",
+				"category": "Clemlab Code",
+				"icon": "$(open-preview)"
 			}
 		],
 		"keybindings": [
@@ -305,6 +311,11 @@
 				{
 					"command": "clemlab-code.settingsButtonClicked",
 					"group": "navigation@6",
+					"when": "view == clemlab-code.SidebarProvider"
+				},
+				{
+					"command": "clemlab-code.openInEditorTab",
+					"group": "navigation@7",
 					"when": "view == clemlab-code.SidebarProvider"
 				}
 			],

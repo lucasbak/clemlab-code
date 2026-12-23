@@ -98,7 +98,7 @@ export enum TerminalHangStage {
  * VscodeWebviewProvider and are VS Code-only; "webview_initialized" comes from the webview's
  * mount-time initializeWebview RPC and fires on every host.
  */
-export type PanelOpenedSource = "sidebar_resolved" | "sidebar_visible" | "webview_initialized"
+export type PanelOpenedSource = "sidebar_resolved" | "sidebar_visible" | "webview_initialized" | "editor_tab"
 
 export type TelemetryMetadata = {
 	/**

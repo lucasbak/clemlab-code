@@ -8,6 +8,18 @@
 import { v4 as uuidv4 } from "uuid"
 import { PLATFORM_CONFIG } from "../config/platform.config"
 
+/**
+ * Identifies this webview window to the host. Every Clemlab Code UI — the sidebar
+ * and each editor-tab panel — gets its own id, so the host can keep one
+ * conversation focused per view. A request without one (and every paired remote
+ * device) is the default view: the host's focused task.
+ */
+const VIEW_ID: string = (() => {
+	const w = window as unknown as { __clemlabViewId?: string }
+	w.__clemlabViewId ??= uuidv4()
+	return w.__clemlabViewId
+})()
+
 export interface Callbacks<TResponse> {
 	onResponse: (response: TResponse) => void
 	onError: (error: Error) => void
@@ -52,6 +64,7 @@ export abstract class ProtoBusClient {
 					message: PLATFORM_CONFIG.encodeMessage(request, encodeRequest),
 					request_id: requestId,
 					is_streaming: false,
+					view_id: VIEW_ID,
 				},
 			})
 		})
@@ -101,6 +114,7 @@ export abstract class ProtoBusClient {
 				message: PLATFORM_CONFIG.encodeMessage(request, encodeRequest),
 				request_id: requestId,
 				is_streaming: true,
+				view_id: VIEW_ID,
 			},
 		})
 		// Return a function to cancel the stream

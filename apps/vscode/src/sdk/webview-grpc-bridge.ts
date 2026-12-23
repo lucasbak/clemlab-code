@@ -67,9 +67,11 @@ export class WebviewGrpcBridge {
 	 * clear streaming timestamps that the first translation used).
 	 */
 	private handleSessionEvent(messages: ClineMessage[], event: CoreSessionEvent): void {
-		// Push each translated message through the partial message stream
+		// Push each translated message through the partial message stream, tagged with
+		// its conversation so a view showing another conversation does not receive it.
+		const sessionId = event.payload.sessionId
 		for (const message of messages) {
-			this.pushPartialMessage(message)
+			this.pushPartialMessage(message, sessionId)
 		}
 
 		// Check if we need to push a state update based on event type.
@@ -90,10 +92,10 @@ export class WebviewGrpcBridge {
 	/**
 	 * Push a ClineMessage to the webview via the subscribeToPartialMessage stream.
 	 */
-	private async pushPartialMessage(message: ClineMessage): Promise<void> {
+	private async pushPartialMessage(message: ClineMessage, sessionId?: string): Promise<void> {
 		try {
 			const protoMessage: ProtoClineMessage = convertClineMessageToProto(message)
-			await sendPartialMessageEvent(protoMessage)
+			await sendPartialMessageEvent(protoMessage, sessionId)
 		} catch (error) {
 			Logger.error("[WebviewGrpcBridge] Failed to push partial message:", error)
 		}

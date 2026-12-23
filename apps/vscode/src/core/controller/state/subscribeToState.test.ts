@@ -142,6 +142,45 @@ describe("subscribeToState / sendStateUpdate", () => {
 		expect(telemetry.captureGrpcResponseSize).toHaveBeenCalled()
 	})
 
+	it("pushes a view-bound subscriber the snapshot of its own conversation", async () => {
+		// The default view (the sidebar, remote devices) is pushed the state handed to
+		// sendStateUpdate; a view-bound subscriber — an editor-tab panel — gets a
+		// snapshot built with the controller bound to that view, so the two views can
+		// show two different conversations at once.
+		let currentView: string | undefined
+		const controller = {
+			getStateToPostToWebview: vi.fn(async () => ({ version: currentView ?? "sidebar" })),
+			currentViewId: vi.fn(() => currentView),
+			runInView: vi.fn((viewId: string, fn: () => unknown) => {
+				const previous = currentView
+				currentView = viewId
+				const result = fn()
+				if (result && typeof (result as Promise<unknown>).then === "function") {
+					return (result as Promise<unknown>).finally(() => {
+						currentView = previous
+					})
+				}
+				currentView = previous
+				return result
+			}),
+		}
+		const sidebar = createStream()
+		const panel = createStream()
+		await subscribe(controller as never, sidebar.handler)
+		currentView = "panel-1"
+		await subscribe(controller as never, panel.handler)
+		currentView = undefined
+
+		const delivered = sendStateUpdate({ version: "sidebar" } as any)
+		await vi.advanceTimersByTimeAsync(500)
+		await delivered
+		await settle()
+
+		expect(JSON.parse(sidebar.calls.at(-1)?.payload.stateJson ?? "{}")).toEqual({ version: "sidebar" })
+		expect(JSON.parse(panel.calls.at(-1)?.payload.stateJson ?? "{}")).toEqual({ version: "panel-1" })
+		expect(controller.runInView).toHaveBeenCalledWith("panel-1", expect.any(Function))
+	})
+
 	it("coalesces 50 rapid updates into a single send carrying the newest state", async () => {
 		const controller = createController()
 		const stream = createStream()

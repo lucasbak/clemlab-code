@@ -22,20 +22,26 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	private webview?: vscode.WebviewView
 	private disposables: vscode.Disposable[] = []
 	private hasResolvedView = false
+	/** Editor-tab panels, each of them its own view (see SdkController.runInView). */
+	private readonly panels = new Set<vscode.WebviewPanel>()
+	/** While set, the HTML helpers resolve resources against this webview instead of the sidebar's. */
+	private resourceTarget?: vscode.Webview
 
 	override getWebviewUrl(path: string) {
-		if (!this.webview) {
+		const target = this.resourceTarget ?? this.webview?.webview
+		if (!target) {
 			throw new Error("Webview not initialized")
 		}
-		const uri = this.webview.webview.asWebviewUri(vscode.Uri.file(path))
+		const uri = target.asWebviewUri(vscode.Uri.file(path))
 		return uri.toString()
 	}
 
 	override getCspSource() {
-		if (!this.webview) {
+		const target = this.resourceTarget ?? this.webview?.webview
+		if (!target) {
 			throw new Error("Webview not initialized")
 		}
-		return this.webview.webview.cspSource
+		return target.cspSource
 	}
 
 	override isVisible() {
@@ -168,8 +174,10 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	 *
 	 * @param webview A reference to the extension webview
 	 */
-	async handleWebviewMessage(message: WebviewMessage) {
-		const postMessageToWebview = (response: ExtensionMessage) => this.postMessageToWebview(response)
+	async handleWebviewMessage(message: WebviewMessage, source?: vscode.Webview) {
+		// A panel's responses go back to that panel only; the sidebar's go to the sidebar.
+		const postMessageToWebview = (response: ExtensionMessage) =>
+			source ? source.postMessage(response) : this.postMessageToWebview(response)
 
 		switch (message.type) {
 			case "grpc_request": {
@@ -216,6 +224,46 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	 */
 	private async postMessageToWebview(message: ExtensionMessage): Promise<boolean | undefined> {
 		return this.webview?.webview.postMessage(message)
+	}
+
+	/**
+	 * Opens the Clemlab Code UI in an editor tab. The panel is its own view: it
+	 * shows and drives its own conversation, and the sidebar keeps its own.
+	 */
+	public async openInEditorTab(): Promise<vscode.WebviewPanel> {
+		const panel = vscode.window.createWebviewPanel("clemlab-code.editorPanel", "Clemlab Code", vscode.ViewColumn.Beside, {
+			enableScripts: true,
+			localResourceRoots: [vscode.Uri.file(HostProvider.get().extensionFsPath)],
+			retainContextWhenHidden: true,
+		})
+		panel.webview.html = this.htmlFor(panel.webview)
+		const panelDisposables: vscode.Disposable[] = []
+		panel.webview.onDidReceiveMessage(
+			(message) => {
+				void this.handleWebviewMessage(message, panel.webview)
+			},
+			null,
+			panelDisposables,
+		)
+		this.panels.add(panel)
+		panel.onDidDispose(() => {
+			this.panels.delete(panel)
+			while (panelDisposables.length) {
+				panelDisposables.pop()?.dispose()
+			}
+		})
+		telemetryService.capturePanelOpened("editor_tab")
+		return panel
+	}
+
+	/** Renders the webview HTML with its resources resolved against `webview`. */
+	private htmlFor(webview: vscode.Webview): string {
+		this.resourceTarget = webview
+		try {
+			return this.getHtmlContent()
+		} finally {
+			this.resourceTarget = undefined
+		}
 	}
 
 	/**

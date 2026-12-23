@@ -24,6 +24,12 @@ export type GrpcRequest = {
 	message: any // JSON serialized protobuf message
 	request_id: string // For correlating requests and responses
 	is_streaming: boolean // Whether this is a streaming request
+	/**
+	 * The webview window this request came from. Absent (and always absent for
+	 * paired remote devices) = the default view, which shows the host's focused
+	 * task; an editor-tab panel sends its own id and acts on its own conversation.
+	 */
+	view_id?: string
 }
 
 export type GrpcCancel = {

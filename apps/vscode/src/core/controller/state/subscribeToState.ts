@@ -11,6 +11,13 @@ import { buildStateEnvelope, StateSnapshot } from "./state-envelope"
 
 type Subscriber = {
 	stream: StreamingResponseHandler<State>
+	/**
+	 * The view this subscriber belongs to (undefined = the default view: the
+	 * sidebar and paired remote devices, which show the host's focused task).
+	 * A view-bound subscriber — an editor-tab panel — is pushed the snapshot of
+	 * the conversation its own view shows.
+	 */
+	viewId?: string
 	queue: CoalescingStream<StateSnapshot>
 	/** Rolling byte budget window (see SUBSCRIBER_BYTE_BUDGET_BYTES). */
 	windowStart: number
@@ -49,6 +56,8 @@ export const SUBSCRIBER_BYTE_BUDGET_BYTES = 4 * 1024 * 1024
 export const SUBSCRIBER_BYTE_WINDOW_MS = 10_000
 
 const subscribers = new Map<StreamingResponseHandler<State>, Subscriber>()
+/** The controller that owns the subscribers; used to build a view's own snapshot. */
+let stateController: Controller | undefined
 
 type StateUpdateListener = (state: ExtensionState) => void
 
@@ -99,8 +108,10 @@ export async function subscribeToState(
 			removeSubscriber(responseStream)
 		},
 	})
+	stateController = controller
 	const subscriber: Subscriber = {
 		stream: responseStream,
+		viewId: controller.currentViewId?.(),
 		queue,
 		windowStart: Date.now(),
 		bytesInWindow: 0,
@@ -162,7 +173,7 @@ function scheduleFlush(delayMs = MIN_INTERVAL_MS): void {
 	}
 	flushTimer = setTimeout(() => {
 		flushTimer = undefined
-		flushLatestState()
+		void flushLatestState()
 	}, delayMs)
 	flushTimer.unref?.()
 }
@@ -173,7 +184,7 @@ function resolveWaiters(waiters: Array<() => void>): void {
 	}
 }
 
-function flushLatestState(): void {
+async function flushLatestState(): Promise<void> {
 	const state = latestState
 	const waiters = flushWaiters
 	flushWaiters = []
@@ -230,6 +241,19 @@ function flushLatestState(): void {
 		}
 	}
 
+	// A view-bound subscriber (an editor-tab panel) is pushed the snapshot of the
+	// conversation its own view shows, built fresh so two views can show two
+	// conversations. The default view's snapshot is the one built above.
+	const viewSnapshots = new Map<string, StateSnapshot>()
+	for (const viewId of new Set(
+		[...subscribers.values()].flatMap((subscriber) => (subscriber.viewId ? [subscriber.viewId] : [])),
+	)) {
+		const viewSnapshot = await buildViewSnapshot(viewId)
+		if (viewSnapshot) {
+			viewSnapshots.set(viewId, viewSnapshot)
+		}
+	}
+
 	let droppedForBudget = 0
 	let coalesced = 0
 	for (const subscriber of subscribers.values()) {
@@ -253,7 +277,7 @@ function flushLatestState(): void {
 			continue
 		}
 		subscriber.bytesInWindow += sizeBytes
-		subscriber.queue.push(snapshot)
+		subscriber.queue.push((subscriber.viewId && viewSnapshots.get(subscriber.viewId)) || snapshot)
 	}
 
 	if (coalesced > 0) {
@@ -264,6 +288,25 @@ function flushLatestState(): void {
 	}
 
 	resolveWaiters(waiters)
+}
+
+/**
+ * Builds the state snapshot for one view (an editor-tab panel), with the
+ * controller bound to that view so the task, turn state, transcript and
+ * settings overlay are the conversation that view shows.
+ */
+async function buildViewSnapshot(viewId: string): Promise<StateSnapshot | undefined> {
+	const controller = stateController
+	if (!controller) {
+		return undefined
+	}
+	try {
+		const state = await controller.runInView(viewId, () => controller.getStateToPostToWebview())
+		return buildStateEnvelope(state)
+	} catch (error) {
+		Logger.error("[StateService] Error building the state of a view:", error)
+		return undefined
+	}
 }
 
 function removeSubscriber(stream: StreamingResponseHandler<State>): void {
@@ -280,6 +323,7 @@ export function resetStateSubscriptionsForTests(): void {
 		subscriber.queue.close()
 	}
 	subscribers.clear()
+	stateController = undefined
 	stateUpdateListeners.clear()
 	if (flushTimer) {
 		clearTimeout(flushTimer)

@@ -80,8 +80,10 @@ async function handleUnaryRequest(
 	try {
 		// Get the service handler from the config
 		const handler = getHandler(request.service, request.method)
-		// Handle unary request
-		const response = await handler(controller, request.message)
+		// Bind the calling view for the duration of the call: a webview sends its own
+		// view id (an editor-tab panel has one; the sidebar and remote devices do not),
+		// so the handler acts on the conversation that view is showing.
+		const response = await controller.runInView(request.view_id, () => handler(controller, request.message))
 		// Send response to the webview
 		await postMessageToWebview({
 			type: "grpc_response",
@@ -136,8 +138,12 @@ async function handleStreamingRequest(
 		// Get the service handler from the config
 		const handler = getHandler(request.service, request.method)
 
-		// Handle streaming request and pass the requestId to all streaming handlers
-		await handler(controller, request.message, responseStream, request.request_id)
+		// Handle streaming request and pass the requestId to all streaming handlers.
+		// The view binding stays in scope for the handler's synchronous registration
+		// work, which is where a subscription records which view it belongs to.
+		await controller.runInView(request.view_id, () =>
+			handler(controller, request.message, responseStream, request.request_id),
+		)
 
 		// Don't send a final message here - the stream should stay open for future updates
 		// The stream will be closed when the client disconnects or when the service explicitly ends it
