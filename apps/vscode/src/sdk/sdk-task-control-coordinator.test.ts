@@ -202,7 +202,7 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(options.clearTaskSettings.mock.invocationCallOrder[0]).toBeLessThan(options.setTask.mock.invocationCallOrder[0])
 	})
 
-	it("shows a task by creating a proxy, loading messages, and appending a fresh resume ask", async () => {
+	it("shows a task by creating a proxy and loading its messages without a resume ask", async () => {
 		const existingTask = makeTask("old-task")
 		const activeSession = makeActiveSession()
 		const sdkClineMessages: ClineMessage[] = [
@@ -228,7 +228,6 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(state.task?.messageStateHandler.getClineMessages()).toEqual([
 			{ ts: 1, type: "say", say: "task", text: "hello" },
 			{ ts: 2, type: "ask", ask: "completion_result", text: "" },
-			expect.objectContaining({ type: "ask", ask: "resume_completed_task" }),
 		])
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
@@ -285,7 +284,7 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(interactions.resolvePendingAskQuestion("late answer")).toBe(false)
 	})
 
-	it("shows a legacy task with a warning and a resume ask", async () => {
+	it("shows a legacy task with a warning and no resume ask", async () => {
 		const legacyMessages: ClineMessage[] = [{ ts: 1, type: "say", say: "task", text: "legacy task" }]
 		const { coordinator, options, state } = makeCoordinator({
 			hasHistoryItem: true,
@@ -303,8 +302,8 @@ describe("SdkTaskControlCoordinator", () => {
 				say: "text",
 				text: expect.stringContaining("legacy task"),
 			}),
-			expect.objectContaining({ type: "ask", ask: "resume_task" }),
 		])
+		expect(options.setTurnPhase).toHaveBeenCalledWith("idle")
 	})
 
 	it("does not show a task that is missing from history", async () => {
@@ -317,7 +316,7 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(options.setTurnPhase).not.toHaveBeenCalled()
 	})
 
-	it("appends a resume ask and sets the resumable phase when showing an interrupted (cancelled) task", async () => {
+	it("reopens an interrupted (cancelled) task as an idle chat, with no resume ask", async () => {
 		// History rendering appends a synthetic trailing ask:"completion_result"
 		// to every reopened conversation, so the persisted session status — not
 		// the message tail — must decide the resume affordance.
@@ -333,10 +332,10 @@ describe("SdkTaskControlCoordinator", () => {
 
 		await coordinator.showTaskWithId("task-1")
 
-		expect(state.task?.messageStateHandler.getClineMessages().at(-1)).toEqual(
-			expect.objectContaining({ type: "ask", ask: "resume_task" }),
-		)
-		expect(options.setTurnPhase).toHaveBeenCalledWith("resumable", expect.any(Number))
+		// Sending a prompt is enough to continue: the composer is live and the host
+		// rebuilds the session from history, so no Resume Task click is required.
+		expect(state.task?.messageStateHandler.getClineMessages()).toEqual(sdkClineMessages)
+		expect(options.setTurnPhase).toHaveBeenCalledWith("idle")
 	})
 
 	it("reopens a settled conversation whose session died without an outcome as an idle chat", async () => {
@@ -353,17 +352,15 @@ describe("SdkTaskControlCoordinator", () => {
 			hasHistoryItem: true,
 			clineMessages: sdkClineMessages,
 			sessionStatus: "running",
-			midTurn: false,
 		})
 
 		await coordinator.showTaskWithId("task-1")
 
-		expect(options.taskHistory.isSessionMidTurn).toHaveBeenCalledWith("task-1")
 		expect(state.task?.messageStateHandler.getClineMessages()).toEqual(sdkClineMessages)
 		expect(options.setTurnPhase).toHaveBeenCalledWith("idle")
 	})
 
-	it("keeps the resume ask when the session died mid-turn", async () => {
+	it("reopens a conversation whose session died mid-turn as an idle chat, with no resume ask", async () => {
 		const sdkClineMessages: ClineMessage[] = [
 			{ ts: 1, type: "say", say: "task", text: "hello" },
 			{ ts: 2, type: "say", say: "text", text: "half an answer" },
@@ -372,18 +369,17 @@ describe("SdkTaskControlCoordinator", () => {
 			hasHistoryItem: true,
 			clineMessages: sdkClineMessages,
 			sessionStatus: "running",
-			midTurn: true,
 		})
 
 		await coordinator.showTaskWithId("task-1")
 
-		expect(state.task?.messageStateHandler.getClineMessages().at(-1)).toEqual(
-			expect.objectContaining({ type: "ask", ask: "resume_task" }),
-		)
-		expect(options.setTurnPhase).toHaveBeenCalledWith("resumable", expect.any(Number))
+		// An interrupted turn is not a locked conversation: typing continues it, and
+		// the host rebuilds the session from history (mid-turn or not).
+		expect(state.task?.messageStateHandler.getClineMessages()).toEqual(sdkClineMessages)
+		expect(options.setTurnPhase).toHaveBeenCalledWith("idle")
 	})
 
-	it("sets the turn phase to resumable when showing a failed task", async () => {
+	it("reopens a failed task as an idle chat", async () => {
 		const sdkClineMessages: ClineMessage[] = [
 			{ ts: 1, type: "say", say: "task", text: "hello" },
 			{ ts: 2, type: "say", say: "text", text: "partial answer" },
@@ -396,7 +392,7 @@ describe("SdkTaskControlCoordinator", () => {
 
 		await coordinator.showTaskWithId("task-1")
 
-		expect(options.setTurnPhase).toHaveBeenCalledWith("resumable", expect.any(Number))
+		expect(options.setTurnPhase).toHaveBeenCalledWith("idle")
 	})
 
 	it("sets the turn phase to completed when showing a completed task", async () => {
@@ -412,9 +408,9 @@ describe("SdkTaskControlCoordinator", () => {
 
 		await coordinator.showTaskWithId("task-1")
 
-		expect(state.task?.messageStateHandler.getClineMessages().at(-1)).toEqual(
-			expect.objectContaining({ type: "ask", ask: "resume_completed_task" }),
-		)
+		// A completed conversation keeps the normal completed footer (no synthetic
+		// resume_completed_task ask), and its next prompt continues the conversation.
+		expect(state.task?.messageStateHandler.getClineMessages()).toEqual(sdkClineMessages)
 		expect(options.setTurnPhase).toHaveBeenCalledWith("completed", expect.any(Number))
 	})
 
@@ -597,7 +593,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		taskHistory: {
 			getClineMessages: vi.fn().mockResolvedValue(input.clineMessages ?? []),
 			getSessionStatus: vi.fn().mockResolvedValue(input.sessionStatus),
-			isSessionMidTurn: vi.fn().mockResolvedValue(input.midTurn ?? true),
 			isLegacyTask: vi.fn().mockResolvedValue(input.isLegacyTask ?? false),
 			findHistoryItem: vi.fn(() =>
 				input.hasHistoryItem === false
@@ -642,7 +637,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			findHistoryItem: ReturnType<typeof vi.fn>
 			getClineMessages: ReturnType<typeof vi.fn>
 			getSessionStatus: ReturnType<typeof vi.fn>
-			isSessionMidTurn: ReturnType<typeof vi.fn>
 			isLegacyTask: ReturnType<typeof vi.fn>
 		}
 		getTask: ReturnType<typeof vi.fn>
@@ -668,7 +662,6 @@ interface MakeCoordinatorInput {
 	clineMessages: ClineMessage[]
 	isLegacyTask: boolean
 	sessionStatus: string
-	midTurn: boolean
 }
 
 function makeActiveSession() {

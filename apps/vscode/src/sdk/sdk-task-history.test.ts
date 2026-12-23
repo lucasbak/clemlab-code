@@ -7,12 +7,7 @@ import type { TelemetryService } from "@/services/telemetry/TelemetryService"
 import { deleteLegacyTask, readApiConversationHistory, readTaskHistory, readUiMessages } from "./legacy-state-reader"
 import { sdkMessagesToClineMessages } from "./message-translator"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
-import {
-	type CloudHistorySource,
-	SdkTaskHistory,
-	sdkMessagesEndMidTurn,
-	sessionHistoryRecordToHistoryItem,
-} from "./sdk-task-history"
+import { type CloudHistorySource, SdkTaskHistory, sessionHistoryRecordToHistoryItem } from "./sdk-task-history"
 import type { VscodeSessionHost } from "./vscode-session-host"
 
 vi.mock("@/core/storage/disk", () => ({
@@ -1020,40 +1015,3 @@ function makeHistory(
 		startSession,
 	}
 }
-
-describe("sdkMessagesEndMidTurn", () => {
-	it("treats a conversation ending on assistant text as settled", () => {
-		expect(
-			sdkMessagesEndMidTurn([
-				{ role: "user", content: "hi" },
-				{ role: "assistant", content: [{ type: "text", text: "done" }] },
-			] as never),
-		).toBe(false)
-	})
-
-	it("treats a trailing user turn as mid-turn", () => {
-		expect(sdkMessagesEndMidTurn([{ role: "user", content: "hi" }] as never)).toBe(true)
-	})
-
-	it("treats an unanswered tool_use as mid-turn", () => {
-		expect(
-			sdkMessagesEndMidTurn([
-				{ role: "user", content: "run it" },
-				{ role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "run_commands", input: {} }] },
-			] as never),
-		).toBe(true)
-	})
-
-	it("treats a trailing tool_result as mid-turn", () => {
-		expect(
-			sdkMessagesEndMidTurn([
-				{ role: "assistant", content: [{ type: "tool_use", id: "call_1" }] },
-				{ role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "ok" }] },
-			] as never),
-		).toBe(true)
-	})
-
-	it("treats an empty transcript as settled", () => {
-		expect(sdkMessagesEndMidTurn([] as never)).toBe(false)
-	})
-})

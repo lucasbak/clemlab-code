@@ -246,6 +246,41 @@ describe("useMessageHandlers — send routing", () => {
 		)
 	})
 
+	it("a conversation reopened from history (idle, no ask) continues via askResponse when the user types", async () => {
+		// Opening a previous conversation must not require a Resume Task click: the host
+		// rebuilds the session from history, so a prompt typed in the composer continues it.
+		mockTurnState = { phase: "idle", seq: 3 }
+		const reopened: ClineMessage[] = [
+			{ ts: 1, type: "say", say: "task", text: "hello" },
+			{ ts: 2, type: "say", say: "text", text: "answer" },
+		]
+		const { result } = renderHook(() => useMessageHandlers(reopened, makeChatState(reopened)))
+
+		await act(async () => {
+			await result.current.handleSendMessage("keep going", [], [])
+		})
+
+		expect(newTask).not.toHaveBeenCalled()
+		expect(askResponse).toHaveBeenCalledTimes(1)
+		expect(askResponse).toHaveBeenCalledWith(expect.objectContaining({ responseType: "messageResponse", text: "keep going" }))
+	})
+
+	it("a cancelled turn (resumable phase, no ask) also continues via askResponse", async () => {
+		mockTurnState = { phase: "resumable", seq: 4 }
+		const cancelled: ClineMessage[] = [
+			{ ts: 1, type: "say", say: "task", text: "hello" },
+			{ ts: 2, type: "say", say: "text", text: "half an answer" },
+		]
+		const { result } = renderHook(() => useMessageHandlers(cancelled, makeChatState(cancelled)))
+
+		await act(async () => {
+			await result.current.handleSendMessage("go on", [], [])
+		})
+
+		expect(newTask).not.toHaveBeenCalled()
+		expect(askResponse).toHaveBeenCalledWith(expect.objectContaining({ responseType: "messageResponse", text: "go on" }))
+	})
+
 	it("shows pending composer state before a follow-up askResponse resolves", async () => {
 		mockTurnState = { phase: "completed", seq: 7 }
 		let resolveAskResponse: () => void = () => {}

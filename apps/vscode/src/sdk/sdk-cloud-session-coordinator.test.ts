@@ -1381,7 +1381,7 @@ describe("SdkCloudSessionCoordinator ownership", () => {
 		"cancelled",
 		"unknown",
 		"completed",
-	] as const)("opens %s with a truthful resume prompt and phase", async (status) => {
+	] as const)("opens %s with a truthful phase and no resume ask", async (status) => {
 		const host = {
 			status,
 			readMessages: async () => [{ role: "user", content: "original prompt" }],
@@ -1393,9 +1393,20 @@ describe("SdkCloudSessionCoordinator ownership", () => {
 		})
 		cloudSessions.listSessions.mockResolvedValue([record])
 		await coordinator.openCloudTask(record.id)
-		expect(options.getTask()?.messageStateHandler.getClineMessages().at(-1)?.ask).toBe(
-			status === "completed" ? "resume_completed_task" : "resume_task",
-		)
+		// A reopened cloud conversation is never blocked on an approval: no synthetic
+		// resume ask is appended, the composer continues the conversation.
+		expect(
+			options
+				.getTask()
+				?.messageStateHandler.getClineMessages()
+				.some((m) => m.ask === "resume_task"),
+		).toBe(false)
+		expect(
+			options
+				.getTask()
+				?.messageStateHandler.getClineMessages()
+				.some((m) => m.ask === "resume_completed_task"),
+		).toBe(false)
 		expect(options.setTurnPhase).toHaveBeenLastCalledWith(
 			...(status === "completed" ? ["completed", expect.any(Number)] : ["idle"]),
 		)

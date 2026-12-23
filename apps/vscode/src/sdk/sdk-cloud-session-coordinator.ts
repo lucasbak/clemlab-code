@@ -1422,15 +1422,10 @@ export class SdkCloudSessionCoordinator {
 				return historyItem
 			}
 
+			// No synthetic resume ask: a reopened cloud conversation is never blocked on
+			// an approval. The composer is live and the next prompt continues the
+			// conversation, matching a reopened local conversation.
 			const finalized = this.options.messages.finalizeMessagesForSave(messages)
-			if (!attachedRunning && observedStatus !== "expired" && observedStatus !== "failed" && finalized.length > 0) {
-				finalized.push({
-					ts: nextTranscriptTs(this.options.messages),
-					type: "ask",
-					ask: observedStatus === "completed" ? "resume_completed_task" : "resume_task",
-					text: "",
-				})
-			}
 			const task = installReplacingNotice()
 			if (finalized.length > 0) {
 				task.messageStateHandler.addMessages(finalized)

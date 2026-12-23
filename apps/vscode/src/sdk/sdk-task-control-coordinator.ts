@@ -238,16 +238,15 @@ export class SdkTaskControlCoordinator {
 				// postStateToWebview() caller never sees the new id with empty messages.
 				const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
 				const sessionStatus = isLegacyTask ? undefined : await this.options.taskHistory.getSessionStatus(taskId)
-				const midTurn = isLegacyTask ? false : await this.options.taskHistory.isSessionMidTurn(taskId)
 				const rawMessages = await this.options.taskHistory.getClineMessages(taskId)
 				if (isSuperseded()) {
 					return historyItem
 				}
 				const messages = this.options.messages.finalizeMessagesForSave(rawMessages)
 				const cleanedMessages = isLegacyTask
-					? this.appendLegacyTaskWarningAndResumeMessage(messages)
+					? this.appendLegacyTaskWarning(messages)
 					: messages.length > 0
-						? this.appendFreshResumeMessage(messages, sessionStatus, midTurn)
+						? stripResumeAsks(messages)
 						: []
 
 				const task = createTaskProxy(
@@ -260,15 +259,15 @@ export class SdkTaskControlCoordinator {
 				}
 				this.options.setTask(task)
 
-				// Derive the turn phase from the appended resume ask. The webview
-				// renders footer buttons from the authoritative TurnState, so without
-				// this the phase left over from the previous context (often "idle")
-				// hides the Resume button for interrupted/failed sessions.
+				// A reopened conversation is never blocked on an approval: no synthetic
+				// resume ask is appended (see stripResumeAsks), the composer is live, and
+				// the next prompt continues the conversation — askResponse rebuilds the
+				// session from history when there is no live one. The phase only decides
+				// the footer: a session whose last turn ended cleanly keeps the normal
+				// completed footer, everything else reopens as an idle chat.
 				const lastMessage = cleanedMessages.at(-1)
-				if (lastMessage?.type === "ask" && lastMessage.ask === "resume_completed_task") {
+				if (sessionStatus === "completed" && lastMessage) {
 					this.options.setTurnPhase("completed", lastMessage.ts)
-				} else if (lastMessage?.type === "ask" && lastMessage.ask === "resume_task") {
-					this.options.setTurnPhase("resumable", lastMessage.ts)
 				} else {
 					this.options.setTurnPhase("idle")
 				}
@@ -292,56 +291,24 @@ export class SdkTaskControlCoordinator {
 		return historyItem
 	}
 
-	private appendFreshResumeMessage(messages: ClineMessage[], sessionStatus?: string, midTurn = true): ClineMessage[] {
-		// The persisted session status is the only reliable completion signal:
-		// SDK conversations do not record a completion tool call in the
-		// transcript (a completed turn and a turn interrupted mid-stream both
-		// end with plain assistant text), and history rendering appends a
-		// synthetic trailing ask:"completion_result" either way, so the message
-		// tail cannot be used. When the status is unknown (e.g. a transient
-		// read failure), default to the Resume affordance: resuming a completed
-		// task is harmless, while hiding Resume on an interrupted one is the
-		// data-loss illusion this exists to prevent.
-		const resumeAsk = sessionStatus === "completed" ? "resume_completed_task" : "resume_task"
-		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
-		// A session whose process died without recording an outcome (extension host
-		// reload, crash) keeps a non-terminal status. Only a conversation that was
-		// actually mid-turn needs the Resume Task affordance: a settled one reopens
-		// as a normal idle chat, and the next message rebuilds the session from
-		// history (askResponse already rebuilds when there is no live session).
-		// Offering Resume Task on every reload made a finished conversation look
-		// like a broken task that refuses the chat input.
-		const diedWithoutOutcome =
-			sessionStatus === undefined || sessionStatus === "running" || sessionStatus === "idle" || sessionStatus === "pending"
-		if (resumeAsk === "resume_task" && diedWithoutOutcome && !midTurn) {
-			return cleanedMessages
-		}
+	private appendLegacyTaskWarning(messages: ClineMessage[]): ClineMessage[] {
+		const cleanedMessages = stripResumeAsks(messages)
 		cleanedMessages.push({
-			ts: nextTranscriptTs(this.options.messages),
-			type: "ask",
-			ask: resumeAsk,
-			text: "",
+			ts: Date.now(),
+			type: "say",
+			say: "text",
+			text: "⚠️ This is a legacy task. It may not work as well because tool names may have changed.",
 		})
 		return cleanedMessages
 	}
+}
 
-	private appendLegacyTaskWarningAndResumeMessage(messages: ClineMessage[]): ClineMessage[] {
-		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
-		const now = Date.now()
-		cleanedMessages.push(
-			{
-				ts: now,
-				type: "say",
-				say: "text",
-				text: "⚠️ This is a legacy task. It may not work as well because tool names may have changed.",
-			},
-			{
-				ts: now + 1,
-				type: "ask",
-				ask: "resume_task",
-				text: "",
-			},
-		)
-		return cleanedMessages
-	}
+/**
+ * Drops the synthetic resume asks older builds appended when a task was
+ * reopened. They are not part of the conversation, and their presence made the
+ * footer offer Resume Task on every reopened chat — sending a prompt is enough
+ * to continue it (askResponse rebuilds the session from history).
+ */
+function stripResumeAsks(messages: ClineMessage[]): ClineMessage[] {
+	return messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
 }

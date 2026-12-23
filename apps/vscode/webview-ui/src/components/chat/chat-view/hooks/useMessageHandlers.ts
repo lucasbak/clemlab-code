@@ -398,10 +398,16 @@ export function useMessageHandlers(
 					const lastMessage = messages[messages.length - 1]
 					const isTaskRunning =
 						lastMessage.partial === true || (lastMessage.type === "say" && lastMessage.say === "api_req_started")
+					// "idle" is a conversation reopened from history (nothing in flight, no ask to
+					// answer) and "resumable" is a cancelled turn: in both cases the composer is the
+					// way back in — the host rebuilds the session from history when there is no live
+					// one, so typing is enough and no Resume Task click is needed.
 					const turnAllowsFollowup =
 						turnState?.phase === "completed" ||
 						turnState?.phase === "awaiting_followup" ||
-						turnState?.phase === "streaming"
+						turnState?.phase === "streaming" ||
+						turnState?.phase === "idle" ||
+						turnState?.phase === "resumable"
 
 					if (turnAllowsFollowup || isTaskRunning) {
 						// Continue the conversation / interrupt with feedback.
@@ -413,7 +419,11 @@ export function useMessageHandlers(
 								files,
 							}),
 							{
-								showPendingMessage: turnState?.phase === "completed" || turnState?.phase === "awaiting_followup",
+								showPendingMessage:
+									turnState?.phase === "completed" ||
+									turnState?.phase === "awaiting_followup" ||
+									turnState?.phase === "idle" ||
+									turnState?.phase === "resumable",
 							},
 						)
 						messageSent = true
