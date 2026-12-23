@@ -58,6 +58,11 @@ export const AgentsChip = () => {
 						<div className="flex items-center gap-1.5 text-xs min-w-0" key={run.id}>
 							<span className={cn("size-1 rounded-full shrink-0", STATUS_DOT[run.status] ?? "bg-description")} />
 							<span className="truncate flex-1 min-w-0">{run.name}</span>
+							{run.modelId ? (
+								<span className="text-description shrink-0 max-w-28 truncate font-mono" title={run.modelId}>
+									{run.modelId}
+								</span>
+							) : null}
 							<span className="text-description shrink-0">{run.status}</span>
 						</div>
 					))}

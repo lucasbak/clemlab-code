@@ -170,8 +170,19 @@ export class MessageTranslatorState {
 		private readonly getUiMode?: () => "plan" | "act" | "yolo" | undefined,
 		private readonly getCwd?: () => string | undefined,
 		private readonly getActiveModelId?: () => string | undefined,
+		private readonly getSubagentModelId?: (toolName: string) => string | undefined,
 	) {
 		this.minter = minter
+	}
+
+	/**
+	 * Model a delegation tool's child agent runs on. A configured agent
+	 * (`subagent_<name>`) may pin its own model in its config file; the generic
+	 * `spawn_agent` and any agent without one inherit the conversation's model,
+	 * which is what the SDK's delegated-agent runtime config defaults to.
+	 */
+	subagentModelId(toolName: string): string | undefined {
+		return this.getSubagentModelId?.(toolName) ?? this.getActiveModelId?.()
 	}
 
 	/** Provider backing the active turn, if the host can supply it. */
@@ -1495,7 +1506,12 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						const callId = event.toolCallId ?? `spawn-${state.nextTs()}`
 						state.addSpawnAgent(callId, taskPrompt)
 						if (!state.subagentRegistry.getRunByToolCall(callId)) {
-							state.subagentRegistry.startRun({ toolCallId: callId, toolName, prompt: taskPrompt })
+							state.subagentRegistry.startRun({
+								toolCallId: callId,
+								toolName,
+								prompt: taskPrompt,
+								modelId: state.subagentModelId(toolName),
+							})
 						}
 						if (approvedToolMessageTs !== undefined) {
 							state.setSpawnAgentPromptsTs(approvedToolMessageTs)

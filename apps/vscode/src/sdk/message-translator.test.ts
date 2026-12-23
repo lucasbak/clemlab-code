@@ -4635,6 +4635,26 @@ describe("configured-agent subagent tools (subagent_*)", () => {
 		expect(end.messages.some((m) => m.say === "subagent_usage")).toBe(true)
 	})
 
+	it("records the model each subagent runs on", () => {
+		// A configured agent pins its model in its config file; the generic
+		// spawn_agent inherits the conversation's model.
+		const state = new MessageTranslatorState(
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			() => "parent-model",
+			(toolName) => (toolName === "subagent_quick" ? "quick-model" : undefined),
+		)
+
+		toolStart(state, "subagent_quick", "sub-1", { prompt: "Rename foo" })
+		toolStart(state, "spawn_agent", "sub-2", { task: "Do a thing" })
+
+		const runs = state.subagentRegistry.summaries()
+		expect(runs.find((run) => run.toolCallId === "sub-1")?.modelId).toBe("quick-model")
+		expect(runs.find((run) => run.toolCallId === "sub-2")?.modelId).toBe("parent-model")
+	})
+
 	it("aggregates parallel configured-agent calls into one live status row", () => {
 		const state = new MessageTranslatorState()
 
