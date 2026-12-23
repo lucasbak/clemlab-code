@@ -142,6 +142,32 @@ describe("subscribeToState / sendStateUpdate", () => {
 		expect(telemetry.captureGrpcResponseSize).toHaveBeenCalled()
 	})
 
+	it("delivers the owed snapshot as soon as the byte-budget window rolls over", async () => {
+		// A burst that spends the window's budget must not leave the view stale until some
+		// future state change: the newest shed snapshot is delivered when the window resets.
+		const controller = createController({ version: "start" })
+		const stream = createStream()
+		await subscribe(controller, stream.handler)
+
+		// First push of the window is always allowed, and it alone exceeds the budget.
+		const huge = sendStateUpdate({ version: "huge", blob: "x".repeat(5 * 1024 * 1024) } as any)
+		await vi.advanceTimersByTimeAsync(500)
+		await huge
+		const afterHuge = stream.calls.length
+
+		// This one is shed, and no further state change ever arrives.
+		const shed = sendStateUpdate({ version: "latest" } as any)
+		await vi.advanceTimersByTimeAsync(500)
+		await shed
+		await settle()
+		expect(stream.calls.length).toBe(afterHuge)
+
+		// When the window rolls over the owed snapshot is pushed without any new update.
+		await vi.advanceTimersByTimeAsync(10_000)
+		await settle()
+		expect(JSON.parse(stream.calls.at(-1)?.payload.stateJson ?? "{}")).toEqual({ version: "latest" })
+	})
+
 	it("pushes a view-bound subscriber the snapshot of its own conversation", async () => {
 		// The default view (the sidebar, remote devices) is pushed the state handed to
 		// sendStateUpdate; a view-bound subscriber — an editor-tab panel — gets a

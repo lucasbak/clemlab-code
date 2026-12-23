@@ -21,6 +21,15 @@ export type ButtonActionInvocation =
 export interface PendingUserMessage {
 	message: ClineMessage
 	afterTs: number
+	/**
+	 * Index of the last transcript row the view held when the prompt was submitted.
+	 * The confirming row is the first matching user-authored row after it. Needed
+	 * because `ts` is only comparable within one host process: a row written by an
+	 * earlier host carries a wall-clock ts that can sit ahead of this process's
+	 * minter, which would make a `ts > afterTs` fence miss the confirmation forever
+	 * and leave the optimistic bubble on screen next to the real one.
+	 */
+	afterIndex?: number
 }
 
 export interface PendingResponse {

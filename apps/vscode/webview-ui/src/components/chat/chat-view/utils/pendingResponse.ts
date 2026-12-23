@@ -30,7 +30,13 @@ function sameOptimisticMessage(left: ClineMessage, right: ClineMessage): boolean
 }
 
 export function hasPendingMessageConfirmation(messages: ClineMessage[], pending: PendingUserMessage): boolean {
-	return messages.some((message) => message.ts > pending.afterTs && sameOptimisticMessage(message, pending.message))
+	if (pending.afterIndex === undefined) {
+		return messages.some((message) => message.ts > pending.afterTs && sameOptimisticMessage(message, pending.message))
+	}
+	// Only rows after the transcript we saw at submit time can confirm this submission.
+	// Position is used rather than `ts` because ts is only comparable within one host
+	// process (see PendingUserMessage.afterIndex).
+	return messages.slice(pending.afterIndex + 1).some((message) => sameOptimisticMessage(message, pending.message))
 }
 
 export function withPendingUserMessage(messages: ClineMessage[], pending: PendingUserMessage | undefined): ClineMessage[] {

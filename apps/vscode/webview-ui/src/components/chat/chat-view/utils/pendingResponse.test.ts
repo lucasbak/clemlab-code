@@ -48,6 +48,23 @@ describe("withPendingUserMessage", () => {
 		expect(withPendingUserMessage([task], { afterTs: 1, message: followup })).toEqual([task, followup])
 	})
 
+	it("confirms a follow-up whose backend row is minted behind a transcript row from an earlier host", () => {
+		// ts is only comparable inside one host process: a row written before a restart can
+		// sit ahead of this process's minter, so the ts fence alone would never see the
+		// confirmation and the optimistic bubble would stay next to the real row.
+		const fromEarlierHost: ClineMessage = { ts: 1_796_000_000_000, type: "say", say: "task", text: "task" }
+		const confirmed: ClineMessage = { ts: 4_002, type: "say", say: "user_feedback", text: "more" }
+		const followup: ClineMessage = { ts: 4_001, type: "say", say: "user_feedback", text: "more" }
+
+		expect(
+			withPendingUserMessage([fromEarlierHost, confirmed], {
+				afterTs: fromEarlierHost.ts,
+				afterIndex: 0,
+				message: followup,
+			}),
+		).toEqual([fromEarlierHost, confirmed])
+	})
+
 	it("treats a task row as confirmation of a follow-up bubble that restarted the task", () => {
 		const followup: ClineMessage = { ts: 3, type: "say", say: "user_feedback", text: "revised prompt" }
 		const restarted: ClineMessage = { ts: 4, type: "say", say: "task", text: "revised prompt" }

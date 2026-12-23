@@ -189,6 +189,7 @@ export function useMessageHandlers(
 					const optimisticMessage = pendingMessage
 						? {
 								afterTs: Math.max(0, ...messages.map((message) => message.ts)),
+								afterIndex: messages.length - 1,
 								message: pendingMessage,
 							}
 						: undefined

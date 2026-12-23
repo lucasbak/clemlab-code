@@ -23,6 +23,12 @@ type Subscriber = {
 	windowStart: number
 	bytesInWindow: number
 	bytesDroppedInWindow: number
+	/**
+	 * The newest snapshot this subscriber was not allowed to receive because the
+	 * window's byte budget was spent. Delivered as soon as the window rolls over
+	 * (see flushOwedSnapshots), so a burst never leaves the view stale.
+	 */
+	owed?: StateSnapshot
 	/** Last observed queue coalescing counter, for telemetry deltas. */
 	lastCoalesced: number
 }
@@ -274,6 +280,11 @@ async function flushLatestState(): Promise<void> {
 		if (subscriber.bytesInWindow > 0 && subscriber.bytesInWindow + sizeBytes > SUBSCRIBER_BYTE_BUDGET_BYTES) {
 			subscriber.bytesDroppedInWindow++
 			droppedForBudget++
+			// Hold on to the newest snapshot: the view is owed it as soon as the window
+			// rolls over. Without this the client stays stale until the next state change,
+			// which during a busy turn is what makes the UI look frozen.
+			subscriber.owed = (subscriber.viewId && viewSnapshots.get(subscriber.viewId)) || snapshot
+			scheduleTrailingFlush(subscriber.windowStart + SUBSCRIBER_BYTE_WINDOW_MS - now)
 			continue
 		}
 		subscriber.bytesInWindow += sizeBytes
@@ -288,6 +299,53 @@ async function flushLatestState(): Promise<void> {
 	}
 
 	resolveWaiters(waiters)
+}
+
+let trailingTimer: NodeJS.Timeout | undefined
+
+/** Arms the trailing flush for the subscribers whose byte budget ran out. */
+function scheduleTrailingFlush(delayMs: number): void {
+	if (trailingTimer) {
+		return
+	}
+	trailingTimer = setTimeout(
+		() => {
+			trailingTimer = undefined
+			flushOwedSnapshots()
+		},
+		Math.max(delayMs, 0),
+	)
+	trailingTimer.unref?.()
+}
+
+/**
+ * Deliver the snapshot each starved subscriber is owed once its window rolls over.
+ * The snapshot is the newest one at the time it was shed, so a view that missed a
+ * burst converges as soon as its budget refills instead of waiting for the next
+ * state change.
+ */
+function flushOwedSnapshots(): void {
+	const now = Date.now()
+	let nextDue = Number.POSITIVE_INFINITY
+	for (const subscriber of subscribers.values()) {
+		if (!subscriber.owed) {
+			continue
+		}
+		const dueAt = subscriber.windowStart + SUBSCRIBER_BYTE_WINDOW_MS
+		if (now < dueAt) {
+			nextDue = Math.min(nextDue, dueAt)
+			continue
+		}
+		const snapshot = subscriber.owed
+		subscriber.owed = undefined
+		subscriber.windowStart = now
+		subscriber.bytesInWindow = Buffer.byteLength(snapshot.stateJson)
+		subscriber.bytesDroppedInWindow = 0
+		subscriber.queue.push(snapshot)
+	}
+	if (nextDue !== Number.POSITIVE_INFINITY) {
+		scheduleTrailingFlush(nextDue - now)
+	}
 }
 
 /**
@@ -328,6 +386,10 @@ export function resetStateSubscriptionsForTests(): void {
 	if (flushTimer) {
 		clearTimeout(flushTimer)
 		flushTimer = undefined
+	}
+	if (trailingTimer) {
+		clearTimeout(trailingTimer)
+		trailingTimer = undefined
 	}
 	const waiters = flushWaiters
 	flushWaiters = []
