@@ -1,6 +1,13 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { describe, expect, it } from "vitest"
-import { applyMessage, applyStateSnapshot, applyTurnState, createReplicaState, type ReplicaState } from "./messageReducer"
+import {
+	applyMessage,
+	applyStateSnapshot,
+	applyTurnState,
+	createReplicaState,
+	prependMessages,
+	type ReplicaState,
+} from "./messageReducer"
 
 function msg(ts: number, seq: number, epoch: number, partial = false, text = `m${ts}`): ClineMessage {
 	return { ts, type: "say", say: "text", text, partial, seq, epoch }
@@ -208,6 +215,32 @@ describe("messageReducer — deterministic", () => {
 			expect(s.turnState?.phase).toBe("streaming")
 			expect(s.turnState?.seq).toBe(1)
 			expect(texts(s)).toEqual(["new"])
+		})
+	})
+
+	describe("messageReducer — scroll-up paging (prependMessages)", () => {
+		it("puts an older page in front of the window, keeping host order", () => {
+			let s = createReplicaState()
+			s = applyStateSnapshot(s, [msg(5, 5, 1, false, "e"), msg(6, 6, 1, false, "f")], 1, 1)
+			s = prependMessages(s, [msg(3, 3, 1, false, "c"), msg(4, 4, 1, false, "d")])
+			expect(texts(s)).toEqual(["c", "d", "e", "f"])
+		})
+
+		it("skips rows already held, so a retried or overlapping page never duplicates", () => {
+			let s = createReplicaState()
+			s = applyStateSnapshot(s, [msg(4, 4, 1, false, "d")], 1, 1)
+			s = prependMessages(s, [msg(2, 2, 1, false, "b"), msg(3, 3, 1, false, "c"), msg(4, 4, 1, false, "d")])
+			expect(texts(s)).toEqual(["b", "c", "d"])
+		})
+
+		it("keeps the seq high-water marks of the prepended rows", () => {
+			let s = createReplicaState()
+			s = applyStateSnapshot(s, [msg(4, 4, 1, false, "d")], 1, 1)
+			s = prependMessages(s, [msg(2, 9, 1, false, "b")])
+			expect(s.seqByTs.get(2)).toBe(9)
+			// A stale partial for a prepended row cannot roll it back.
+			s = applyMessage(s, msg(2, 3, 1, true, "old"))
+			expect(texts(s)).toEqual(["b", "d"])
 		})
 	})
 

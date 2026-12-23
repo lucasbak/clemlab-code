@@ -14,6 +14,7 @@ import {
 	mergeMessages,
 	parseAskQuestion,
 	parsePlanModeResponse,
+	prependOlderMessages,
 	type QueuedPrompt,
 	queuedSummary,
 } from "../conversation"
@@ -139,6 +140,25 @@ describe("mergeFetchedMessages (delta over the local transcript)", () => {
 		const current = [say(1, "task", "start"), say(1_797_760_754_137, "user_feedback", "prompt")]
 		const merged = mergeFetchedMessages(current, [say(2, "text", "answer"), say(3, "text", "tail")])
 		expect(merged.map((m) => m.text)).toEqual(["start", "prompt", "answer", "tail"])
+	})
+})
+
+describe("prependOlderMessages (scroll-up paging)", () => {
+	test("puts an older page in front of the window in host order", () => {
+		const current = [say(5, "text", "e"), say(6, "text", "f")]
+		const next = prependOlderMessages(current, [say(3, "text", "c"), say(4, "text", "d")])
+		expect(next.map((m) => m.text)).toEqual(["c", "d", "e", "f"])
+	})
+
+	test("skips rows already held, so a retried or overlapping page never duplicates", () => {
+		const current = [say(4, "text", "d")]
+		const next = prependOlderMessages(current, [say(2, "text", "b"), say(3, "text", "c"), say(4, "text", "d")])
+		expect(next.map((m) => m.text)).toEqual(["b", "c", "d"])
+	})
+
+	test("an empty page leaves the transcript untouched", () => {
+		const current = [say(1, "text", "a")]
+		expect(prependOlderMessages(current, [])).toBe(current)
 	})
 })
 

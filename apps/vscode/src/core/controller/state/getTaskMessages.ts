@@ -1,6 +1,7 @@
 import { GetTaskMessagesRequest, GetTaskMessagesResponse } from "@shared/proto/cline/state"
 import { convertClineMessageToProto } from "@shared/proto-conversions/cline-message"
 import { Controller } from "../index"
+import { shapeTranscriptPage } from "./transcript-page"
 
 // Paging limits for the incremental transcript sync. The webview fetches the
 // transcript in pages when a State snapshot omits it (messages_omitted).
@@ -35,12 +36,17 @@ export async function getTaskMessages(controller: Controller, request: GetTaskMe
 	// Unstamped (legacy) messages have no seq; from_seq = 0 means "everything",
 	// which is also the path that must include them.
 	const filtered = fromSeq > 0 ? allMessages.filter((message) => (message.seq ?? 0) > fromSeq) : allMessages
+	// A history page (from_seq = 0) is shaped for display: rows older than the
+	// live tail are elided so a page stays small even when the session holds tens
+	// of megabytes of tool output and screenshots. A delta (from_seq > 0) only
+	// carries new rows, which are always part of the live tail.
 	const page = filtered.slice(offset, offset + limit)
+	const shaped = fromSeq > 0 ? page : shapeTranscriptPage(page, offset, allMessages.length)
 
 	return GetTaskMessagesResponse.create({
 		epoch,
 		messageCount: allMessages.length,
-		messages: page.map(convertClineMessageToProto),
+		messages: shaped.map(convertClineMessageToProto),
 		hasMore: offset + page.length < filtered.length,
 	})
 }

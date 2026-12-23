@@ -111,6 +111,58 @@ describe("getTaskMessages", () => {
 		expect(response.messages[0].epoch).toBe(1)
 	})
 
+	it("elides a long history row and leaves the live tail verbatim", async () => {
+		const long = "x".repeat(30_000)
+		// 250 rows: the first 50 are history, the last 200 are the live tail.
+		const messages = Array.from({ length: 250 }, (_, i) => makeMessage(i + 1, i + 1, i === 0 ? long : `row ${i}`))
+		const controller = makeController(messages, { taskId: "task-1", epoch: 1 })
+
+		const history = await getTaskMessages(controller, GetTaskMessagesRequest.create({ offset: 0, limit: 1 }))
+		expect(history.messages[0].text.length).toBeLessThan(long.length)
+		expect(history.messages[0].text).toContain("elided from this page")
+
+		// A row inside the live tail keeps its full text.
+		const tailMessages = [makeMessage(1, 1, "short"), makeMessage(2, 2, long)]
+		const tailController = makeController(tailMessages, { taskId: "task-1", epoch: 1 })
+		const tail = await getTaskMessages(tailController, GetTaskMessagesRequest.create({ offset: 1, limit: 1 }))
+		expect(tail.messages[0].text).toBe(long)
+	})
+
+	it("replaces history attachments with a placeholder but keeps images.length", async () => {
+		const messages: ClineMessage[] = [
+			{
+				ts: 1,
+				type: "say",
+				say: "text",
+				text: "shot",
+				images: ["data:image/png;base64," + "A".repeat(100_000)],
+				seq: 1,
+				epoch: 1,
+			},
+			...Array.from({ length: 200 }, (_, i) => makeMessage(i + 2, i + 2)),
+		]
+		const controller = makeController(messages, { taskId: "task-1", epoch: 1 })
+
+		const page = await getTaskMessages(controller, GetTaskMessagesRequest.create({ offset: 0, limit: 1 }))
+		expect(page.messages[0].images).toHaveLength(1)
+		expect(page.messages[0].images?.[0].length).toBeLessThan(1_000)
+	})
+
+	it("leaves a delta (from_seq > 0) verbatim even when the row sits in the history range", async () => {
+		const long = "y".repeat(30_000)
+		// 201 rows, so index 1 is history; the delta starts after seq 1 and includes it.
+		const messages = [
+			makeMessage(1, 1),
+			makeMessage(2, 2, long),
+			...Array.from({ length: 199 }, (_, i) => makeMessage(i + 3, i + 3)),
+		]
+		const controller = makeController(messages, { taskId: "task-1", epoch: 1 })
+
+		const delta = await getTaskMessages(controller, GetTaskMessagesRequest.create({ fromSeq: 1, limit: 1, offset: 0 }))
+		expect(delta.messages[0].ts).toBe(2)
+		expect(delta.messages[0].text).toBe(long)
+	})
+
 	it("caps an oversized limit at the server maximum", async () => {
 		const messages = Array.from({ length: 3 }, (_, i) => makeMessage(i + 1, i + 1))
 		const controller = makeController(messages, { taskId: "task-1" })

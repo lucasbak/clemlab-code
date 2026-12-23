@@ -151,6 +151,33 @@ export function applyMessage(state: ReplicaState, incoming: ClineMessage): Repli
 }
 
 /**
+ * Prepend a page of older rows fetched by scrolling up (see getTaskMessages with
+ * `offset`). The page is older than everything held, so rows already present (a
+ * re-fetch, or a page that overlapped the window) are skipped rather than
+ * duplicated, and the seq high-water marks are kept for the new rows.
+ *
+ * Order is preserved: the fetched page is contiguous and older than the window.
+ */
+export function prependMessages(state: ReplicaState, older: ClineMessage[]): ReplicaState {
+	if (older.length === 0) {
+		return state
+	}
+	const held = new Set(state.messages.map((message) => message.ts))
+	const fresh = older.filter((message) => !held.has(message.ts))
+	if (fresh.length === 0) {
+		return state
+	}
+	const seqByTs = new Map(state.seqByTs)
+	for (const message of fresh) {
+		const existing = seqByTs.get(message.ts)
+		if (existing === undefined || seqOf(message) >= existing) {
+			seqByTs.set(message.ts, seqOf(message))
+		}
+	}
+	return { ...state, messages: [...fresh, ...state.messages], seqByTs }
+}
+
+/**
  * Apply a full state snapshot's transcript.
  *
  *  - older epoch        -> drop entirely

@@ -26,6 +26,7 @@ import {
 	applyMessage as reducerApplyMessage,
 	applyStateSnapshot as reducerApplyStateSnapshot,
 	applyTurnState as reducerApplyTurnState,
+	prependMessages as reducerPrependMessages,
 } from "../components/chat/chat-view/messageReducer"
 import {
 	createSettingsNavigationRequest,
@@ -49,8 +50,24 @@ interface ProviderModelsState {
 	error?: string
 }
 
+/** Rows held in the replica on a fresh load (the newest rows of the transcript). */
+const TRANSCRIPT_WINDOW_ROWS = 400
+/** Rows fetched per scroll-to-top page. Mirrors remote-ui's TRANSCRIPT_PAGE_SIZE. */
+const TRANSCRIPT_OLDER_PAGE_ROWS = 200
+
+/** The slice of the transcript the replica holds: rows [startIndex, startIndex + total). */
+export interface TranscriptWindow {
+	startIndex: number
+	total: number
+	loadingOlder: boolean
+}
+
 export interface ExtensionStateContextType extends ExtensionState {
 	didHydrateState: boolean
+	/** Window of the transcript held by the replica (older rows load on scroll). */
+	transcriptWindow: TranscriptWindow
+	/** Prepend the previous page of older transcript rows (scroll-to-top). */
+	loadOlderTranscript: () => Promise<void>
 	showWelcome: boolean
 	openRouterModels: Record<string, ModelInfo>
 	vercelAiGatewayModels: Record<string, ModelInfo>
@@ -428,6 +445,19 @@ export const ExtensionStateContextProvider: React.FC<{
 	// arrival order, duplication, or loss. See messageReducer.ts.
 	const replicaRef = useRef<ReplicaState>(createReplicaState())
 
+	// Transcript window. The replica holds the newest TRANSCRIPT_WINDOW_ROWS rows of the
+	// conversation and pages older rows in on demand when the user scrolls up — a long session
+	// is tens of megabytes of tool output and screenshots, and holding all of it makes every
+	// streamed chunk cost O(rows). The remote UI (remote-ui/src/components/TaskPanel.tsx)
+	// windows with the same constants and the same getTaskMessages offsets, so both clients hold
+	// the same rows for the same scroll position.
+	const transcriptWindowRef = useRef<TranscriptWindow>({ startIndex: 0, total: 0, loadingOlder: false })
+	const [transcriptWindow, setTranscriptWindow] = useState<TranscriptWindow>(transcriptWindowRef.current)
+	const publishTranscriptWindow = useCallback((next: TranscriptWindow) => {
+		transcriptWindowRef.current = next
+		setTranscriptWindow(next)
+	}, [])
+
 	// Incremental transcript sync. When a State snapshot omits the transcript (too large to
 	// push; see state-envelope.ts on the host) the webview fetches it via
 	// StateService.getTaskMessages: a full refetch when the epoch moved (or the replica is
@@ -457,33 +487,77 @@ export const ExtensionStateContextProvider: React.FC<{
 				}
 				const needsFullFetch =
 					replica.messages.length === 0 || target.epoch > replica.epoch || replica.transcriptCarriedForward === true
-				const fromSeq = needsFullFetch ? 0 : replica.messages.reduce((max, message) => Math.max(max, message.seq ?? 0), 0)
 
 				const fetched: ClineMessage[] = []
 				let epoch = target.epoch
 				let offset = 0
+				let startIndex = transcriptWindowRef.current.startIndex
+				let total = transcriptWindowRef.current.total
+				let fromSeq = 0
 				const PAGE_SIZE = 500
-				for (;;) {
-					const response = await StateServiceClient.getTaskMessages(
-						GetTaskMessagesRequest.create({ fromSeq, limit: PAGE_SIZE, offset }),
-					)
-					if (response.epoch) {
-						epoch = response.epoch
+				if (needsFullFetch) {
+					// Tail window only: the newest rows, not the whole transcript. Older rows
+					// are paged in by loadOlderTranscript when the user scrolls up.
+					total = target.messageCount
+					startIndex = Math.max(0, total - TRANSCRIPT_WINDOW_ROWS)
+					offset = startIndex
+					let windowAnchored = false
+					for (;;) {
+						const response = await StateServiceClient.getTaskMessages(
+							GetTaskMessagesRequest.create({ fromSeq: 0, limit: TRANSCRIPT_WINDOW_ROWS, offset }),
+						)
+						if (response.epoch) {
+							epoch = response.epoch
+						}
+						if (response.messageCount && response.messageCount !== total) {
+							// The transcript grew (or was replaced) between the snapshot and this
+							// fetch: re-anchor the window on the newest rows rather than keep a
+							// page that stops short of the tail (or starts past it).
+							total = response.messageCount
+							const anchored = Math.max(0, total - TRANSCRIPT_WINDOW_ROWS)
+							if (!windowAnchored && anchored !== startIndex) {
+								windowAnchored = true
+								startIndex = anchored
+								offset = anchored
+								fetched.length = 0
+								continue
+							}
+						}
+						for (const protoMessage of response.messages) {
+							fetched.push(convertProtoToClineMessage(protoMessage))
+						}
+						if (!response.hasMore || response.messages.length === 0) {
+							break
+						}
+						offset += response.messages.length
 					}
-					for (const protoMessage of response.messages) {
-						fetched.push(convertProtoToClineMessage(protoMessage))
+				} else {
+					fromSeq = replica.messages.reduce((max, message) => Math.max(max, message.seq ?? 0), 0)
+					for (;;) {
+						const response = await StateServiceClient.getTaskMessages(
+							GetTaskMessagesRequest.create({ fromSeq, limit: PAGE_SIZE, offset }),
+						)
+						if (response.epoch) {
+							epoch = response.epoch
+						}
+						if (response.messageCount) {
+							total = Math.max(total, response.messageCount)
+						}
+						for (const protoMessage of response.messages) {
+							fetched.push(convertProtoToClineMessage(protoMessage))
+						}
+						if (!response.hasMore || response.messages.length === 0) {
+							break
+						}
+						offset += response.messages.length
 					}
-					if (!response.hasMore || response.messages.length === 0) {
-						break
-					}
-					offset += response.messages.length
 				}
 
 				if (fetched.length === 0 && !needsFullFetch) {
 					continue
 				}
 				if (needsFullFetch) {
-					// Full transcript: replace on a newer epoch (or fill an empty replica).
+					// Tail window: replace on a newer epoch (or fill an empty replica).
 					replicaRef.current = reducerApplyStateSnapshot(
 						replicaRef.current,
 						fetched,
@@ -499,6 +573,11 @@ export const ExtensionStateContextProvider: React.FC<{
 					replicaRef.current = next
 				}
 
+				publishTranscriptWindow({
+					startIndex,
+					total: Math.max(total, replicaRef.current.messages.length + startIndex),
+					loadingOlder: false,
+				})
 				const synced = replicaRef.current
 				setState((prevState) => ({ ...prevState, clineMessages: synced.messages, turnState: synced.turnState }))
 			} while (sync.rerun)
@@ -507,7 +586,45 @@ export const ExtensionStateContextProvider: React.FC<{
 		} finally {
 			sync.inFlight = false
 		}
-	}, [])
+	}, [publishTranscriptWindow])
+
+	/**
+	 * Page the previous TRANSCRIPT_OLDER_PAGE_ROWS rows into the replica. Driven by the chat
+	 * scrolling to the top — there is no button: reaching the top edge of the list is the
+	 * gesture, and the rows are prepended so the viewport stays where the user was reading.
+	 */
+	const loadOlderTranscript = useCallback(async () => {
+		const window = transcriptWindowRef.current
+		if (window.loadingOlder || window.startIndex <= 0) {
+			return
+		}
+		const epoch = replicaRef.current.epoch
+		publishTranscriptWindow({ ...window, loadingOlder: true })
+		try {
+			const offset = Math.max(0, window.startIndex - TRANSCRIPT_OLDER_PAGE_ROWS)
+			const limit = window.startIndex - offset
+			const response = await StateServiceClient.getTaskMessages(
+				GetTaskMessagesRequest.create({ fromSeq: 0, limit, offset }),
+			)
+			if (response.epoch && response.epoch < epoch) {
+				// The conversation moved on while this page was in flight; drop it.
+				publishTranscriptWindow({ ...transcriptWindowRef.current, loadingOlder: false })
+				return
+			}
+			const older = response.messages.map(convertProtoToClineMessage)
+			replicaRef.current = reducerPrependMessages(replicaRef.current, older)
+			const synced = replicaRef.current
+			setState((prevState) => ({ ...prevState, clineMessages: synced.messages }))
+			publishTranscriptWindow({
+				startIndex: offset,
+				total: Math.max(window.total, response.messageCount ?? 0),
+				loadingOlder: false,
+			})
+		} catch (error) {
+			console.error("[State] Failed to load older transcript rows:", error)
+			publishTranscriptWindow({ ...transcriptWindowRef.current, loadingOlder: false })
+		}
+	}, [publishTranscriptWindow])
 
 	// Subscribe to state updates and UI events using the gRPC streaming API
 	useEffect(() => {
@@ -886,6 +1003,8 @@ export const ExtensionStateContextProvider: React.FC<{
 	const contextValue: ExtensionStateContextType = {
 		...state,
 		didHydrateState,
+		transcriptWindow,
+		loadOlderTranscript,
 		showWelcome,
 		openRouterModels,
 		vercelAiGatewayModels,

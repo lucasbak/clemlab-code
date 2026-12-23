@@ -1,6 +1,6 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type React from "react"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
 import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
@@ -10,6 +10,10 @@ import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
 import { createMessageRenderer } from "../messages/MessageRenderer"
+
+// Starting value for Virtuoso's `firstItemIndex`. Any positive number works; it only ever
+// decreases as older rows are prepended, so it just needs room for a whole session of pages.
+const INITIAL_FIRST_ITEM_INDEX = 10_000_000
 
 // Sentinel ts for the synthetic "Thinking..." placeholder row. Not a real message; ignored when
 // deriving scroll triggers from the tail of the rendered list.
@@ -45,7 +49,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	chatState,
 	messageHandlers,
 }) => {
-	const { clineMessages, turnState } = useExtensionState()
+	const { clineMessages, turnState, transcriptWindow, loadOlderTranscript } = useExtensionState()
 	const lastRawMessage = useMemo(() => clineMessages.at(-1), [clineMessages])
 
 	const {
@@ -164,6 +168,30 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		}
 	}, [turnState?.phase, scrollToBottomSmooth, disableAutoScrollRef])
 
+	// Scroll-to-top paging. The replica only holds a window of the transcript (see
+	// ExtensionStateContext), so reaching the top of the list pages the previous rows in.
+	// Virtuoso anchors prepends through `firstItemIndex`: it must only ever decrease, by the
+	// number of *rendered items* that were prepended (grouping can merge a run of messages
+	// into one item, so the item delta is not the message delta).
+	const firstItemIndexRef = useRef(INITIAL_FIRST_ITEM_INDEX)
+	const prevItemCountRef = useRef(displayedGroupedMessages.length)
+	const prevWindowStartRef = useRef(transcriptWindow.startIndex)
+	const [firstItemIndex, setFirstItemIndex] = useState(INITIAL_FIRST_ITEM_INDEX)
+	useEffect(() => {
+		const added = displayedGroupedMessages.length - prevItemCountRef.current
+		const prevStart = prevWindowStartRef.current
+		prevItemCountRef.current = displayedGroupedMessages.length
+		prevWindowStartRef.current = transcriptWindow.startIndex
+		if (transcriptWindow.startIndex < prevStart && added > 0) {
+			firstItemIndexRef.current -= added
+			setFirstItemIndex(firstItemIndexRef.current)
+		}
+	}, [displayedGroupedMessages.length, transcriptWindow.startIndex])
+
+	const handleStartReached = useCallback(() => {
+		void loadOlderTranscript()
+	}, [loadOlderTranscript])
+
 	const itemContent = useMemo(
 		() =>
 			createMessageRenderer(
@@ -248,6 +276,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 					className="scrollable grow overflow-y-scroll"
 					components={virtuosoComponents}
 					data={displayedGroupedMessages}
+					firstItemIndex={firstItemIndex}
 					// increasing top by 3_000 to prevent jumping around when user collapses a row
 					increaseViewportBy={{
 						top: 3_000,
@@ -257,7 +286,8 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 					itemContent={itemContent}
 					key={task.ts}
 					rangeChanged={handleRangeChanged}
-					ref={virtuosoRef} // anything lower causes issues with followOutput
+					ref={virtuosoRef}
+					startReached={handleStartReached} // anything lower causes issues with followOutput
 					style={{
 						scrollbarWidth: "none", // Firefox
 						msOverflowStyle: "none", // IE/Edge

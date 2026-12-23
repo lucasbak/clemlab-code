@@ -247,6 +247,24 @@ export function mergeFetchedMessages(current: ClineMessage[], fetched: ClineMess
 }
 
 /**
+ * Prepends a page of older transcript rows fetched by scrolling up (getTaskMessages
+ * with `offset`). The page is contiguous and older than everything held, so rows we
+ * already have are skipped (a retried or overlapping page) and the rest go in front
+ * in fetch order — the order the host stored them in.
+ */
+export function prependOlderMessages(current: ClineMessage[], older: ClineMessage[]): ClineMessage[] {
+	if (older.length === 0) {
+		return current
+	}
+	const held = new Set(current.map((message) => message.ts))
+	const fresh = older.filter((message) => !held.has(message.ts))
+	if (fresh.length === 0) {
+		return current
+	}
+	return [...fresh, ...current]
+}
+
+/**
  * The ask the extension is currently blocked on, if any. Prefers the ask the
  * host's `turnState` points at (`anchorTs`), then falls back to a non-partial
  * ask at the tail of the transcript.

@@ -11,6 +11,14 @@ interface TranscriptProps {
 	/** True while the agent is working on the turn. */
 	running: boolean
 	actions: RowActions
+	/** True when older rows exist on the host that the window has not paged in yet. */
+	hasOlder?: boolean
+	/** True while a page of older rows is in flight. */
+	loadingOlder?: boolean
+	/** Page the previous rows in (called when the transcript is scrolled to the top). */
+	onLoadOlder?: () => void
+	/** Index of the first row held in the full transcript; decreases as older rows load. */
+	windowStart?: number
 }
 
 function ApiDivider({ totals }: { totals: ApiReqTotals }) {
@@ -115,13 +123,33 @@ function RunningRow({ messages }: { messages: ClineMessage[] }) {
 }
 
 const NEAR_BOTTOM_PX = 96
+// Scrolling within this many pixels of the top pages the previous rows in. There is
+// no button: reaching the top edge is the gesture, the same one the VS Code webview
+// uses (Virtuoso's startReached).
+const LOAD_OLDER_PX = 120
 
-export function Transcript({ messages, pendingAskTs, running, actions }: TranscriptProps) {
+export function Transcript({
+	messages,
+	pendingAskTs,
+	running,
+	actions,
+	hasOlder = false,
+	loadingOlder = false,
+	onLoadOlder,
+	windowStart = 0,
+}: TranscriptProps) {
 	const scrollRef = useRef<HTMLDivElement | null>(null)
 	const [atBottom, setAtBottom] = useState(true)
 	const [unseen, setUnseen] = useState(0)
 	const [expanded, setExpanded] = useState<Record<string, boolean>>({})
 	const countRef = useRef(0)
+	// Scroll metrics captured before a page of older rows lands, so the rows the
+	// reader was looking at stay put when content is inserted above them.
+	const anchorRef = useRef<{ top: number; height: number } | null>(null)
+	const prevWindowStartRef = useRef(windowStart)
+	// `ts` of the row a prepend put at the head, so the new-conversation reset below
+	// does not fire for it.
+	const prependedHeadRef = useRef<number | null>(null)
 
 	const items = useMemo(() => groupTranscript(messages, pendingAskTs), [messages, pendingAskTs])
 	const tail = messages[messages.length - 1]
@@ -152,10 +180,31 @@ export function Transcript({ messages, pendingAskTs, running, actions }: Transcr
 		if (near) {
 			setUnseen(0)
 		}
-	}, [])
+		if (hasOlder && !loadingOlder && element.scrollTop <= LOAD_OLDER_PX) {
+			anchorRef.current = { top: element.scrollTop, height: element.scrollHeight }
+			onLoadOlder?.()
+		}
+	}, [hasOlder, loadingOlder, onLoadOlder])
 
 	// Follow the tail while the reader is at the bottom; otherwise count what arrived.
+	// A page of older rows is not "what arrived": it lands above the viewport and the
+	// scroll offset is grown by exactly the height that was added above, so the row the
+	// reader was looking at does not move.
 	useEffect(() => {
+		const prevStart = prevWindowStartRef.current
+		prevWindowStartRef.current = windowStart
+		if (windowStart < prevStart) {
+			const anchor = anchorRef.current
+			anchorRef.current = null
+			const element = scrollRef.current
+			if (anchor && element) {
+				const added = element.scrollHeight - anchor.height
+				element.scrollTop = anchor.top + Math.max(0, added)
+			}
+			prependedHeadRef.current = messages[0]?.ts ?? null
+			countRef.current = messages.length
+			return
+		}
 		const delta = Math.max(0, messages.length - countRef.current)
 		countRef.current = messages.length
 		if (atBottom) {
@@ -163,11 +212,17 @@ export function Transcript({ messages, pendingAskTs, running, actions }: Transcr
 		} else if (delta > 0) {
 			setUnseen((value) => value + delta)
 		}
-	}, [atBottom, messages.length, scrollToBottom, tailKey])
+	}, [atBottom, messages.length, scrollToBottom, tailKey, windowStart, messages])
 
 	// A new conversation replaces the list: snap back to the bottom.
 	const firstTs = messages[0]?.ts ?? 0
 	useEffect(() => {
+		if (prependedHeadRef.current === firstTs) {
+			// The head changed because older rows were paged in, not because the
+			// conversation changed: keep the reader's place.
+			prependedHeadRef.current = null
+			return
+		}
 		countRef.current = 0
 		setExpanded({})
 		setAtBottom(true)
@@ -187,6 +242,7 @@ export function Transcript({ messages, pendingAskTs, running, actions }: Transcr
 		<div className="transcript-wrap">
 			<div className="transcript" onScroll={handleScroll} ref={scrollRef}>
 				<div className="transcript-inner">
+					{loadingOlder ? <p className="muted small empty-hint">Loading earlier messages…</p> : null}
 					{items.length === 0 ? (
 						<p className="muted small empty-hint">No messages yet. Send a prompt to start a task.</p>
 					) : null}

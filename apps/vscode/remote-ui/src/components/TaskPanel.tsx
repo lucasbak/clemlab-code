@@ -15,6 +15,7 @@ import {
 	mergeMessages,
 	modelLabel,
 	planForAsk,
+	prependOlderMessages,
 	projectName,
 } from "../lib/conversation"
 import { transcriptDiffTotals } from "../lib/grouping"
@@ -45,6 +46,13 @@ interface TaskPanelProps {
 
 // Page size for getTaskMessages; the host caps a single response at 2000.
 const TRANSCRIPT_PAGE_SIZE = 500
+// Transcript window. The replica holds the newest TRANSCRIPT_WINDOW_ROWS rows and
+// pages older rows in when the transcript is scrolled to the top. The VS Code
+// webview (webview-ui/src/context/ExtensionStateContext.tsx) windows with the same
+// constants and the same getTaskMessages offsets, so both clients hold the same rows
+// for the same scroll position.
+const TRANSCRIPT_WINDOW_ROWS = 400
+const TRANSCRIPT_OLDER_PAGE_ROWS = 200
 // Minimum spacing between transcript polls that are not driven by new rows.
 const SYNC_MIN_INTERVAL_MS = 1500
 // Reconciliation cadence while the tab is visible. Snapshots only tell us the
@@ -99,6 +107,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	// partials of the conversation we just left.
 	const conversationIdRef = useRef<string | undefined>(undefined)
 	const transcriptTargetRef = useRef<{ epoch: number; messageCount: number } | null>(null)
+	// The slice of the transcript held: rows [startIndex, startIndex + transcript.length).
+	const windowRef = useRef({ startIndex: 0, total: 0, loadingOlder: false })
+	const [windowState, setWindowState] = useState({ startIndex: 0, total: 0, loadingOlder: false })
+	const publishWindow = useCallback((next: { startIndex: number; total: number; loadingOlder: boolean }) => {
+		windowRef.current = next
+		setWindowState(next)
+	}, [])
 	const transcriptSyncRef = useRef({ inFlight: false, rerun: false, forceFull: false })
 	// `${epoch}:${want}:${have}` of the last completeness retry, so a persistent
 	// mismatch surfaces as a banner instead of looping forever.
@@ -133,7 +148,10 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		}
 		// Both directions: more rows means we are behind; fewer means the host
 		// replaced the transcript (compaction, checkpoint restore, new session).
-		if (target.messageCount !== transcriptRef.current.length) {
+		// The window starts at windowRef.startIndex, so the rows held end at
+		// startIndex + length — which is the transcript length only once the
+		// transcript has not grown past the window.
+		if (target.messageCount !== windowRef.current.startIndex + transcriptRef.current.length) {
 			return true
 		}
 		const tail = transcriptRef.current.slice(-3)
@@ -168,14 +186,43 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					const fetched: ClineMessage[] = []
 					let epoch = target.epoch
 					let offset = 0
+					// On a new epoch (or a forced refetch) only the newest rows are fetched:
+					// the window, not the whole transcript. Older rows are paged in by
+					// loadOlderTranscript when the user scrolls to the top.
+					let total = windowRef.current.total
+					let startIndex = windowRef.current.startIndex
+					if (epochChanged) {
+						total = target.messageCount
+						startIndex = Math.max(0, total - TRANSCRIPT_WINDOW_ROWS)
+						offset = startIndex
+					}
+					let windowAnchored = false
 					for (;;) {
 						const response = await client.request("cline.StateService", "getTaskMessages", {
 							fromSeq,
-							limit: TRANSCRIPT_PAGE_SIZE,
+							limit: epochChanged ? TRANSCRIPT_WINDOW_ROWS : TRANSCRIPT_PAGE_SIZE,
 							offset,
 						})
 						if (typeof response?.epoch === "number" && response.epoch > 0) {
 							epoch = response.epoch
+						}
+						if (typeof response?.messageCount === "number" && response.messageCount > 0) {
+							if (epochChanged && response.messageCount !== total) {
+								// The transcript grew (or was replaced) between the snapshot and
+								// this fetch: re-anchor the window on the newest rows rather than
+								// keep a page that stops short of the tail (or starts past it).
+								total = response.messageCount
+								const anchored = Math.max(0, total - TRANSCRIPT_WINDOW_ROWS)
+								if (!windowAnchored && anchored !== startIndex) {
+									windowAnchored = true
+									startIndex = anchored
+									offset = anchored
+									fetched.length = 0
+									continue
+								}
+							} else {
+								total = Math.max(total, response.messageCount)
+							}
 						}
 						// The bridge JSON-stringifies proto messages, so enums arrive as
 						// numbers (`say: 10` for COMMAND_SAY); decode before they reach the rows.
@@ -192,13 +239,20 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						applyTranscript(mergeFetchedMessages(transcriptRef.current, fetched))
 					}
 					transcriptEpochRef.current = epoch
+					publishWindow({
+						startIndex,
+						total: Math.max(total, startIndex + transcriptRef.current.length),
+						loadingOlder: false,
+					})
 
 					// Completeness guard: a delta can miss messages when the seq stamps are
 					// not contiguous yet, and a replaced transcript can leave us with rows
 					// the host no longer has. Retry once with a full refetch, then tell the
 					// user instead of silently showing a partial conversation.
 					const want = target.messageCount
-					const have = transcriptRef.current.length
+					// Rows held end at startIndex + length; that is the whole transcript only
+					// when the window reaches back to the first row.
+					const have = windowRef.current.startIndex + transcriptRef.current.length
 					if (want > 0 && have !== want) {
 						const key = `${epoch}:${want}:${have}`
 						if (completenessRef.current.retriedKey !== key) {
@@ -223,8 +277,48 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				sync.inFlight = false
 			}
 		},
-		[applyTranscript, client],
+		[applyTranscript, client, publishWindow],
 	)
+
+	/**
+	 * Page the previous rows of the transcript into the replica. Driven by the
+	 * transcript scrolling to the top — there is no button: reaching the top edge
+	 * is the gesture, and the rows are prepended so the viewport stays where the
+	 * user was reading.
+	 */
+	const loadOlderTranscript = useCallback(async () => {
+		const window = windowRef.current
+		if (window.loadingOlder || window.startIndex <= 0) {
+			return
+		}
+		const epoch = transcriptEpochRef.current ?? 0
+		publishWindow({ ...window, loadingOlder: true })
+		try {
+			const offset = Math.max(0, window.startIndex - TRANSCRIPT_OLDER_PAGE_ROWS)
+			const limit = window.startIndex - offset
+			const response = await client.request("cline.StateService", "getTaskMessages", { fromSeq: 0, limit, offset })
+			if (typeof response?.epoch === "number" && response.epoch > 0 && response.epoch < epoch) {
+				// The conversation moved on while this page was in flight; drop it.
+				publishWindow({ ...windowRef.current, loadingOlder: false })
+				return
+			}
+			const older = normalizeClineMessages(response?.messages)
+			if (older.length > 0) {
+				applyTranscript(prependOlderMessages(transcriptRef.current, older))
+			}
+			publishWindow({
+				startIndex: offset,
+				total: Math.max(window.total, numberOr(response?.messageCount, 0)),
+				loadingOlder: false,
+			})
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err)
+			if (!/not connected|connection closed|disconnected/i.test(message)) {
+				setError(message)
+			}
+			publishWindow({ ...windowRef.current, loadingOlder: false })
+		}
+	}, [applyTranscript, client, publishWindow])
 
 	// The bridge forwards straight into the same ProtoBus handlers the sidebar
 	// uses, so subscribing here yields the identical state and partial messages.
@@ -756,9 +850,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						<>
 							<Transcript
 								actions={actions}
+								hasOlder={windowState.startIndex > 0}
+								loadingOlder={windowState.loadingOlder}
 								messages={messages}
+								onLoadOlder={loadOlderTranscript}
 								pendingAskTs={pendingAsk?.ts}
 								running={taskRunning}
+								windowStart={windowState.startIndex}
 							/>
 
 							<QueuedPrompts busy={busy} items={state?.queuedPrompts ?? []} onCancel={cancelQueued} />
