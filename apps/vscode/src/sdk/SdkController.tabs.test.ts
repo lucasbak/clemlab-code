@@ -38,7 +38,7 @@ function makeRuntime(sessionId: string, options: { pending?: boolean; prompt?: s
 		sessionId,
 		task,
 		translator: { getMinter: () => minter },
-		turnState: { set: vi.fn(), get: vi.fn() },
+		turnState: { set: vi.fn(), get: vi.fn(), touch: vi.fn() },
 		messages: { dispose: vi.fn() },
 		interactions: {
 			hasPendingInteraction: () => options.pending ?? false,
@@ -167,6 +167,21 @@ describe("SdkController — open tabs", () => {
 		controller.task = tabA.task
 
 		expect(tabA.minter.bumpEpoch).not.toHaveBeenCalled()
+	})
+
+	it("re-stamps the turn state of the conversation the view returns to", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const { controller } = makeController([tabA, tabB], "tab-a")
+
+		// Writing in tab-b stamps its phase with the newest seq; coming back to
+		// tab-a would hand the webview a phase it drops as stale (seq is
+		// process-wide), leaving tab-b's "thinking" row on an idle conversation.
+		controller.task = tabB.task
+		expect(tabB.turnState.touch).toHaveBeenCalledTimes(1)
+
+		controller.task = tabA.task
+		expect(tabA.turnState.touch).toHaveBeenCalledTimes(1)
 	})
 
 	it("does nothing when the tab is already focused", async () => {

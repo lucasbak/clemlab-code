@@ -7,12 +7,15 @@
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import {
+	buildConfiguredAgentToolName,
 	type CompareCheckpointResult,
+	type ConfiguredAgentConfig,
 	createRestoredCheckpointMetadata,
 	createUserInstructionConfigService,
 	ensureChatWorkspace,
 	findCheckpointForRun,
 	getProviderAuthStorageId,
+	loadConfiguredAgentConfigs,
 	loadRulesForSystemPromptFromRecords,
 	type PreparedRemoteConfigCoreIntegration,
 	type RuleConfig,
@@ -228,6 +231,9 @@ export class Controller {
 	private readonly messageMinter: MessageIdMinter
 	private readonly idleTranslator: MessageTranslatorState
 	private readonly idleTurnState: TurnStateTracker
+	// Configured agent files (`subagent_<name>` tools) read for the current
+	// workspace root, so a subagent run can be labelled with its pinned model.
+	private configuredAgentConfigsCache?: { workspaceRoot: string | undefined; configs: ConfiguredAgentConfig[] }
 	// Stable sinks handed to the coordinators, which are built once before any
 	// task exists. Each call resolves the focused session's coordinator.
 	private readonly messageSink: FocusedMessageSink
@@ -276,7 +282,8 @@ export class Controller {
 
 	set task(task: TaskProxy | undefined) {
 		const previous = this.focusedTask
-		if (previous?.taskId !== task?.taskId) {
+		const conversationChanged = previous?.taskId !== task?.taskId
+		if (conversationChanged) {
 			// The task view is moving to (or from) a different conversation: a new
 			// tab, a history open, a resume, a close. Bump the replica fence before
 			// the install so the snapshot that follows makes clients replace the
@@ -297,6 +304,14 @@ export class Controller {
 			return
 		}
 		this.ensureRuntime(task)
+		if (conversationChanged) {
+			// The conversation we are handing over holds a turnState stamped before
+			// the one we left, and the webview keeps only the highest-seq TurnState:
+			// it would keep the other conversation's phase and show "thinking" with
+			// a Cancel button on a conversation that is not running. Re-stamp the
+			// phase as the newest so the client adopts it.
+			this.turnStateTracker.touch()
+		}
 		if (previous && previous !== task && !this.sessions.getSession?.(previous.taskId)) {
 			// The view moved on from a task whose session is gone (history open,
 			// rebuild, edited message, checkpoint restore): drop its runtime. A
@@ -370,6 +385,9 @@ export class Controller {
 			() => this.getDisplayedTaskMode(),
 			() => this.lastKnownWorkspaceRoot,
 			() => this.getTaskModelId() ?? this.getSessionModelId(sessionId),
+			// Configured agents can pin their own model; everything else runs on
+			// this conversation's model, so the Agent map can name the model.
+			(toolName) => this.resolveSubagentModelId(toolName, sessionId),
 		)
 		const turnState = new TurnStateTracker(this.messageMinter)
 		const messages = new SdkMessageCoordinator({
@@ -1590,6 +1608,51 @@ export class Controller {
 		}
 		const modelId = session?.startResult?.manifest?.model?.trim() || session?.startConfig?.modelId?.trim()
 		return modelId && modelId !== "unknown" ? modelId : undefined
+	}
+
+	/**
+	 * The model a delegation tool's child agent runs on, for the Agent map and
+	 * `StateService.getSubagentRun`.
+	 *
+	 * A configured agent (`subagent_<name>`, one markdown config file per agent)
+	 * may pin `modelId` in its frontmatter; the SDK builds that child with the
+	 * pinned model and otherwise with the parent's. The generic `spawn_agent` has
+	 * no config file and always inherits the conversation's model. Only the label
+	 * is resolved here — the SDK is what actually builds the child agent.
+	 */
+	private resolveSubagentModelId(toolName: string, sessionId?: string): string | undefined {
+		// A background tab's child agent runs on that session's model, not on the
+		// focused tab's: only the focused task carries the live model object.
+		const inherited =
+			sessionId && this.focusedTask?.taskId !== sessionId
+				? this.getSessionModelId(sessionId)
+				: (this.getTaskModelId() ?? this.getSessionModelId(sessionId))
+		if (!toolName.startsWith("subagent_")) {
+			return inherited
+		}
+		// `_<n>` disambiguates colliding agent names (see buildConfiguredAgentToolDescriptors).
+		const baseName = toolName.replace(/_\d+$/, "")
+		const config = this.configuredAgentConfigs().find(
+			(candidate) => buildConfiguredAgentToolName(candidate.name) === baseName,
+		)
+		return config?.modelId ?? inherited
+	}
+
+	/** Configured agent files for the current workspace, read once per workspace root. */
+	private configuredAgentConfigs(): ConfiguredAgentConfig[] {
+		const workspaceRoot = this.lastKnownWorkspaceRoot
+		const cached = this.configuredAgentConfigsCache
+		if (cached && cached.workspaceRoot === workspaceRoot) {
+			return cached.configs
+		}
+		let configs: ConfiguredAgentConfig[] = []
+		try {
+			configs = loadConfiguredAgentConfigs({ workspaceRoot }).configs
+		} catch (error) {
+			Logger.warn("[SdkController] Failed to load configured agent files:", error)
+		}
+		this.configuredAgentConfigsCache = { workspaceRoot, configs }
+		return configs
 	}
 
 	private beginProviderFailureTelemetryTurn(): void {

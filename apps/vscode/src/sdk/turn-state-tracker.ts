@@ -28,6 +28,20 @@ export class TurnStateTracker {
 		this.seq = this.minter.nextSeq()
 	}
 
+	/**
+	 * Re-stamps the current phase with a fresh seq without changing it.
+	 *
+	 * The seq fence is process-wide, so a conversation the view returns to holds
+	 * a seq older than the one it left. A client that keeps only the highest-seq
+	 * TurnState (the webview replica) would then ignore the phase it is handed
+	 * and keep the other conversation's — "thinking" with a Cancel button on an
+	 * idle conversation. Touching when the view moves makes the phase we hand
+	 * over the newest one.
+	 */
+	touch(): void {
+		this.seq = this.minter.nextSeq()
+	}
+
 	/** Current immutable snapshot for inclusion in the state payload. */
 	get(): TurnState {
 		return { phase: this.phase, anchorTs: this.anchorTs, seq: this.seq }

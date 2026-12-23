@@ -39,4 +39,18 @@ describe("TurnStateTracker", () => {
 		tracker.set("completed")
 		expect(tracker.get().seq).toBeGreaterThan(a)
 	})
+
+	it("touch() re-stamps the phase with a fresh seq without changing it", () => {
+		const minter = new MessageIdMinter()
+		const idle = new TurnStateTracker(minter)
+		const busy = new TurnStateTracker(minter)
+		busy.set("streaming")
+		const busySeq = busy.get().seq
+		// The webview keeps only the highest-seq TurnState. Returning the view to an
+		// idle conversation has to hand it a phase newer than the one it left, or the
+		// streaming phase (thinking row + Cancel button) stays on screen.
+		idle.touch()
+		expect(idle.get().phase).toBe("idle")
+		expect(idle.get().seq).toBeGreaterThan(busySeq)
+	})
 })

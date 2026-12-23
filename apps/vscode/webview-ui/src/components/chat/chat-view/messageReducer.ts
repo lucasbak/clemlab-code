@@ -73,6 +73,10 @@ function resetTo(epoch: number, messages: ClineMessage[], stateVersion: number, 
  * Apply a TurnState update, gated by `seq`. The replica keeps the highest-seq TurnState and
  * ignores older ones, so a late/out-of-order "streaming" can never overwrite a newer
  * "completed" (and vice-versa). Returns the same state when ignored.
+ *
+ * `seq` is process-wide, so this gate is only valid within one conversation: the host
+ * re-stamps the focused conversation's TurnState when the view moves (see
+ * TurnStateTracker.touch) so the phase it hands over is the newest one.
  */
 export function applyTurnState(state: ReplicaState, incoming: TurnState | undefined): ReplicaState {
 	if (!incoming) {
