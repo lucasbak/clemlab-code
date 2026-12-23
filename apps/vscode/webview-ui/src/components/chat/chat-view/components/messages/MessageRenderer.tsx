@@ -65,6 +65,21 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 		return false
 	}, [messageOrGroup, groupedMessages, index])
 
+	// Stable identity: StepRow is memoized on its props, and a fresh actions
+	// object on every streamed partial would re-parse the markdown of every row.
+	const actions = useMemo<RowActions>(
+		() => ({
+			onSetQuote: (quote) => onSetQuote(quote),
+			onReply: (text) => {
+				const suffix = inputValue?.trim() ? `: ${inputValue.trim()}` : ""
+				void TaskServiceClient.askResponse(
+					AskResponseRequest.create({ responseType: "messageResponse", text: text + suffix, images: [] }),
+				).catch((error) => console.error("Error sending option response:", error))
+			},
+		}),
+		[onSetQuote, inputValue],
+	)
+
 	// Browser session group
 	if (Array.isArray(messageOrGroup) && !isActionGroup(messageOrGroup)) {
 		if (isToolGroup(messageOrGroup)) {
@@ -93,15 +108,6 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	}
 
 	const message = messageOrGroup as ClineMessage
-	const actions: RowActions = {
-		onSetQuote: (quote) => onSetQuote(quote),
-		onReply: (text) => {
-			const suffix = inputValue?.trim() ? `: ${inputValue.trim()}` : ""
-			void TaskServiceClient.askResponse(
-				AskResponseRequest.create({ responseType: "messageResponse", text: text + suffix, images: [] }),
-			).catch((error) => console.error("Error sending option response:", error))
-		},
-	}
 
 	return (
 		<div className="cline-rows" data-message-ts={message.ts}>
