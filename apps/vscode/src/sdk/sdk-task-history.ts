@@ -578,6 +578,30 @@ export class SdkTaskHistory {
 		return sdkRecord?.status
 	}
 
+	/**
+	 * Whether the persisted conversation was mid-turn when its session ended.
+	 *
+	 * A session record whose status is still non-terminal ("running"/"idle"/
+	 * "pending") means the process died without recording an outcome — an
+	 * extension-host reload or a crash. That alone says nothing about whether a
+	 * turn was in flight, so the transcript tail decides: see
+	 * sdkMessagesEndMidTurn. Unknown outcomes answer true, keeping the
+	 * conservative Resume Task affordance.
+	 */
+	async isSessionMidTurn(taskId: string): Promise<boolean> {
+		if (this.isCloudTask(taskId)) {
+			return true
+		}
+		const sdkRecord = await this.getSdkRecord(taskId).catch(() => undefined)
+		if (!sdkRecord) {
+			return true
+		}
+		const sdkMessages = await this.withHistoryHost((host) => host.readMessages(taskId) as Promise<SdkMessage[]>).catch(
+			() => undefined,
+		)
+		return sdkMessages ? sdkMessagesEndMidTurn(sdkMessages) : true
+	}
+
 	async isLegacyTask(taskId: string): Promise<boolean> {
 		if (this.isCloudTask(taskId)) {
 			return false
@@ -813,4 +837,25 @@ export class SdkTaskHistory {
 		})
 		this.invalidateMetadataHistoryCache()
 	}
+}
+
+/**
+ * Whether an SDK transcript ends mid-turn: the last message is a user turn whose
+ * reply never arrived (including a tool_result the assistant never reacted to),
+ * or an assistant turn that requested a tool the transcript never answered. A
+ * settled conversation ends on an assistant message with no tool_use block.
+ */
+export function sdkMessagesEndMidTurn(messages: SdkMessage[]): boolean {
+	const last = messages.at(-1)
+	if (!last) {
+		return false
+	}
+	if (last.role === "user") {
+		return true
+	}
+	if (last.role !== "assistant") {
+		return false
+	}
+	const content = last.content
+	return Array.isArray(content) && content.some((block) => (block as { type?: string } | undefined)?.type === "tool_use")
 }

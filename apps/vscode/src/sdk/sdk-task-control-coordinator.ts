@@ -238,6 +238,7 @@ export class SdkTaskControlCoordinator {
 				// postStateToWebview() caller never sees the new id with empty messages.
 				const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
 				const sessionStatus = isLegacyTask ? undefined : await this.options.taskHistory.getSessionStatus(taskId)
+				const midTurn = isLegacyTask ? false : await this.options.taskHistory.isSessionMidTurn(taskId)
 				const rawMessages = await this.options.taskHistory.getClineMessages(taskId)
 				if (isSuperseded()) {
 					return historyItem
@@ -246,7 +247,7 @@ export class SdkTaskControlCoordinator {
 				const cleanedMessages = isLegacyTask
 					? this.appendLegacyTaskWarningAndResumeMessage(messages)
 					: messages.length > 0
-						? this.appendFreshResumeMessage(messages, sessionStatus)
+						? this.appendFreshResumeMessage(messages, sessionStatus, midTurn)
 						: []
 
 				const task = createTaskProxy(
@@ -291,7 +292,7 @@ export class SdkTaskControlCoordinator {
 		return historyItem
 	}
 
-	private appendFreshResumeMessage(messages: ClineMessage[], sessionStatus?: string): ClineMessage[] {
+	private appendFreshResumeMessage(messages: ClineMessage[], sessionStatus?: string, midTurn = true): ClineMessage[] {
 		// The persisted session status is the only reliable completion signal:
 		// SDK conversations do not record a completion tool call in the
 		// transcript (a completed turn and a turn interrupted mid-stream both
@@ -303,6 +304,18 @@ export class SdkTaskControlCoordinator {
 		// data-loss illusion this exists to prevent.
 		const resumeAsk = sessionStatus === "completed" ? "resume_completed_task" : "resume_task"
 		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
+		// A session whose process died without recording an outcome (extension host
+		// reload, crash) keeps a non-terminal status. Only a conversation that was
+		// actually mid-turn needs the Resume Task affordance: a settled one reopens
+		// as a normal idle chat, and the next message rebuilds the session from
+		// history (askResponse already rebuilds when there is no live session).
+		// Offering Resume Task on every reload made a finished conversation look
+		// like a broken task that refuses the chat input.
+		const diedWithoutOutcome =
+			sessionStatus === undefined || sessionStatus === "running" || sessionStatus === "idle" || sessionStatus === "pending"
+		if (resumeAsk === "resume_task" && diedWithoutOutcome && !midTurn) {
+			return cleanedMessages
+		}
 		cleanedMessages.push({
 			ts: nextTranscriptTs(this.options.messages),
 			type: "ask",
