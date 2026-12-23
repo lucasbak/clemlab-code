@@ -5,6 +5,7 @@ import BrowserSessionRow from "@/components/chat/BrowserSessionRow"
 import ChatRow from "@/components/chat/ChatRow"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
+import { isStepRowMessage, StepRow } from "../../rows/StepRow"
 import type { MessageHandlers } from "../../types/chatTypes"
 import { findReasoningForApiReq, isToolGroup } from "../../utils/messageUtils"
 import { ToolGroupRenderer } from "./ToolGroupRenderer"
@@ -87,6 +88,16 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				onSetQuote={onSetQuote}
 				onToggleExpand={onToggleExpand}
 			/>
+		)
+	}
+
+	// Step row (the paired remote UI's compact transcript row). Rows that need
+	// webview affordances the port does not cover yet keep using ChatRow.
+	if (isStepRowMessage(messageOrGroup)) {
+		return (
+			<div className="cline-rows" data-message-ts={messageOrGroup.ts}>
+				<StepRow message={messageOrGroup} />
+			</div>
 		)
 	}
 

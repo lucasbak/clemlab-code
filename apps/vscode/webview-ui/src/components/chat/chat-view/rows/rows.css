@@ -1,0 +1,788 @@
+/*
+ * Transcript rows ported from the paired remote UI (remote-ui/src/components/rows).
+ *
+ * Every selector is scoped under `.cline-rows` so the palette and the row classes
+ * cannot leak into the rest of the webview, and the palette is mapped onto VS Code
+ * theme tokens so the transcript follows the editor theme (light/dark/high-contrast)
+ * instead of the remote UI's own prefers-color-scheme palette.
+ */
+.cline-rows {
+	--bg: var(--vscode-editor-background);
+	--bg-soft: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	--panel: var(--vscode-input-background, rgba(127, 127, 127, 0.12));
+	--panel-2: var(--vscode-list-hoverBackground, rgba(127, 127, 127, 0.18));
+	--border: var(--vscode-panel-border, rgba(127, 127, 127, 0.25));
+	--border-strong: var(--vscode-input-border, rgba(127, 127, 127, 0.4));
+	--text: var(--vscode-foreground);
+	--text-soft: var(--vscode-foreground);
+	--muted: var(--vscode-descriptionForeground, var(--vscode-foreground));
+	--accent: var(--vscode-button-background, #b91c1c);
+	--accent-strong: var(--vscode-button-hoverBackground, #991b1b);
+	--accent-soft: var(--vscode-input-background, rgba(127, 127, 127, 0.12));
+	--link: var(--vscode-textLink-foreground, #3794ff);
+	--danger: var(--vscode-errorForeground, #f14c4c);
+	--ok: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #3fb950));
+	--warn: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow, #d29922));
+	--warn-soft: var(--vscode-inputValidation-warningBackground, rgba(210, 153, 34, 0.15));
+	--plan: var(--vscode-charts-purple, #a371f7);
+	--code-bg: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.1));
+	--rail: var(--vscode-panel-border, rgba(127, 127, 127, 0.25));
+	--mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+	--sans: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+	color: var(--text);
+	font-family: var(--sans);
+}
+
+/* The webview's base layer clamps every paragraph to three lines and pins spans to
+   a fixed line-height; the transcript's markdown must flow freely instead. */
+.cline-rows p {
+	display: block;
+	-webkit-line-clamp: unset;
+	line-clamp: none;
+	overflow: visible;
+}
+
+.cline-rows .row {
+	margin-bottom: 8px;
+}
+
+.cline-rows .row:last-child {
+	margin-bottom: 0;
+}
+
+.cline-rows .row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.cline-rows .text-row .md {
+	font-size: 14.5px;
+	line-height: 1.6;
+	color: var(--text);
+}
+
+.cline-rows .text-row.completion {
+	border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+	background: color-mix(in srgb, var(--ok) 6%, transparent);
+	border-radius: 12px;
+	padding: 10px 12px;
+}
+
+.cline-rows .completion-badge {
+	align-self: flex-start;
+	font-size: 11px;
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	color: var(--ok);
+	font-weight: 600;
+}
+
+/* User prompt: right-aligned grey bubble (as in the redesign), with the clock
+   time under it. Long prompts collapse behind a chevron in the bubble. */
+.cline-rows .user-row {
+	align-items: flex-end;
+	gap: 4px;
+}
+
+.cline-rows .user-bubble {
+	position: relative;
+	max-width: 88%;
+	background: var(--panel);
+	border: 0;
+	border-radius: 16px 16px 6px 16px;
+	padding: 10px 14px;
+}
+
+.cline-rows .user-bubble.has-toggle {
+	padding-right: 34px;
+}
+
+.cline-rows .user-bubble .md {
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+.cline-rows .user-bubble.collapsed {
+	max-height: 7.5em;
+	overflow: hidden;
+}
+
+.cline-rows .user-bubble.collapsed::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 2.2em;
+	background: linear-gradient(to bottom, transparent, var(--panel));
+	pointer-events: none;
+}
+
+.cline-rows .user-expand {
+	position: absolute;
+	top: 50%;
+	right: 8px;
+	transform: translateY(-50%);
+	z-index: 1;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--text-soft);
+	font-size: 13px;
+	line-height: 1;
+}
+
+.cline-rows .user-expand:hover:not(:disabled) {
+	background: var(--panel-2);
+}
+
+.cline-rows .user-time {
+	align-self: flex-end;
+	font-size: 11.5px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Per-message action row: relative time + copy, under assistant text. Kept as a
+   compact left-aligned cluster (the timestamp used to be pushed to the far right
+   edge, where it read as a stray floating label next to the copy button). */
+.cline-rows .msg-meta {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 18px;
+	margin-left: -5px;
+	font-size: 11px;
+	color: var(--muted);
+}
+
+.cline-rows .msg-copy {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.cline-rows .msg-copy:hover:not(:disabled) {
+	background: var(--panel-2);
+	color: var(--text);
+}
+
+.cline-rows .msg-copy.copied {
+	color: var(--ok);
+}
+
+.cline-rows .msg-meta-time {
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Step rows: a dot on the left, a hairline rail joining consecutive steps, the
+   label + detail on one line and the meta pinned right — "Bash  read the plug's
+   identity   6 lines ›". */
+.cline-rows .row-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	text-align: left;
+	border: 0;
+	background: transparent;
+	padding: 2px 0;
+	font-size: 13.5px;
+	color: var(--text-soft);
+	min-width: 0;
+}
+
+.cline-rows .row-head:hover:not(:disabled) {
+	background: transparent;
+	color: var(--text);
+}
+
+.cline-rows .row-head.static {
+	cursor: default;
+}
+
+.cline-rows .row-verb {
+	flex: none;
+	color: var(--text-soft);
+	font-weight: 400;
+}
+
+.cline-rows .row-detail {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text);
+	font-weight: 600;
+}
+
+/* The directory part of a path stays quiet so the file name reads first. */
+.cline-rows .row-detail .muted {
+	font-weight: 400;
+}
+
+.cline-rows .row-preview {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.cline-rows .row-stats {
+	flex: none;
+	font-size: 12px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.cline-rows .row-chevron {
+	flex: none;
+	margin-left: 2px;
+	font-size: 12px;
+	color: var(--muted);
+}
+
+.cline-rows .row-actions {
+	display: flex;
+	gap: 8px;
+	padding: 4px 0 2px 20px;
+}
+
+/* The rail: each step draws its own dot and a hairline down to the next row, so
+   a run of steps reads as one connected sequence. */
+.tool-row,
+.command-row,
+.reasoning-row,
+.action-group,
+.subagent-row,
+.fallback-row,
+.cline-rows .error-row {
+	position: relative;
+	padding-left: 20px;
+}
+
+.tool-row::before,
+.command-row::before,
+.reasoning-row::before,
+.action-group::before,
+.subagent-row::before,
+.fallback-row::before,
+.cline-rows .error-row::before {
+	content: "";
+	position: absolute;
+	left: 3px;
+	top: 10px;
+	bottom: -8px;
+	width: 1px;
+	background: var(--rail);
+}
+
+.tool-row::after,
+.command-row::after,
+.reasoning-row::after,
+.action-group::after,
+.subagent-row::after,
+.fallback-row::after,
+.cline-rows .error-row::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 7px;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--ok);
+}
+
+/* Grey dot for rows that carry no result (thinking, unknown payloads); amber
+   while the row is the ask the extension is blocked on. */
+.reasoning-row::after,
+.cline-rows .fallback-row::after {
+	background: var(--border-strong);
+}
+
+.tool-row.pending::after,
+.command-row.pending::after,
+.cline-rows .action-group.running::after {
+	background: var(--warn);
+}
+
+.cline-rows .pending-hint {
+	font-size: 12px;
+	color: var(--warn);
+}
+
+/* Question asks (ask_question / plan_mode_respond): the question plus its
+   suggested answers as tappable buttons, mirroring the sidebar's option list. */
+.cline-rows .option-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 2px;
+}
+
+.cline-rows .option-btn {
+	width: 100%;
+	text-align: left;
+	padding: 9px 12px;
+	border-radius: 12px;
+	border: 1px solid var(--border);
+	background: var(--bg);
+	color: var(--text);
+	font-size: 13px;
+	line-height: 1.4;
+	white-space: normal;
+}
+
+.cline-rows .option-btn.selected {
+	border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+	background: var(--accent-soft);
+	color: var(--text);
+	opacity: 1;
+}
+
+.cline-rows .question-row.pending .option-btn:not(:disabled) {
+	border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.cline-rows .command-row .row-detail {
+	color: var(--text);
+}
+
+.cline-rows .command-output {
+	border-left: 2px solid var(--border);
+	padding-left: 12px;
+	margin-left: 3px;
+}
+
+.cline-rows .command-output .link {
+	display: block;
+	margin-bottom: 4px;
+}
+
+.cline-rows .reasoning-body {
+	border-left: 2px solid var(--border);
+	padding: 2px 0 2px 12px;
+	margin-left: 3px;
+	font-size: 12.5px;
+	color: var(--muted);
+	white-space: pre-wrap;
+}
+
+/* Action runs: "Ran 5 commands ›" */
+.cline-rows .action-group {
+	display: flex;
+	flex-direction: column;
+}
+
+.cline-rows .group-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	text-align: left;
+	border: 0;
+	background: transparent;
+	padding: 2px 0;
+	font-size: 13.5px;
+	color: var(--text);
+}
+
+.cline-rows .group-head:hover {
+	background: transparent;
+	color: var(--text);
+}
+
+.cline-rows .group-label {
+	flex: 1;
+	min-width: 0;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cline-rows .group-meta {
+	flex: none;
+	font-size: 12px;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.cline-rows .group-diff {
+	display: inline-flex;
+	gap: 6px;
+	flex: none;
+	font-size: 12px;
+}
+
+.cline-rows .group-chevron {
+	flex: none;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.cline-rows .group-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 6px 0 2px 3px;
+	padding-left: 13px;
+	border-left: 1px solid var(--rail);
+}
+
+/* Dividers */
+.cline-rows .divider-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 11.5px;
+	color: var(--muted);
+}
+
+.cline-rows .divider-line {
+	flex: 1;
+	height: 1px;
+	background: var(--border);
+}
+
+.cline-rows .divider-text {
+	flex: none;
+	white-space: nowrap;
+}
+
+.cline-rows .api-divider {
+	margin: 2px 0;
+}
+
+/* Markdown */
+.cline-rows .row .md {
+	min-width: 0;
+	max-width: 100%;
+	/* Paths, hashes and inline code must wrap rather than widen the column:
+	   a single unbreakable run makes the transcript pan sideways on iOS. */
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
+.cline-rows .md > :first-child {
+	margin-top: 0;
+}
+
+.cline-rows .md > :last-child {
+	margin-bottom: 0;
+}
+
+.cline-rows .md p {
+	margin: 0 0 10px;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.cline-rows .md h4 {
+	margin: 16px 0 8px;
+	line-height: 1.3;
+	font-weight: 700;
+	letter-spacing: -0.01em;
+}
+
+.cline-rows .md h1 {
+	font-size: 17px;
+}
+
+.cline-rows .md h2 {
+	font-size: 16px;
+}
+
+.cline-rows .md h3 {
+	font-size: 15px;
+}
+
+.md ul,
+.cline-rows .md ol {
+	margin: 0 0 10px;
+	padding-left: 20px;
+}
+
+.cline-rows .md li {
+	margin: 3px 0;
+}
+
+.cline-rows .md li > p {
+	margin: 0;
+}
+
+.cline-rows .md strong {
+	font-weight: 650;
+}
+
+.cline-rows .md a {
+	color: var(--link);
+	text-decoration: none;
+}
+
+.cline-rows .md a:hover {
+	text-decoration: underline;
+}
+
+.cline-rows .md code {
+	font-family: var(--mono);
+	font-size: 0.88em;
+	background: var(--code-bg);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 2px 6px;
+}
+
+.cline-rows .md pre {
+	margin: 0 0 6px;
+	max-width: 100%;
+	overflow-x: auto;
+	background: var(--code-bg);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 8px 10px;
+}
+
+.cline-rows .md pre code {
+	background: transparent;
+	border: 0;
+	padding: 0;
+	font-size: 11.5px;
+	line-height: 1.5;
+}
+
+.cline-rows .md blockquote {
+	margin: 0 0 8px;
+	padding-left: 12px;
+	border-left: 3px solid var(--border-strong);
+	color: var(--text-soft);
+}
+
+/* Tables scroll inside their own box, never the transcript. The scroll
+   container is a plain block wrapper: `display: block` on the <table> itself
+   is not enough in WebKit, where the table still reports its max-content
+   width to the parent. */
+.cline-rows .md-table-scroll {
+	margin: 0 0 8px;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.cline-rows .md table {
+	border-collapse: collapse;
+	margin: 0;
+	font-size: 12.5px;
+	width: max-content;
+	min-width: 100%;
+}
+
+.md th,
+.cline-rows .md td {
+	border: 1px solid var(--border);
+	padding: 6px 10px;
+	text-align: left;
+}
+
+.cline-rows .md th {
+	background: var(--panel);
+	font-weight: 600;
+}
+
+.cline-rows .md hr {
+	border: 0;
+	border-top: 1px solid var(--border);
+	margin: 14px 0;
+}
+
+/* Code + diffs */
+.cline-rows pre.code {
+	margin: 0;
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.5;
+	background: var(--code-bg);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 10px 12px;
+	overflow-x: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+	color: var(--text-soft);
+}
+
+.cline-rows pre.code.row {
+	display: block;
+}
+
+.cline-rows .diff {
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	overflow-x: auto;
+	background: var(--code-bg);
+	padding: 6px 0;
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.cline-rows .diff-line {
+	display: flex;
+	gap: 8px;
+	padding: 0 12px;
+	white-space: pre;
+}
+
+.cline-rows .diff-line.add {
+	background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.cline-rows .diff-line.del {
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.cline-rows .diff-sign {
+	flex: none;
+	width: 10px;
+	color: var(--muted);
+}
+
+.cline-rows .diff-text {
+	color: var(--text-soft);
+}
+
+/* Errors + asks */
+.cline-rows .ask-row {
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	padding: 14px 16px;
+	background: var(--bg);
+}
+
+.cline-rows .ask-row.pending {
+	border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+	background: var(--warn-soft);
+}
+
+.cline-rows .ask-title {
+	font-weight: 600;
+	font-size: 14px;
+	letter-spacing: -0.01em;
+}
+
+/* Errors read as a step row with a red dot; the payload toggle lives in the head. */
+.cline-rows .error-row::after {
+	background: var(--danger);
+}
+
+.cline-rows .error-row.pending::after {
+	background: var(--warn);
+}
+
+/* Subagents */
+
+.cline-rows .subagent-items {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.cline-rows .subagent-item {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.cline-rows .subagent-item-head {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-size: 12.5px;
+}
+
+.cline-rows .subagent-index {
+	flex: none;
+	font-size: 11px;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.cline-rows .subagent-item-detail {
+	font-size: 12.5px;
+	color: var(--muted);
+	padding-left: 18px;
+}
+
+/* The agent-map link sits under the items, left-aligned with them. */
+.cline-rows .subagent-items .link {
+	align-self: flex-start;
+	text-align: left;
+}
+
+.cline-rows .subagent-prompt {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12.5px;
+	color: var(--text-soft);
+}
+
+.cline-rows .subagent-result {
+	font-size: 12.5px;
+	color: var(--muted);
+	padding-left: 18px;
+}
+
+.cline-rows .subagent-prompts {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 2px 0 0;
+	padding-left: 18px;
+	font-size: 12.5px;
+	color: var(--text-soft);
+}
+
+/* Subagent status glyphs: ✓ green, ✕ red, ○ grey (running rows show a spinner). */
+.cline-rows .glyph {
+	flex: none;
+	font-size: 12px;
+	line-height: 1;
+}
+
+.cline-rows .glyph.status-completed {
+	color: var(--ok);
+}
+
+.cline-rows .glyph.status-failed {
+	color: var(--danger);
+}
+
+.cline-rows .glyph.status-pending {
+	color: var(--muted);
+}
