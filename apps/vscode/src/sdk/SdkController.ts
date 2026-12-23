@@ -4,6 +4,8 @@
 // Controller but delegates session lifecycle (initTask, askResponse,
 // cancelTask, …) to the Cline SDK (@cline/core) and bridges SDK events to
 // the webview's gRPC streams.
+
+import { AsyncLocalStorage } from "node:async_hooks"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import {
@@ -231,6 +233,14 @@ export class Controller {
 	private readonly messageMinter: MessageIdMinter
 	private readonly idleTranslator: MessageTranslatorState
 	private readonly idleTurnState: TurnStateTracker
+	/**
+	 * Per-view conversation focus. The default view (the sidebar, and every paired
+	 * remote device) shows the host's focused task; an editor-tab panel is its own
+	 * view with its own conversation, bound for the duration of each of its calls
+	 * by `runInView`.
+	 */
+	private readonly viewContext = new AsyncLocalStorage<{ viewId: string }>()
+	private readonly viewTaskIds = new Map<string, string>()
 	// Configured agent files (`subagent_<name>` tools) read for the current
 	// workspace root, so a subagent run can be labelled with its pinned model.
 	private configuredAgentConfigsCache?: { workspaceRoot: string | undefined; configs: ConfiguredAgentConfig[] }
@@ -277,10 +287,17 @@ export class Controller {
 	 * session's runtime is created on first install.
 	 */
 	get task(): TaskProxy | undefined {
-		return this.focusedTask
+		return this.taskForView()
 	}
 
 	set task(task: TaskProxy | undefined) {
+		const viewId = this.currentViewId()
+		if (viewId) {
+			// An editor-tab panel's own conversation. The host's focus (the sidebar
+			// and paired remote devices) is left alone.
+			this.setViewTask(viewId, task)
+			return
+		}
 		const previous = this.focusedTask
 		const conversationChanged = previous?.taskId !== task?.taskId
 		if (conversationChanged) {
@@ -329,7 +346,68 @@ export class Controller {
 
 	/** The focused session's runtime, or undefined when no task is shown. */
 	private get focusedRuntime(): SessionRuntime | undefined {
-		return this.runtimeFor(this.focusedTask?.taskId)
+		return this.runtimeFor(this.taskForView()?.taskId)
+	}
+
+	/**
+	 * Runs `fn` with `viewId` as the calling view. The default view (undefined —
+	 * the sidebar and every paired remote device) shows the host's focused task;
+	 * an editor-tab panel is its own view with its own conversation.
+	 *
+	 * The binding is per call so the getters below (task, focusedRuntime, and
+	 * everything derived from them: turn state, translator, interactions,
+	 * settings overlay, active session) resolve against the calling view without
+	 * an id threaded through every coordinator.
+	 */
+	runInView<T>(viewId: string | undefined, fn: () => T): T {
+		return viewId ? this.viewContext.run({ viewId }, fn) : fn()
+	}
+
+	/** The id of the view the current call belongs to, or undefined for the default view. */
+	currentViewId(): string | undefined {
+		// `viewContext` is absent on prototype-based test doubles, which have no views.
+		return this.viewContext?.getStore()?.viewId
+	}
+
+	/** The conversation the calling view is showing. */
+	private taskForView(): TaskProxy | undefined {
+		const viewId = this.currentViewId()
+		if (!viewId) {
+			return this.focusedTask
+		}
+		const taskId = this.viewTaskIds?.get(viewId)
+		return taskId ? this.runtimeFor(taskId)?.task : undefined
+	}
+
+	/**
+	 * Installs (or clears) the conversation an editor-tab panel shows. Only that
+	 * view's replica is fenced: the epoch bump makes its next snapshot replace the
+	 * transcript it holds, and the other views' next snapshots (authoritative for
+	 * their own conversation) replace theirs unchanged.
+	 */
+	private setViewTask(viewId: string, task: TaskProxy | undefined): void {
+		const previousTaskId = this.viewTaskIds.get(viewId)
+		if (!task) {
+			if (previousTaskId) {
+				this.viewTaskIds.delete(viewId)
+				if (previousTaskId !== this.focusedTask?.taskId) {
+					// The panel's tab is closed; its runtime goes with it unless the
+					// host (or another view) still shows that conversation.
+					const runtime = this.runtimeFor(previousTaskId)
+					if (runtime) {
+						this.disposeRuntime(runtime.task)
+					}
+				}
+			}
+			return
+		}
+		const conversationChanged = previousTaskId !== task.taskId
+		this.ensureRuntime(task)
+		this.viewTaskIds.set(viewId, task.taskId)
+		if (conversationChanged) {
+			this.messageMinter.bumpEpoch()
+			this.runtimeFor(task.taskId)?.turnState.touch()
+		}
 	}
 
 	/** The runtime that owns `sessionId`'s transcript — focused or background. */
@@ -535,6 +613,13 @@ export class Controller {
 	constructor(readonly context: ClineExtensionContext) {
 		// StateManager must be initialized before creating the Controller
 		this.stateManager = StateManager.get()
+		// Settings reads resolve against the conversation the calling view shows:
+		// the host's focused task for the default view, the panel's own tab for an
+		// editor-tab view (null = that view has no conversation yet → global settings).
+		this.stateManager.setTaskOverlayResolver?.(() => {
+			const viewId = this.currentViewId()
+			return viewId ? (this.viewTaskIds.get(viewId) ?? null) : undefined
+		})
 		syncTelemetrySettingFromSharedGlobalSettings(this.stateManager)
 		this.sdkTelemetry = createVscodeSdkTelemetryHandle()
 		this.statePostDebouncer = new StatePostDebouncer({
@@ -638,6 +723,10 @@ export class Controller {
 				})
 			},
 			onDidBecomeIdle: () => this.handleSessionBecameIdle(),
+			// The session a call acts on is the one the calling view shows: the host's
+			// focused session for the default view (sidebar, remote devices), the
+			// panel's own conversation for an editor-tab view.
+			getActiveSessionId: () => this.taskForView()?.taskId,
 			beforeStartSession: () => this.ensureRemoteConfigForSessionStart(),
 			getRemoteConfigIntegration: () => this.remoteConfigCoreIntegration,
 			foregroundCommands: this.foregroundCommands,
@@ -2646,7 +2735,7 @@ export class Controller {
 				id: session.sessionId,
 				title: task ? this.taskTitleFor(task) : session.sessionId,
 				status,
-				focused: this.focusedTask?.taskId === session.sessionId,
+				focused: this.taskForView()?.taskId === session.sessionId,
 				remote: runtime?.remoteControlEnabled === true,
 			}
 		})
@@ -2677,6 +2766,11 @@ export class Controller {
 	 * session already ended is reopened from history instead.
 	 */
 	async focusTask(taskId: string): Promise<void> {
+		const viewId = this.currentViewId()
+		if (viewId) {
+			await this.focusTaskInView(viewId, taskId)
+			return
+		}
 		const runtime = this.runtimeFor(taskId)
 		if (!runtime || !this.sessions.getSession(taskId)) {
 			await this.showTaskWithId(taskId)
@@ -2694,6 +2788,33 @@ export class Controller {
 		// Swap the settings overlay to this tab's own before posting state, so the
 		// model/mode the webview shows is this conversation's, not the last tab's.
 		await this.stateManager.focusTask(taskId)
+		await this.postStateToWebview()
+	}
+
+	/**
+	 * Brings an open tab to one editor-tab panel's view. The host's focus — what
+	 * the sidebar and paired remote devices show — is left alone.
+	 */
+	private async focusTaskInView(viewId: string, taskId: string): Promise<void> {
+		const runtime = this.runtimeFor(taskId)
+		if (!runtime || !this.sessions.getSession(taskId)) {
+			// Not live: open it from history into this view. showTaskWithId installs
+			// through the `task` setter, which routes to the calling view.
+			await this.showTaskWithId(taskId)
+			return
+		}
+		if (this.viewTaskIds.get(viewId) === taskId) {
+			return
+		}
+		this.task = runtime.task
+		// Read this conversation's settings overlay if it has not been loaded yet.
+		// Which overlay the view reads is resolved from the view itself, so the
+		// host's focused overlay is untouched.
+		try {
+			await this.stateManager.loadTaskSettings(taskId)
+		} catch (error) {
+			Logger.debug(`[SdkController] focusTaskInView: could not load task settings: ${error}`)
+		}
 		await this.postStateToWebview()
 	}
 

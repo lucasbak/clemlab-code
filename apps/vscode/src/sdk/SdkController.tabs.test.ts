@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const exposure = vi.hoisted(() => ({
@@ -84,6 +85,8 @@ function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: s
 		postStateToWebview: vi.fn(async () => {}),
 		stateManager: { focusTask: vi.fn(async () => {}) },
 		idleTurnState: { set: vi.fn(), get: vi.fn(), touch: vi.fn() },
+		viewContext: new AsyncLocalStorage<{ viewId: string }>(),
+		viewTaskIds: new Map<string, string>(),
 		remoteOriginatedTasks: 0,
 	})
 	return { controller, sessions }
@@ -182,6 +185,30 @@ describe("SdkController — open tabs", () => {
 
 		controller.task = tabA.task
 		expect(tabA.turnState.touch).toHaveBeenCalledTimes(1)
+	})
+
+	it("gives an editor-tab view its own conversation without moving the host focus", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "Sidebar conversation" })
+		const tabB = makeRuntime("tab-b", { prompt: "Panel conversation" })
+		const { controller } = makeController([tabA, tabB], "tab-a")
+
+		// The panel opens tab-b in its own view; the sidebar keeps tab-a.
+		controller.runInView("panel-1", () => {
+			controller.task = tabB.task
+		})
+
+		expect(controller.focusedTask.taskId).toBe("tab-a")
+		expect(controller.task?.taskId).toBe("tab-a")
+		expect(controller.runInView("panel-1", () => controller.task?.taskId)).toBe("tab-b")
+
+		// Each view's tab list marks its own conversation as the focused one.
+		const sidebarTabs = SdkController.prototype.listOpenTasks.call(controller as never)
+		expect(sidebarTabs.find((tab) => tab.id === "tab-a")?.focused).toBe(true)
+		const panelTabs: { id: string; focused: boolean }[] = controller.runInView("panel-1", () =>
+			SdkController.prototype.listOpenTasks.call(controller as never),
+		)
+		expect(panelTabs.find((tab) => tab.id === "tab-b")?.focused).toBe(true)
+		expect(panelTabs.find((tab) => tab.id === "tab-a")?.focused).toBe(false)
 	})
 
 	it("re-stamps the home view's phase when the focused conversation is closed", () => {

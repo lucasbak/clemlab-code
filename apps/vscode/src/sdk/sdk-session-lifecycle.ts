@@ -29,6 +29,12 @@ export interface SdkSessionLifecycleOptions {
 	mcpHub: McpHub
 	requestToolApproval: RequestToolApprovalHandler
 	askQuestion: AskQuestionHandler
+	/**
+	 * The session the calling view shows: the focused session for the default view
+	 * (sidebar and paired remote devices), the panel's own conversation for an
+	 * editor-tab view. When omitted the focused session is used.
+	 */
+	getActiveSessionId?: () => string | undefined
 	/** Custom `editor` executor (diff-view edit pipeline); replaces the SDK's disk writer. */
 	editorExecutor?: EditorExecutorHandler
 	/** Custom `apply_patch` executor (reverts the diff preview, then applies via the SDK default). */
@@ -107,9 +113,10 @@ export class SdkSessionLifecycle {
 
 	constructor(private readonly options: SdkSessionLifecycleOptions) {}
 
-	/** The focused session: the one the task view shows. */
+	/** The session the calling view shows: its own tab for an editor-tab view, else the focused one. */
 	private get activeSession(): ActiveSession | undefined {
-		return this.focusedSessionId ? this.sessions.get(this.focusedSessionId) : undefined
+		const sessionId = this.options.getActiveSessionId?.() ?? this.focusedSessionId
+		return sessionId ? this.sessions.get(sessionId) : undefined
 	}
 
 	/**

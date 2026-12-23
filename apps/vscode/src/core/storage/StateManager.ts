@@ -65,6 +65,11 @@ export class StateManager {
 	private loadedTaskSettings = new Set<string>()
 	/** The task whose overlay `getGlobalSettingsKey()` resolves against. */
 	private focusedTaskId: string | undefined
+	/**
+	 * Per-view overlay resolution (see `setTaskOverlayResolver`). Undefined while
+	 * only the default view — the sidebar and paired remote devices — exists.
+	 */
+	private taskOverlayResolver?: () => string | null | undefined
 	private sessionOverrideCache: Partial<Settings> = {}
 	private remoteConfigCache: Partial<RemoteConfigFields> = {} as RemoteConfigFields
 	private secretsCache: Secrets = {} as Secrets
@@ -486,7 +491,7 @@ export class StateManager {
 		}
 
 		// Construct API configuration from cached component keys
-		return this.constructApiConfigurationFromCache(arguments.length > 0 ? taskId : this.focusedTaskId)
+		return this.constructApiConfigurationFromCache(arguments.length > 0 ? taskId : this.overlayTaskId)
 	}
 
 	/**
@@ -569,7 +574,28 @@ export class StateManager {
 		if (!this.isInitialized) {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
-		return this.getSettingWithOverride(key)
+		return this.getSettingWithOverride(key, this.overlayTaskId)
+	}
+
+	/**
+	 * The task whose overlay `getGlobalSettingsKey()` reads: the calling view's
+	 * conversation when a view (an editor-tab panel) is bound, the focused task
+	 * for the default view. A `null` from the resolver means "no overlay" — a view
+	 * with no conversation shows global settings, not another tab's.
+	 */
+	private get overlayTaskId(): string | undefined {
+		const resolved = this.taskOverlayResolver?.()
+		return resolved === undefined ? this.focusedTaskId : (resolved ?? undefined)
+	}
+
+	/**
+	 * Binds `getGlobalSettingsKey()` to the conversation the calling view shows.
+	 * The resolver returns undefined for the default view (sidebar and paired
+	 * remote devices — the focused task), null for a view with no conversation,
+	 * or the id of the task that view is showing.
+	 */
+	setTaskOverlayResolver(resolver: () => string | null | undefined): void {
+		this.taskOverlayResolver = resolver
 	}
 
 	/**
@@ -828,10 +854,7 @@ export class StateManager {
 	 * `taskId` defaults to the focused task. Pass undefined to resolve against
 	 * global settings only (see getTaskSetting).
 	 */
-	private getSettingWithOverride<K extends keyof Settings>(
-		key: K,
-		taskId: string | undefined = this.focusedTaskId,
-	): Settings[K] {
+	private getSettingWithOverride<K extends keyof Settings>(key: K, taskId: string | undefined): Settings[K] {
 		const remoteValue = this.remoteConfigCache[key]
 		if (remoteValue !== undefined) {
 			return remoteValue
