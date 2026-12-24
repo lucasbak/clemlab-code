@@ -32,6 +32,23 @@ describe("step row parsers", () => {
 		expect(describeCommand("ls -la")).toBe("ls")
 	})
 
+	it("labels a chain by its action, not by the tail that trims output", () => {
+		expect(describeCommand("cd /repo && git push origin main 2>&1 | tail -6")).toBe("git push origin main")
+		expect(describeCommand("env | grep -i -E 'vsce|ovsx' | sed 's/=.*/=<set>/'")).toBe("grep vsce|ovsx")
+		expect(describeCommand("sed 's/=.*/=<set>/'")).toBe("sed s/=.*/=<set>/")
+		expect(describeCommand("python3 -c \"print('a | b')\"")).toBe("python3 print('a | b')")
+		expect(describeCommand("cd /repo")).toBe("cd /repo")
+	})
+
+	it("counts the commands of a batch instead of naming only the last one", () => {
+		const batch = [
+			"cd /repo && git push origin main 2>&1 | tail -6",
+			"cd /repo/apps/vscode && sed -n 1,40p scripts/publish-marketplace.mjs",
+			"env | grep -i -E 'vsce|ovsx|marketplace' | sed 's/=.*/=<set>/'",
+		].join(" && ")
+		expect(describeCommand(batch)).toBe("git push origin main +2 more")
+	})
+
 	it("counts adds and removes in a SEARCH/REPLACE diff", () => {
 		const lines = parseDiff(["------- SEARCH", "keep", "gone", "=======", "keep", "added", "+++++++ REPLACE"].join("\n"))
 		expect(lines.filter((l) => l.kind === "remove").map((l) => l.text)).toEqual(["keep", "gone"])

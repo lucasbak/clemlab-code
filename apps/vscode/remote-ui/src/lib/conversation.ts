@@ -523,10 +523,43 @@ export function parseCommandText(text: string | undefined): { command: string; o
 	return { command, output }
 }
 
-/** Leading plumbing that says nothing about what a command does. */
-const COMMAND_WRAPPERS = new Set(["timeout", "env", "nohup", "sudo", "command", "nice", "time", "cd"])
+/**
+ * Leading plumbing that says nothing about what a command does. `cd` is not
+ * here: it is a program in its own right (`PLUMBING_PROGRAMS`) whose argument
+ * is a directory, so it must never be read as `cd <program>`.
+ */
+const COMMAND_WRAPPERS = new Set(["timeout", "env", "nohup", "sudo", "command", "nice", "time"])
+
+/**
+ * Programs whose own segment names no action: `cd /repo && bun test` is one
+ * action (`bun test`), and the first stage of `env | grep …` is the grep.
+ */
+const PLUMBING_PROGRAMS = new Set([
+	"cd",
+	"pushd",
+	"popd",
+	"export",
+	"set",
+	"unset",
+	"source",
+	".",
+	"true",
+	"false",
+	"sleep",
+	"wait",
+	"env",
+	"umask",
+	"shopt",
+	"alias",
+])
 
 const COMMAND_DESCRIPTION_MAX_CHARS = 64
+
+/** `FOO=bar` — not a quoted sed script that happens to contain `=`. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** Redirections (`2>&1`, `>/dev/null`) are plumbing, not operands. */
+const REDIRECTION = /^\d*[<>]/
 
 function baseName(path: string): string {
 	const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
@@ -538,43 +571,127 @@ function stripQuotes(token: string): string {
 	return token.replace(/^['"`]+|['"`]+$/g, "")
 }
 
-/**
- * Mirrors the sidebar's describeCommand (webview-ui chat-view rows): a short,
- * readable fallback label for a shell command when the model sent no
- * `description` — the last segment of the chain, minus wrappers and flags:
- * `bunx biome lint`, `git commit`, `npm test`. A bare program name is not a
- * summary, so when the flags arrive before any operand the first real argument
- * is kept: `head -5 app.log` → `head app.log`.
- */
-export function describeCommand(command: string | undefined): string {
-	const firstLine =
-		(command ?? "")
-			.split("\n")
-			.map((line) => line.trim())
-			.find((line) => line.length > 0)
-			?.replace(/^`+|`+$/g, "") ?? ""
-	if (!firstLine) {
-		return ""
-	}
-	const segments = firstLine
-		.split(/&&|\|\||;|\|/)
-		.map((segment) => segment.trim())
-		.filter(Boolean)
-	const segment = segments.at(-1) ?? firstLine
+/** Splits a stage into words, keeping a quoted argument (`-c "a | b"`) whole. */
+function splitWords(stage: string): string[] {
 	const words: string[] = []
-	for (const token of segment.split(/\s+/).filter(Boolean)) {
-		if (words.length === 0) {
-			// Leading plumbing: `FOO=bar`, `timeout 120`, `env`, `sudo`.
-			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || COMMAND_WRAPPERS.has(token) || /^\d+[smhd]?$/.test(token)) {
-				continue
+	let current = ""
+	let quote: string | undefined
+	for (const char of stage) {
+		if (quote) {
+			current += char
+			if (char === quote) {
+				quote = undefined
 			}
-			words.push(baseName(token))
 			continue
 		}
-		if (token.startsWith("-") || /^[|<>]/.test(token) || token.includes("=")) {
-			// Once the label already reads as an action (`git commit`) the flag
-			// wall ends it; while it is still just a program name (`head`) keep
-			// scanning for the operand that makes the row meaningful.
+		if (char === "'" || char === '"' || char === "`") {
+			quote = char
+			current += char
+			continue
+		}
+		if (/\s/.test(char)) {
+			if (current) {
+				words.push(current)
+				current = ""
+			}
+			continue
+		}
+		current += char
+	}
+	if (current) {
+		words.push(current)
+	}
+	return words
+}
+
+function capLabel(label: string): string {
+	return label.length > COMMAND_DESCRIPTION_MAX_CHARS ? `${label.slice(0, COMMAND_DESCRIPTION_MAX_CHARS - 1)}…` : label
+}
+
+/**
+ * Splits a command line into commands (`&&`, `||`, `;`, newline) and each
+ * command into pipeline stages (`|`), ignoring separators inside quotes:
+ * `sed 's/a|b/c/'` and `python3 -c "x | y"` are one stage, not three.
+ */
+function splitCommandLine(line: string): string[][] {
+	const commands: string[][] = []
+	let stages: string[] = []
+	let current = ""
+	let quote: string | undefined
+	const pushStage = (): void => {
+		const stage = current.trim()
+		if (stage) {
+			stages.push(stage)
+		}
+		current = ""
+	}
+	const pushCommand = (): void => {
+		pushStage()
+		if (stages.length > 0) {
+			commands.push(stages)
+		}
+		stages = []
+	}
+	for (let index = 0; index < line.length; index++) {
+		const char = line[index]
+		if (quote) {
+			current += char
+			if (char === quote) {
+				quote = undefined
+			}
+			continue
+		}
+		if (char === "'" || char === '"' || char === "`") {
+			quote = char
+			current += char
+			continue
+		}
+		const pair = line.slice(index, index + 2)
+		if (pair === "&&" || pair === "||") {
+			pushCommand()
+			index++
+			continue
+		}
+		if (char === ";" || char === "\n") {
+			pushCommand()
+			continue
+		}
+		if (char === "|") {
+			pushStage()
+			continue
+		}
+		current += char
+	}
+	pushCommand()
+	return commands
+}
+
+interface CommandStage {
+	/** The program the stage runs, without its directory (`/usr/bin/sed` → `sed`). */
+	program: string
+	/** Program plus its first meaningful operands, capped for the row head. */
+	label: string
+}
+
+/** Reads one pipeline stage into a program and its first meaningful operands. */
+function readStage(stage: string): CommandStage | undefined {
+	const words: string[] = []
+	let program = ""
+	for (const token of splitWords(stage)) {
+		if (words.length === 0) {
+			// Leading plumbing: `FOO=bar`, `timeout 120`, `env -i`, `sudo -u`.
+			if (ASSIGNMENT.test(token) || COMMAND_WRAPPERS.has(token) || token.startsWith("-") || /^\d+[smhd]?$/.test(token)) {
+				continue
+			}
+			program = baseName(token.replace(/^[({]+/, ""))
+			words.push(program)
+			continue
+		}
+		if (token.startsWith("-") || REDIRECTION.test(token) || ASSIGNMENT.test(token)) {
+			// A flag wall says nothing about the action. Once the label already
+			// reads as an action (`git commit`) it is the end of the story;
+			// while it is still just a program name (`head`) keep scanning past
+			// the flags for the operand that makes the row meaningful.
 			if (words.length >= 2) {
 				break
 			}
@@ -587,12 +704,58 @@ export function describeCommand(command: string | undefined): string {
 			continue
 		}
 		words.push(argument)
-		if (words.length >= 3) {
+		if (words.length >= 4) {
 			break
 		}
 	}
-	const label = words.length > 0 ? words.join(" ") : segment
-	return label.length > COMMAND_DESCRIPTION_MAX_CHARS ? `${label.slice(0, COMMAND_DESCRIPTION_MAX_CHARS - 1)}…` : label
+	if (!program) {
+		return undefined
+	}
+	return { program, label: capLabel(words.join(" ")) }
+}
+
+/** The action a pipeline performs: its first stage that is not plumbing. */
+function readCommand(stages: string[]): CommandStage | undefined {
+	for (const stage of stages) {
+		const read = readStage(stage)
+		if (read && !PLUMBING_PROGRAMS.has(read.program)) {
+			return read
+		}
+	}
+	return stages.map(readStage).find(Boolean)
+}
+
+/**
+ * Mirrors the sidebar's describeCommand (webview-ui chat-view rows): a short,
+ * readable fallback label for a shell command when the model sent no
+ * `description`. The raw line is mostly noise — an absolute `cd`, a timeout, a
+ * flag wall, the `| tail -6` that only trims output — so the label names the
+ * action instead: the first stage of each command in the chain
+ * (`bunx biome lint`, `git commit`, `npm test`), one label when the chain is a
+ * single action (`cd repo && bun test` → `bun test`), and a count when a batch
+ * runs several (`git push origin main +2 more`). A bare program name is not a
+ * summary, so when flags arrive before any operand the first real argument is
+ * kept: `head -5 app.log` → `head app.log`.
+ */
+export function describeCommand(command: string | undefined): string {
+	const firstLine =
+		(command ?? "")
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line.length > 0)
+			?.replace(/^`+|`+$/g, "") ?? ""
+	if (!firstLine) {
+		return ""
+	}
+	const actions = splitCommandLine(firstLine)
+		.map(readCommand)
+		.filter((action): action is CommandStage => action !== undefined && !PLUMBING_PROGRAMS.has(action.program))
+		.map((action) => action.label)
+	if (actions.length === 0) {
+		// Nothing but plumbing (`cd /repo`): show the line as written.
+		return capLabel(firstLine)
+	}
+	return actions.length === 1 ? actions[0] : `${actions[0]} +${actions.length - 1} more`
 }
 
 // ---------------------------------------------------------------------------
