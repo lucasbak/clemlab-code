@@ -523,6 +523,78 @@ export function parseCommandText(text: string | undefined): { command: string; o
 	return { command, output }
 }
 
+/** Leading plumbing that says nothing about what a command does. */
+const COMMAND_WRAPPERS = new Set(["timeout", "env", "nohup", "sudo", "command", "nice", "time", "cd"])
+
+const COMMAND_DESCRIPTION_MAX_CHARS = 64
+
+function baseName(path: string): string {
+	const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))
+	return index === -1 ? path : path.slice(index + 1)
+}
+
+/** Quotes around an argument say nothing about the action. */
+function stripQuotes(token: string): string {
+	return token.replace(/^['"`]+|['"`]+$/g, "")
+}
+
+/**
+ * Mirrors the sidebar's describeCommand (webview-ui chat-view rows): a short,
+ * readable fallback label for a shell command when the model sent no
+ * `description` — the last segment of the chain, minus wrappers and flags:
+ * `bunx biome lint`, `git commit`, `npm test`. A bare program name is not a
+ * summary, so when the flags arrive before any operand the first real argument
+ * is kept: `head -5 app.log` → `head app.log`.
+ */
+export function describeCommand(command: string | undefined): string {
+	const firstLine =
+		(command ?? "")
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line.length > 0)
+			?.replace(/^`+|`+$/g, "") ?? ""
+	if (!firstLine) {
+		return ""
+	}
+	const segments = firstLine
+		.split(/&&|\|\||;|\|/)
+		.map((segment) => segment.trim())
+		.filter(Boolean)
+	const segment = segments.at(-1) ?? firstLine
+	const words: string[] = []
+	for (const token of segment.split(/\s+/).filter(Boolean)) {
+		if (words.length === 0) {
+			// Leading plumbing: `FOO=bar`, `timeout 120`, `env`, `sudo`.
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || COMMAND_WRAPPERS.has(token) || /^\d+[smhd]?$/.test(token)) {
+				continue
+			}
+			words.push(baseName(token))
+			continue
+		}
+		if (token.startsWith("-") || /^[|<>]/.test(token) || token.includes("=")) {
+			// Once the label already reads as an action (`git commit`) the flag
+			// wall ends it; while it is still just a program name (`head`) keep
+			// scanning for the operand that makes the row meaningful.
+			if (words.length >= 2) {
+				break
+			}
+			continue
+		}
+		const argument = stripQuotes(token)
+		// Flag values (`-n 20`, `-n '1,12p'`) are operands of the flag, not the
+		// action the command performs.
+		if (!argument || /^[\d.,]+[a-z]?$/i.test(argument)) {
+			continue
+		}
+		words.push(argument)
+		if (words.length >= 3) {
+			break
+		}
+	}
+	const label = words.length > 0 ? words.join(" ") : segment
+	return label.length > COMMAND_DESCRIPTION_MAX_CHARS ? `${label.slice(0, COMMAND_DESCRIPTION_MAX_CHARS - 1)}…` : label
+}
+
 // ---------------------------------------------------------------------------
 // Diff parsing (ClineSayTool.diff uses SEARCH/REPLACE blocks)
 // ---------------------------------------------------------------------------

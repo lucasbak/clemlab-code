@@ -145,13 +145,21 @@ function baseName(path: string): string {
 	return index === -1 ? path : path.slice(index + 1)
 }
 
+/** Quotes around an argument say nothing about the action. */
+function stripQuotes(token: string): string {
+	return token.replace(/^['"`]+|['"`]+$/g, "")
+}
+
 /**
  * A short, readable fallback label for a shell command when the model sent no
  * `description` (older transcripts, other models): the raw line is mostly noise
  * — an absolute `cd`, a timeout, a flag wall — so derive the label from the
  * meaningful part instead: the last segment of the chain, minus wrappers and
- * flags: `bunx biome lint`, `git commit`, `npm test`. The full command stays one
- * click away. Never used over the model's own sentence (`commandDescription`).
+ * flags: `bunx biome lint`, `git commit`, `npm test`. A bare program name is
+ * not a summary, so when the flags arrive before any operand the first real
+ * argument is kept: `head -5 app.log` → `head app.log`. The full command stays
+ * one click away. Never used over the model's own sentence
+ * (`commandDescription`).
  */
 export function describeCommand(command: string | undefined): string {
 	const firstLine =
@@ -179,9 +187,22 @@ export function describeCommand(command: string | undefined): string {
 			continue
 		}
 		if (token.startsWith("-") || /^[|<>]/.test(token) || token.includes("=")) {
-			break
+			// A flag wall says nothing about the action. Once the label already
+			// reads as an action (`git commit`) it is the end of the story;
+			// while it is still just a program name (`head`) keep scanning past
+			// the flags for the operand that makes the row meaningful.
+			if (words.length >= 2) {
+				break
+			}
+			continue
 		}
-		words.push(token)
+		const argument = stripQuotes(token)
+		// Flag values (`-n 20`, `-n '1,12p'`) are operands of the flag, not the
+		// action the command performs.
+		if (!argument || /^[\d.,]+[a-z]?$/i.test(argument)) {
+			continue
+		}
+		words.push(argument)
 		if (words.length >= 3) {
 			break
 		}

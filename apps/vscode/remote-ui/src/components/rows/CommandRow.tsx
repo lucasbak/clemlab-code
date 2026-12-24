@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { describeCommand } from "../../lib/conversation"
 import type { RowActions } from "./actions"
 
 interface CommandRowProps {
@@ -14,15 +15,16 @@ interface CommandRowProps {
 /**
  * A shell command as one step row: "Bash  Run the webview unit tests  6 lines ›".
  * The head shows the model's one-sentence summary of the command; when the model
- * sent none it shows the raw command line instead. Output (and the raw command,
- * when a summary replaced it) stays collapsed behind the row head so a long
- * transcript stays scannable; tapping the row opens it.
+ * sent none it shows a label derived from the command line (never a bare program
+ * name when an operand exists). Output (and the raw command, when a summary
+ * replaced it) stays collapsed behind the row head so a long transcript stays
+ * scannable; tapping the row opens it.
  */
 export function CommandRow({ command, output, description, partial, pending, actions }: CommandRowProps) {
 	const [expanded, setExpanded] = useState(false)
 	const lines = output ? output.replace(/\n$/, "").split("\n") : []
 	const hasOutput = lines.length > 0
-	const label = description?.trim() || command
+	const label = description?.trim() || describeCommand(command) || command
 	const showCommand = command.trim().length > 0 && label !== command
 	const hasDetails = hasOutput || showCommand
 

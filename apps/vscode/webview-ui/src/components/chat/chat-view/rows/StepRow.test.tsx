@@ -24,6 +24,14 @@ describe("step row parsers", () => {
 		expect(describeCommand("")).toBe("")
 	})
 
+	it("keeps the operand when a command starts with flags instead of showing only the program", () => {
+		expect(describeCommand("head -5 /tmp/vsix49.log")).toBe("head /tmp/vsix49.log")
+		expect(describeCommand("tail -3 /tmp/build.log")).toBe("tail /tmp/build.log")
+		expect(describeCommand("sed -n '1,12p' /tmp/build.log")).toBe("sed /tmp/build.log")
+		expect(describeCommand("ls -la ~/.cline/data/logs")).toBe("ls ~/.cline/data/logs")
+		expect(describeCommand("ls -la")).toBe("ls")
+	})
+
 	it("counts adds and removes in a SEARCH/REPLACE diff", () => {
 		const lines = parseDiff(["------- SEARCH", "keep", "gone", "=======", "keep", "added", "+++++++ REPLACE"].join("\n"))
 		expect(lines.filter((l) => l.kind === "remove").map((l) => l.text)).toEqual(["keep", "gone"])

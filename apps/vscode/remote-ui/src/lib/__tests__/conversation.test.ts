@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
 	attachmentCountLabel,
 	type ClineMessage,
+	describeCommand,
 	type ExtensionState,
 	findPendingAsk,
 	formatClockTime,
@@ -331,5 +332,23 @@ describe("parsePlanModeResponse", () => {
 
 	test("keeps legacy plain-text responses readable", () => {
 		expect(parsePlanModeResponse("Plan text")).toEqual({ response: "Plan text", options: [] })
+	})
+})
+
+describe("describeCommand", () => {
+	test("derives a readable label instead of the raw command line", () => {
+		expect(describeCommand("cd /repo && timeout 120 bunx biome lint --max-diagnostics=200 webview-ui")).toBe(
+			"bunx biome lint",
+		)
+		expect(describeCommand("git commit -q -m 'msg'")).toBe("git commit")
+		expect(describeCommand("FOO=bar ./node_modules/.bin/vitest run")).toBe("vitest run")
+		expect(describeCommand("")).toBe("")
+	})
+
+	test("keeps the operand when flags come before it", () => {
+		expect(describeCommand("head -5 /tmp/vsix49.log")).toBe("head /tmp/vsix49.log")
+		expect(describeCommand("tail -3 /tmp/build.log")).toBe("tail /tmp/build.log")
+		expect(describeCommand("sed -n '1,12p' /tmp/build.log")).toBe("sed /tmp/build.log")
+		expect(describeCommand("ls -la")).toBe("ls")
 	})
 })
