@@ -339,27 +339,35 @@ describe("parsePlanModeResponse", () => {
 
 describe("describeCommand", () => {
 	test("derives a readable label instead of the raw command line", () => {
-		expect(describeCommand("cd /repo && timeout 120 bunx biome lint --max-diagnostics=200 webview-ui")).toBe(
-			"bunx biome lint",
-		)
-		expect(describeCommand("git commit -q -m 'msg'")).toBe("git commit")
-		expect(describeCommand("FOO=bar ./node_modules/.bin/vitest run")).toBe("vitest run")
+		expect(describeCommand("cd /repo && timeout 120 bunx biome lint --max-diagnostics=200 webview-ui")).toBe("Lint")
+		expect(describeCommand("git commit -q -m 'msg'")).toBe("Commit")
+		expect(describeCommand("FOO=bar ./node_modules/.bin/vitest run")).toBe("Run the tests")
 		expect(describeCommand("")).toBe("")
 	})
 
 	test("keeps the operand when flags come before it", () => {
-		expect(describeCommand("head -5 /tmp/vsix49.log")).toBe("head /tmp/vsix49.log")
-		expect(describeCommand("tail -3 /tmp/build.log")).toBe("tail /tmp/build.log")
-		expect(describeCommand("sed -n '1,12p' /tmp/build.log")).toBe("sed /tmp/build.log")
-		expect(describeCommand("ls -la")).toBe("ls")
+		expect(describeCommand("head -5 /tmp/vsix49.log")).toBe("Read /tmp/vsix49.log")
+		expect(describeCommand("tail -3 /tmp/build.log")).toBe("Read /tmp/build.log")
+		expect(describeCommand("sed -n '1,12p' /tmp/build.log")).toBe("Read /tmp/build.log")
+		expect(describeCommand("ls -la")).toBe("List")
+		// The row says what is being done, not the program that does it.
+		expect(describeCommand("ls -l /xxxx/yyyy")).toBe("List /xxxx/yyyy")
 	})
 
 	test("labels a chain by its action, not by the tail that trims output", () => {
-		expect(describeCommand("cd /repo && git push origin main 2>&1 | tail -6")).toBe("git push origin main")
-		expect(describeCommand("env | grep -i -E 'vsce|ovsx' | sed 's/=.*/=<set>/'")).toBe("grep vsce|ovsx")
-		expect(describeCommand("sed 's/=.*/=<set>/'")).toBe("sed s/=.*/=<set>/")
-		expect(describeCommand("python3 -c \"print('a | b')\"")).toBe("python3 print('a | b')")
+		expect(describeCommand("cd /repo && git push origin main 2>&1 | tail -6")).toBe("Push origin main")
+		expect(describeCommand("env | grep -i -E 'vsce|ovsx' | sed 's/=.*/=<set>/'")).toBe("Search for vsce|ovsx")
+		expect(describeCommand("sed 's/=.*/=<set>/'")).toBe("Rewrite")
+		expect(describeCommand("python3 -c \"print('a | b')\"")).toBe("Run a python script")
 		expect(describeCommand("cd /repo")).toBe("cd /repo")
+	})
+
+	test("reads a test run as the tests it runs, not as the runner", () => {
+		expect(describeCommand("bun test src/remote")).toBe("Run the tests in src/remote")
+		expect(describeCommand("bunx tsc --noEmit")).toBe("Type-check")
+		expect(describeCommand("bunx biome format --write webview-ui")).toBe("Format")
+		expect(describeCommand("git status --porcelain")).toBe("Check git status")
+		expect(describeCommand("python3 /tmp/narr2.ts")).toBe("Run /tmp/narr2.ts")
 	})
 
 	test("counts the commands of a batch instead of naming only the last one", () => {
@@ -368,7 +376,7 @@ describe("describeCommand", () => {
 			"cd /repo/apps/vscode && sed -n 1,40p scripts/publish-marketplace.mjs",
 			"env | grep -i -E 'vsce|ovsx|marketplace' | sed 's/=.*/=<set>/'",
 		].join(" && ")
-		expect(describeCommand(batch)).toBe("git push origin main +2 more")
+		expect(describeCommand(batch)).toBe("Push origin main +2 more")
 	})
 
 	test("summarizes what the assistant said or thought before a command", () => {

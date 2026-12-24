@@ -278,52 +278,268 @@ function splitCommandLine(line: string): string[][] {
 	return commands
 }
 
+/**
+ * What a program does, in the user's words: the row reads "List /repo/logs"
+ * instead of `ls -l /repo/logs`. A program that is not here keeps its own name
+ * — that is the most a command line can say about it.
+ */
+const PROGRAM_VERBS: Record<string, string> = {
+	ls: "List",
+	tree: "List",
+	du: "Measure",
+	df: "Check disk space",
+	cat: "Read",
+	head: "Read",
+	tail: "Read",
+	bat: "Read",
+	less: "Read",
+	more: "Read",
+	sed: "Read",
+	awk: "Read",
+	cut: "Read",
+	wc: "Count lines in",
+	sort: "Sort",
+	uniq: "Dedupe",
+	grep: "Search for",
+	egrep: "Search for",
+	fgrep: "Search for",
+	rg: "Search for",
+	ag: "Search for",
+	ack: "Search for",
+	find: "Find",
+	pwd: "Print the working directory",
+	echo: "Print",
+	printf: "Print",
+	mkdir: "Create",
+	touch: "Create",
+	rm: "Delete",
+	rmdir: "Delete",
+	cp: "Copy",
+	mv: "Move",
+	ln: "Link",
+	chmod: "Change permissions on",
+	chown: "Change owner of",
+	curl: "Fetch",
+	wget: "Fetch",
+	unzip: "Unpack",
+	tar: "Unpack",
+	zip: "Compress",
+	gzip: "Compress",
+	ps: "List processes",
+	kill: "Stop",
+	pkill: "Stop",
+	diff: "Compare",
+	cmp: "Compare",
+	rsync: "Sync",
+	ssh: "Connect to",
+	jq: "Read the JSON from",
+}
+
+/** `git status` reads as "Check git status": the subcommand is the action. */
+const GIT_VERBS: Record<string, string> = {
+	status: "Check git status",
+	diff: "Show the git diff",
+	log: "Show the git log",
+	show: "Show a commit",
+	add: "Stage changes",
+	commit: "Commit",
+	push: "Push",
+	pull: "Pull",
+	fetch: "Fetch from the remote",
+	checkout: "Switch branch",
+	switch: "Switch branch",
+	branch: "List branches",
+	stash: "Stash",
+	reset: "Reset",
+	restore: "Restore files",
+	rm: "Untrack",
+	"ls-files": "List tracked files",
+	"rev-parse": "Read a git ref",
+	remote: "List remotes",
+	tag: "Tag a release",
+	blame: "Blame",
+	config: "Read git config",
+	clone: "Clone the repo",
+}
+
+/**
+ * Programs that run something else: the word after the runner says what is
+ * being run, so `bunx vitest run` is the test run and not `vitest run`.
+ */
+const RUNNERS = new Set([
+	"bun",
+	"bunx",
+	"npx",
+	"npm",
+	"pnpm",
+	"yarn",
+	"deno",
+	"node",
+	"tsx",
+	"ts-node",
+	"python",
+	"python3",
+	"vitest",
+	"jest",
+	"mocha",
+	"tsc",
+	"biome",
+	"eslint",
+	"prettier",
+	"vsce",
+])
+
+/** The verb for what a runner was asked to run. */
+const RUNNER_VERBS: Record<string, string> = {
+	test: "Run the tests",
+	tests: "Run the tests",
+	vitest: "Run the tests",
+	jest: "Run the tests",
+	mocha: "Run the tests",
+	tsc: "Type-check",
+	typecheck: "Type-check",
+	lint: "Lint",
+	eslint: "Lint",
+	biome: "Lint",
+	format: "Format",
+	prettier: "Format",
+	build: "Build",
+	package: "Package",
+	publish: "Publish",
+	install: "Install dependencies",
+	i: "Install dependencies",
+	ci: "Install dependencies",
+	add: "Install dependencies",
+	start: "Start",
+	dev: "Start",
+	serve: "Serve",
+}
+
+/** The runner's own words: `bun run build` runs `build`. */
+const RUNNER_PLUMBING = new Set(["run", "exec", "x", "--yes"])
+
+/** Words the verb already covers (`bunx vitest run`, `biome check`). */
+const RUNNER_MODES = new Set(["run", "exec", "check", "lint", "format", "write", "test"])
+
+/** A script runner whose operand is a file (`python3 /tmp/x.py`) or inline code. */
+const SCRIPT_LABELS: Record<string, string> = {
+	python: "Run a python script",
+	python3: "Run a python script",
+	node: "Run a node script",
+	tsx: "Run a tsx script",
+	"ts-node": "Run a ts-node script",
+	deno: "Run a deno script",
+}
+
+/** An operand that names a file (`src/foo.ts`, `/tmp/x.py`), not a bare word. */
+const PATH_LIKE = /[\\/]|\.[a-z0-9]+$/i
+
+/** A `chmod` mode (`+x`, `u+w`, `go-r`): a flag that does not start with `-`. */
+const MODE_SPEC = /^[ugoa]*[+-][rwxXst]+$/
+
+/** Programs whose two operands are "what to find" and "where to look". */
+const SEARCH_PROGRAMS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"])
+
 interface CommandStage {
 	/** The program the stage runs, without its directory (`/usr/bin/sed` → `sed`). */
 	program: string
-	/** Program plus its first meaningful operands, capped for the row head. */
+	/** The verb phrase the row reads as ("List /repo/logs"), capped for the head. */
 	label: string
+}
+
+/** What a stage reads as: "List /repo/logs", "Run the tests in src/remote". */
+function labelStage(program: string, operands: string[]): string {
+	if (program === "git") {
+		const [subcommand, ...rest] = operands
+		const verb = subcommand ? GIT_VERBS[subcommand] : undefined
+		if (verb) {
+			return rest.length > 0 ? `${verb} ${rest.join(" ")}` : verb
+		}
+		return operands.length > 0 ? `git ${operands.join(" ")}` : "git"
+	}
+	if ((program === "sed" || program === "awk") && /^s[/|#]/.test(operands[0] ?? "")) {
+		// `sed 's/a/b/'` rewrites text; `sed -n '1,12p' file` reads it.
+		const rest = operands.slice(1)
+		return rest.length > 0 ? `Rewrite ${rest.join(" ")}` : "Rewrite"
+	}
+	if (SEARCH_PROGRAMS.has(program) && operands.length >= 2) {
+		// `grep -rn foo src` searches for `foo` in `src`.
+		return `Search for ${operands[0]} in ${operands.slice(1).join(" ")}`
+	}
+	if (RUNNERS.has(program)) {
+		return runnerLabel(program, operands)
+	}
+	const verb = PROGRAM_VERBS[program] ?? program
+	return operands.length > 0 ? `${verb} ${operands.join(" ")}` : verb
+}
+
+/**
+ * `bunx vitest run src/foo.test.ts` → "Run the tests in src/foo.test.ts": the
+ * runner's own plumbing is dropped, the word that names the work picks the
+ * verb, and the words that verb does not cover stay on as its target.
+ */
+function runnerLabel(program: string, operands: string[]): string {
+	const words = [...operands]
+	while (words.length > 0 && RUNNER_PLUMBING.has(words[0])) {
+		words.shift()
+	}
+	const target = words[0]
+	const verb = (target ? RUNNER_VERBS[target] : undefined) ?? RUNNER_VERBS[program]
+	if (!verb) {
+		if (target && PATH_LIKE.test(target)) {
+			return `Run ${words.join(" ")}`
+		}
+		return SCRIPT_LABELS[program] ?? `Run ${words.join(" ")}`
+	}
+	// `biome check` lints and `biome format` formats: the mode word decides.
+	const mode = words.some((word) => word === "format" || word === "write") ? "Format" : undefined
+	const phrase = mode && (verb === "Lint" || verb === "Format") ? mode : verb
+	const tail = (target && RUNNER_VERBS[target] ? words.slice(1) : words).filter((word) => !RUNNER_MODES.has(word))
+	if (tail.length === 0) {
+		return phrase
+	}
+	return tail.every((word) => PATH_LIKE.test(word)) ? `${phrase} in ${tail.join(" ")}` : `${phrase} ${tail.join(" ")}`
 }
 
 /** Reads one pipeline stage into a program and its first meaningful operands. */
 function readStage(stage: string): CommandStage | undefined {
-	const words: string[] = []
+	const operands: string[] = []
 	let program = ""
 	for (const token of splitWords(stage)) {
-		if (words.length === 0) {
+		if (!program) {
 			// Leading plumbing: `FOO=bar`, `timeout 120`, `env -i`, `sudo -u`.
 			if (ASSIGNMENT.test(token) || COMMAND_WRAPPERS.has(token) || token.startsWith("-") || /^\d+[smhd]?$/.test(token)) {
 				continue
 			}
 			program = baseName(token.replace(/^[({]+/, ""))
-			words.push(program)
 			continue
 		}
 		if (token.startsWith("-") || REDIRECTION.test(token) || ASSIGNMENT.test(token)) {
 			// A flag wall says nothing about the action. Once the label already
-			// reads as an action (`git commit`) it is the end of the story;
-			// while it is still just a program name (`head`) keep scanning past
-			// the flags for the operand that makes the row meaningful.
-			if (words.length >= 2) {
+			// names an action (`git commit`) it is the end of the story; while it
+			// is still just a program name (`head`) keep scanning past the flags
+			// for the operand that makes the row meaningful.
+			if (operands.length >= 1) {
 				break
 			}
 			continue
 		}
 		const argument = stripQuotes(token)
 		// Flag values (`-n 20`, `-n '1,12p'`) are operands of the flag, not the
-		// action the command performs.
-		if (!argument || /^[\d.,]+[a-z]?$/i.test(argument)) {
+		// action the command performs, and a `chmod` mode (`+x`, `u+w`) is a
+		// flag in everything but its first character.
+		if (!argument || /^[\d.,]+[a-z]?$/i.test(argument) || MODE_SPEC.test(argument)) {
 			continue
 		}
-		words.push(argument)
-		if (words.length >= 4) {
+		operands.push(argument)
+		if (operands.length >= 3) {
 			break
 		}
 	}
 	if (!program) {
 		return undefined
 	}
-	return { program, label: capLabel(words.join(" ")) }
+	return { program, label: capLabel(labelStage(program, operands)) }
 }
 
 /** The action a pipeline performs: its first stage that is not plumbing. */
@@ -339,16 +555,18 @@ function readCommand(stages: string[]): CommandStage | undefined {
 
 /**
  * A short, readable fallback label for a shell command when the model sent no
- * `description` (older transcripts, other models). The raw line is mostly noise
- * — an absolute `cd`, a timeout, a flag wall, the `| tail -6` that only trims
- * output — so the label names the action instead: the first stage of each
- * command in the chain (`bunx biome lint`, `git commit`, `npm test`), one label
- * when the chain is a single action (`cd repo && bun test` → `bun test`), and a
- * count when a batch runs several (`git push origin main +2 more`). A bare
- * program name is not a summary, so when flags arrive before any operand the
- * first real argument is kept: `head -5 app.log` → `head app.log`. The full
- * command stays one click away. Never used over the model's own sentence
- * (`commandDescription`).
+ * `description` and nothing was said or thought before it (older transcripts,
+ * other models). The raw line is mostly noise — an absolute `cd`, a timeout, a
+ * flag wall, the `| tail -6` that only trims output — so the label names the
+ * action in words: the first stage of each command in the chain, as a verb
+ * phrase (`ls -l /repo/logs` → `List /repo/logs`, `git commit` → `Commit`,
+ * `bunx vitest run` → `Run the tests`), one label when the chain is a single
+ * action (`cd repo && bun test` → `Run the tests`), and a count when a batch
+ * runs several (`git push origin main +2 more`). A bare program name is not a
+ * summary, so when flags arrive before any operand the first real argument is
+ * kept: `head -5 app.log` → `Read app.log`. The full command stays one click
+ * away. Never used over the model's own sentence (`commandDescription`) or over
+ * what the assistant said before the call (`narrationMap`).
  */
 export function describeCommand(command: string | undefined): string {
 	const firstLine =

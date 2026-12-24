@@ -24,28 +24,51 @@ describe("step row parsers", () => {
 	it("derives a short command description without the cd/timeout noise", () => {
 		expect(
 			describeCommand("cd /home/lbakalian/clemlab-code && timeout 120 bunx biome lint --max-diagnostics=200 webview-ui"),
-		).toBe("bunx biome lint")
-		expect(describeCommand("git commit -q -m 'msg'")).toBe("git commit")
-		expect(describeCommand("npm test")).toBe("npm test")
-		expect(describeCommand("FOO=bar ./node_modules/.bin/vitest run")).toBe("vitest run")
-		expect(describeCommand("`pwd`")).toBe("pwd")
+		).toBe("Lint")
+		expect(describeCommand("git commit -q -m 'msg'")).toBe("Commit")
+		expect(describeCommand("npm test")).toBe("Run the tests")
+		expect(describeCommand("FOO=bar ./node_modules/.bin/vitest run")).toBe("Run the tests")
+		expect(describeCommand("`pwd`")).toBe("Print the working directory")
 		expect(describeCommand("")).toBe("")
 	})
 
 	it("keeps the operand when a command starts with flags instead of showing only the program", () => {
-		expect(describeCommand("head -5 /tmp/vsix49.log")).toBe("head /tmp/vsix49.log")
-		expect(describeCommand("tail -3 /tmp/build.log")).toBe("tail /tmp/build.log")
-		expect(describeCommand("sed -n '1,12p' /tmp/build.log")).toBe("sed /tmp/build.log")
-		expect(describeCommand("ls -la ~/.cline/data/logs")).toBe("ls ~/.cline/data/logs")
-		expect(describeCommand("ls -la")).toBe("ls")
+		expect(describeCommand("head -5 /tmp/vsix49.log")).toBe("Read /tmp/vsix49.log")
+		expect(describeCommand("tail -3 /tmp/build.log")).toBe("Read /tmp/build.log")
+		expect(describeCommand("sed -n '1,12p' /tmp/build.log")).toBe("Read /tmp/build.log")
+		expect(describeCommand("ls -la ~/.cline/data/logs")).toBe("List ~/.cline/data/logs")
+		expect(describeCommand("ls -la")).toBe("List")
+		// The row says what is being done, not the program that does it.
+		expect(describeCommand("ls -l /xxxx/yyyy")).toBe("List /xxxx/yyyy")
+		expect(describeCommand("wc -l apps/vscode/package.json")).toBe("Count lines in apps/vscode/package.json")
+		expect(describeCommand("chmod +x /home/lbakalian/bin/cline-telegram.sh")).toBe(
+			"Change permissions on /home/lbakalian/bin/cline-telegram.sh",
+		)
 	})
 
 	it("labels a chain by its action, not by the tail that trims output", () => {
-		expect(describeCommand("cd /repo && git push origin main 2>&1 | tail -6")).toBe("git push origin main")
-		expect(describeCommand("env | grep -i -E 'vsce|ovsx' | sed 's/=.*/=<set>/'")).toBe("grep vsce|ovsx")
-		expect(describeCommand("sed 's/=.*/=<set>/'")).toBe("sed s/=.*/=<set>/")
-		expect(describeCommand("python3 -c \"print('a | b')\"")).toBe("python3 print('a | b')")
+		expect(describeCommand("cd /repo && git push origin main 2>&1 | tail -6")).toBe("Push origin main")
+		expect(describeCommand("env | grep -i -E 'vsce|ovsx' | sed 's/=.*/=<set>/'")).toBe("Search for vsce|ovsx")
+		expect(describeCommand("grep -rn 'narration' apps/vscode/webview-ui/src | head -20")).toBe(
+			"Search for narration in apps/vscode/webview-ui/src",
+		)
+		expect(describeCommand("sed 's/=.*/=<set>/'")).toBe("Rewrite")
+		expect(describeCommand("python3 -c \"print('a | b')\"")).toBe("Run a python script")
 		expect(describeCommand("cd /repo")).toBe("cd /repo")
+	})
+
+	it("reads a test run as the tests it runs, not as the runner", () => {
+		expect(describeCommand("bun test src/remote")).toBe("Run the tests in src/remote")
+		expect(describeCommand("bunx vitest run src/sdk/SdkController.tabs.test.ts")).toBe(
+			"Run the tests in src/sdk/SdkController.tabs.test.ts",
+		)
+		expect(describeCommand("bunx tsc --noEmit")).toBe("Type-check")
+		expect(describeCommand("bunx biome check webview-ui")).toBe("Lint webview-ui")
+		expect(describeCommand("bunx biome format --write webview-ui")).toBe("Format")
+		expect(describeCommand("bun run publish:marketplace")).toBe("Run publish:marketplace")
+		expect(describeCommand("python3 /tmp/narr2.ts")).toBe("Run /tmp/narr2.ts")
+		expect(describeCommand("git status --porcelain")).toBe("Check git status")
+		expect(describeCommand("git add -A")).toBe("Stage changes")
 	})
 
 	it("counts the commands of a batch instead of naming only the last one", () => {
@@ -54,7 +77,7 @@ describe("step row parsers", () => {
 			"cd /repo/apps/vscode && sed -n 1,40p scripts/publish-marketplace.mjs",
 			"env | grep -i -E 'vsce|ovsx|marketplace' | sed 's/=.*/=<set>/'",
 		].join(" && ")
-		expect(describeCommand(batch)).toBe("git push origin main +2 more")
+		expect(describeCommand(batch)).toBe("Push origin main +2 more")
 	})
 
 	it("summarizes what the assistant said or thought before a command", () => {
@@ -184,7 +207,7 @@ describe("groupActionRuns", () => {
 	it("reports a still-running command in the label inputs", () => {
 		const summary = summarizeActions([command(1, "npm test", true)])
 		expect(summary.running).toBe(true)
-		expect(summary.liveCommand).toBe("npm test")
+		expect(summary.liveCommand).toBe("Run the tests")
 	})
 
 	it("prefers the model's sentence over the derived label for a running command", () => {
@@ -203,7 +226,7 @@ describe("StepRow", () => {
 		render(<StepRow message={{ ts: 1, type: "say", say: "command", text: "npm test\nOutput:\nline one\nline two" }} />)
 
 		expect(screen.getByText("Bash")).toBeTruthy()
-		expect(screen.getByText("npm test")).toBeTruthy()
+		expect(screen.getByText("Run the tests")).toBeTruthy()
 		expect(screen.getByText("2 lines")).toBeTruthy()
 		// Output stays collapsed until the row is opened.
 		expect(screen.queryByText("line one")).toBeNull()
@@ -224,7 +247,7 @@ describe("StepRow", () => {
 			/>,
 		)
 
-		expect(screen.getByText("bunx biome lint")).toBeTruthy()
+		expect(screen.getByText("Lint")).toBeTruthy()
 		expect(screen.queryByText(/cd \/home\/lbakalian/)).toBeNull()
 
 		fireEvent.click(screen.getByRole("button"))
