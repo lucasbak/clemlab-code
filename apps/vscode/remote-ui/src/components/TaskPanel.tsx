@@ -615,6 +615,11 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		void run(() => client.request("cline.TaskService", "proceedWhileRunningCommand", {}))
 	}, [client, run])
 
+	// The footer button and the inline "Run in background" pill on the running
+	// command row both detach the same foreground command; neither is offered
+	// when the focused conversation is not waiting on one.
+	const foregroundCommandRunning = focusedShared && Boolean(state?.foregroundCommandRunning)
+
 	const cancelQueued = useCallback(
 		(id: string) => {
 			void run(() => client.request("cline.TaskService", "cancelQueuedPrompt", { value: id }))
@@ -679,8 +684,9 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 			onRespond: (responseType, text) => void respond(responseType, text),
 			onReply: (text) => void respond("messageResponse", text),
 			onOpenAgents: () => setAgentsOpen(true),
+			onProceedWhileRunning: foregroundCommandRunning ? proceedWhileRunning : undefined,
 		}),
-		[busy, respond],
+		[busy, respond, foregroundCommandRunning, proceedWhileRunning],
 	)
 
 	return (
@@ -874,7 +880,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				<Composer
 					autoApprove={approvalChips.length > 0}
 					busy={busy}
-					foregroundCommandRunning={focusedShared && Boolean(state?.foregroundCommandRunning)}
+					foregroundCommandRunning={foregroundCommandRunning}
 					hasActiveTask={Boolean(activeTask) && draftTab === null && focusedShared}
 					mode={state?.mode}
 					model={modelLabel(state)}

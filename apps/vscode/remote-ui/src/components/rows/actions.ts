@@ -7,4 +7,10 @@ export interface RowActions {
 	onReply?: (text: string) => void
 	/** Open the Agent map sheet (subagent rows). */
 	onOpenAgents?: () => void
+	/**
+	 * Detach the running foreground command and let the agent continue. Set
+	 * only while the focused conversation is actually waiting on one, so the
+	 * action never appears on a finished row or another tab's transcript.
+	 */
+	onProceedWhileRunning?: () => void
 }

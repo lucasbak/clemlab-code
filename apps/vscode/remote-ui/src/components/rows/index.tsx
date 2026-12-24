@@ -164,6 +164,7 @@ function SayRow({ message, pending, narration, actions }: MessageRowProps) {
 					command={command}
 					description={message.commandDescription}
 					narration={narration}
+					onRunInBackground={actions.onProceedWhileRunning}
 					output={output}
 					partial={partial}
 					pending={pending}
