@@ -1,8 +1,6 @@
-import { CLOUD_CREATION_UNCONFIRMED_ERROR_CODE } from "@shared/cloud/cloud-sessions"
 import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
 import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { ClineError } from "../../../../../../src/services/error/ClineError"
 
 // --- Mocks -------------------------------------------------------------------
 // gRPC clients: record which RPC the send path chose.
@@ -44,15 +42,12 @@ vi.mock("@shared/proto/cline/common", () => ({
 	StringRequest: { create: (x: unknown) => x },
 }))
 
-// useExtensionState supplies turnState (+ backgroundCommandRunning, cloud target) to the hook.
+// useExtensionState supplies turnState (+ backgroundCommandRunning) to the hook.
 let mockTurnState: TurnState | undefined
-let mockCloudTaskTarget: { target: "local" | "cloud"; repoUrl?: string; branch?: string } | undefined
 vi.mock("@/context/ExtensionStateContext", () => ({
 	useExtensionState: () => ({
 		backgroundCommandRunning: false,
 		turnState: mockTurnState,
-		cloudSessionsEnabled: true,
-		cloudTaskTarget: mockCloudTaskTarget,
 	}),
 }))
 
@@ -124,25 +119,9 @@ describe("useMessageHandlers — send routing", () => {
 		trackIntent.mockReset()
 		trackIntent.mockResolvedValue(undefined)
 		mockTurnState = undefined
-		mockCloudTaskTarget = undefined
 	})
 
-	it("sends a cloud request when Cloud is selected even without a repository, never a local task", async () => {
-		mockCloudTaskTarget = { target: "cloud" }
-		const { result } = renderHook(() => useMessageHandlers([], makeChatState([])))
-
-		await act(async () => {
-			await result.current.handleSendMessage("hello", [], ["/local/file.ts"])
-		})
-
-		expect(newTask).toHaveBeenCalledTimes(1)
-		expect(newTask).toHaveBeenCalledWith(
-			expect.objectContaining({ text: "hello", executionTarget: "cloud", cloudRepoUrl: undefined, files: [] }),
-		)
-	})
-
-	it("sends a local request when Local is selected", async () => {
-		mockCloudTaskTarget = { target: "local", repoUrl: "https://github.com/cline/fixture" }
+	it("sends a local request with the attached files", async () => {
 		const { result } = renderHook(() => useMessageHandlers([], makeChatState([])))
 
 		await act(async () => {
@@ -150,7 +129,6 @@ describe("useMessageHandlers — send routing", () => {
 		})
 
 		expect(newTask).toHaveBeenCalledWith(expect.objectContaining({ text: "hello", files: ["/local/file.ts"] }))
-		expect(newTask.mock.calls[0][0]).not.toHaveProperty("executionTarget")
 	})
 
 	it("routes /compact to the condense RPC instead of sending it as a message", async () => {
@@ -579,30 +557,6 @@ describe("useMessageHandlers — send routing", () => {
 			turnStateSeq: 3,
 			messageCount: completedConversation.length,
 		})
-	})
-
-	it("disables recovery for an unconfirmed cloud creation but still clears it for New Task", async () => {
-		mockTurnState = { phase: "error", anchorTs: 2, seq: 4 }
-		const conversation: ClineMessage[] = [
-			{ ts: 1, type: "say", say: "task", text: "task" },
-			{
-				ts: 2,
-				type: "ask",
-				ask: "api_req_failed",
-				text: new ClineError({
-					message: "Check History before starting another cloud task.",
-					code: CLOUD_CREATION_UNCONFIRMED_ERROR_CODE,
-				}).serialize(),
-			},
-		]
-		const { result } = renderHook(() => useMessageHandlers(conversation, makeChatState(conversation)))
-		expect(result.current.errorRecoveryAvailable).toBe(false)
-		await act(async () => {
-			await result.current.startNewTask()
-		})
-		expect(clearTask).toHaveBeenCalledOnce()
-		expect(askResponse).not.toHaveBeenCalled()
-		expect(newTask).not.toHaveBeenCalled()
 	})
 
 	it("submits a new prompt instead of retrying the failed prompt from the error state", async () => {
@@ -1078,6 +1032,9 @@ describe("useMessageHandlers — send routing", () => {
 		expect(setPendingResponse).toHaveBeenCalledWith({ id: 1, turnStateSeq: 1, messageCount: 0 })
 		expect(setPendingUserMessage).toHaveBeenCalledWith({
 			afterTs: 0,
+			// The transcript was empty at submit time, so the confirming row is the
+			// first one after index -1.
+			afterIndex: -1,
 			message: expect.objectContaining({
 				type: "say",
 				say: "task",

@@ -1,4 +1,3 @@
-import { formatRepoLabel } from "@shared/cloud/cloud-sessions"
 import { HistoryItem } from "@shared/HistoryItem"
 import { StringRequest } from "@shared/proto/cline/common"
 import type { TaskItem } from "@shared/proto/cline/task"
@@ -15,7 +14,6 @@ import {
 	TrashIcon,
 } from "lucide-react"
 import { memo, useCallback, useMemo, useState } from "react"
-import { CloudStatusPill } from "@/components/cloud/CloudStatusPill"
 import { Button } from "@/components/ui/button"
 import { useUsageCostVisibility } from "@/hooks/useUsageCostVisibility"
 import { cn } from "@/lib/utils"
@@ -47,9 +45,6 @@ const HistoryViewItem = ({
 		() => pendingFavoriteToggles[item.id] ?? item.isFavorited,
 		[item.id, item.isFavorited, pendingFavoriteToggles],
 	)
-	// Cloud sessions are owned by Cline Cloud; favorites are a local-history concept.
-	const isCloud = item.executionTarget === "cloud"
-
 	const handleShowTaskWithId = useCallback((id: string) => {
 		TaskServiceClient.showTaskWithId(StringRequest.create({ value: id })).catch((error) =>
 			console.error("Error showing task:", error),
@@ -110,7 +105,6 @@ const HistoryViewItem = ({
 							Legacy
 						</span>
 					)}
-					{isCloud && <CloudStatusPill status={item.cloudStatus} />}
 					<div className="flex gap-2 flex-shrink-0">
 						<Button
 							aria-label="Delete"
@@ -127,8 +121,8 @@ const HistoryViewItem = ({
 						</Button>
 						<Button
 							aria-label={isFavoritedItem ? "Remove from favorites" : "Add to favorites"}
-							className={cn("p-0", { invisible: isCloud })}
-							disabled={isCloud || pendingFavoriteToggles[item.id] !== undefined}
+							className="p-0"
+							disabled={pendingFavoriteToggles[item.id] !== undefined}
 							onClick={(e) => {
 								e.stopPropagation()
 								toggleFavorite(item.id, isFavoritedItem)
@@ -153,7 +147,7 @@ const HistoryViewItem = ({
 					<div className="flex items-center justify-between w-full">
 						<div className="text-description text-xs uppercase">{formatDate(item.ts)}</div>
 						<div className="self-end flex items-center text-xs">
-							{!isCloud && isCostVisible(item.apiProvider) && (
+							{isCostVisible(item.apiProvider) && (
 								<span className="text-description">${item.totalCost?.toFixed(4) ?? 0}</span>
 							)}
 							{expanded ? (
@@ -177,36 +171,32 @@ const HistoryViewItem = ({
 								<div className="flex items-center gap-1 flex-wrap w-full">
 									<div className="flex justify-between items-center w-full gap-1 text-xs">
 										<span className="font-medium text-description">Tokens:</span>
-										{isCloud && !item.cloudUsageAvailable ? (
-											<span className="text-description">Not available</span>
-										) : (
-											<div className="flex items-center gap-1 text-description text-xs">
-												<span className="flex items-center gap-1 text-description">
-													<ArrowUpIcon className="text-description !size-1" />
-													{formatLargeNumber(item.tokensIn || 0)}
-												</span>
-												<span className="flex items-center gap-1 text-description">
-													<ArrowDownIcon className="text-description !size-1" />
-													{formatLargeNumber(item.tokensOut || 0)}
-												</span>
-												{item.cacheWrites
-													? item.cacheWrites > 0 && (
-															<span className="flex items-center gap-1 text-description">
-																<ArrowRightIcon className="text-description !size-1" />
-																{formatLargeNumber(item.cacheWrites)}
-															</span>
-														)
-													: null}
-												{item.cacheReads
-													? item.cacheReads > 0 && (
-															<span className="flex items-center gap-1 text-description">
-																<ArrowLeftIcon className="text-description !size-1" />
-																{formatLargeNumber(item.cacheReads)}
-															</span>
-														)
-													: null}
-											</div>
-										)}
+										<div className="flex items-center gap-1 text-description text-xs">
+											<span className="flex items-center gap-1 text-description">
+												<ArrowUpIcon className="text-description !size-1" />
+												{formatLargeNumber(item.tokensIn || 0)}
+											</span>
+											<span className="flex items-center gap-1 text-description">
+												<ArrowDownIcon className="text-description !size-1" />
+												{formatLargeNumber(item.tokensOut || 0)}
+											</span>
+											{item.cacheWrites
+												? item.cacheWrites > 0 && (
+														<span className="flex items-center gap-1 text-description">
+															<ArrowRightIcon className="text-description !size-1" />
+															{formatLargeNumber(item.cacheWrites)}
+														</span>
+													)
+												: null}
+											{item.cacheReads
+												? item.cacheReads > 0 && (
+														<span className="flex items-center gap-1 text-description">
+															<ArrowLeftIcon className="text-description !size-1" />
+															{formatLargeNumber(item.cacheReads)}
+														</span>
+													)
+												: null}
+										</div>
 									</div>
 
 									{item.modelId && (
@@ -216,36 +206,24 @@ const HistoryViewItem = ({
 										</div>
 									)}
 
-									{isCloud && item.cloudRepoUrl && (
-										<div className="flex justify-between items-center w-full gap-1 text-xs">
-											<span className="font-medium text-description">Repository:</span>
-											<span className="text-description truncate">
-												{formatRepoLabel(item.cloudRepoUrl)}
-												{item.cloudBranch ? ` @ ${item.cloudBranch}` : ""}
-											</span>
-										</div>
-									)}
-
-									{!isCloud && (
-										<div className="flex justify-between items-center w-full gap-1 text-xs">
-											<span className="font-medium text-description">Size:</span>
-											<span className="items-center gap-2 flex text-description">
-												{formatSize(item.size)}
-												<Button
-													aria-label="Export"
-													className="m-0 p-0"
-													onClick={(e) => {
-														e.stopPropagation()
-														TaskServiceClient.exportTaskWithId(
-															StringRequest.create({ value: item.id }),
-														).catch((err) => console.error("Failed to export task:", err))
-													}}
-													variant="ghost">
-													<DownloadIcon />
-												</Button>
-											</span>
-										</div>
-									)}
+									<div className="flex justify-between items-center w-full gap-1 text-xs">
+										<span className="font-medium text-description">Size:</span>
+										<span className="items-center gap-2 flex text-description">
+											{formatSize(item.size)}
+											<Button
+												aria-label="Export"
+												className="m-0 p-0"
+												onClick={(e) => {
+													e.stopPropagation()
+													TaskServiceClient.exportTaskWithId(
+														StringRequest.create({ value: item.id }),
+													).catch((err) => console.error("Failed to export task:", err))
+												}}
+												variant="ghost">
+												<DownloadIcon />
+											</Button>
+										</span>
+									</div>
 								</div>
 							</div>
 						</div>

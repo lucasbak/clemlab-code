@@ -77,7 +77,6 @@ enum ClineSay {
   SUBAGENT_USAGE = 36;
   COMPACTION = 37;
   PLAN_COMPLETION_RESULT = 38;
-  CLOUD_PROVISIONING = 39;
 }
 
 // Enum for ClineSayTool tool types
@@ -235,6 +234,15 @@ message ClineMessage {
   // epoch = conversation/replica fence (older epoch is dropped by the webview)
   int64 seq = 24;
   int64 epoch = 25;
+  // Wall-clock ms when the row first appeared in the transcript. `ts` is an
+  // IDENTITY minted by MessageIdMinter (seeded from host boot time), not a
+  // clock, so clients must use this for "5 minutes ago" / "8:53 AM". Absent on
+  // rows rehydrated from history, where per-message times are not persisted.
+  int64 created_at = 26;
+  // The model's own one-sentence summary of a shell command (the `description`
+  // of its run_commands input). Shown in the command row instead of a label
+  // derived from the command line.
+  string command_description = 27;
 }
 
 message ShowWebviewEvent {

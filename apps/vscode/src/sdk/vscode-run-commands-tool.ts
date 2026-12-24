@@ -530,7 +530,7 @@ function takeShellSnapshot(): ShellSnapshot {
  */
 export function createVscodeRunCommandsTool(options: VscodeRunCommandsToolOptions): AgentTool {
 	const state = { snapshot: takeShellSnapshot() }
-	return createShellTool(createVscodeShellExecutor(options, state), {
+	const tool = createShellTool(createVscodeShellExecutor(options, state), {
 		cwd: options.cwd,
 		bashTimeoutMs: options.bashTimeoutMs,
 		shell: () => {
@@ -538,6 +538,50 @@ export function createVscodeRunCommandsTool(options: VscodeRunCommandsToolOption
 			return state.snapshot.shell
 		},
 	})
+	return withCommandDescription(tool)
+}
+
+/** Input field added to the SDK's `run_commands` schema for the model's summary. */
+export const RUN_COMMANDS_DESCRIPTION_FIELD = "description"
+
+/**
+ * Appended to the SDK's shell tool description. The user reads this sentence in
+ * place of the command line, so it has to say what the command is for and why —
+ * a label derived from argv (`bunx biome lint`) names the program, not the intent.
+ */
+const RUN_COMMANDS_DESCRIPTION_INSTRUCTION =
+	'Always include `description`: one short sentence saying what the command does and why, in the user\'s language (e.g. "Run the webview unit tests to check the welcome-screen change"). It is what the user sees instead of the raw command line.'
+
+/**
+ * Widens the SDK's `run_commands` schema with an optional `description` field
+ * and asks the model to fill it. The SDK validates tool input with a zod schema
+ * that strips unknown keys, so the executor never sees the field — the
+ * translator reads it off the tool call input and carries it on the command
+ * message for the webview.
+ */
+function withCommandDescription(tool: AgentTool): AgentTool {
+	const schema = tool.inputSchema as { properties?: Record<string, unknown> }
+	const wrapped: AgentTool = {
+		...tool,
+		inputSchema: {
+			...tool.inputSchema,
+			properties: {
+				[RUN_COMMANDS_DESCRIPTION_FIELD]: {
+					type: "string",
+					description:
+						"One short sentence describing what the command does and why, shown to the user instead of the raw command line.",
+				},
+				...schema.properties,
+			},
+		},
+	}
+	// The SDK exposes the description as a getter over the current shell
+	// profile; keep that live by delegating on every read.
+	Object.defineProperty(wrapped, "description", {
+		enumerable: true,
+		get: () => `${tool.description} ${RUN_COMMANDS_DESCRIPTION_INSTRUCTION}`,
+	})
+	return wrapped
 }
 
 function createVscodeShellExecutor(options: VscodeRunCommandsToolOptions, state: { snapshot: ShellSnapshot }): ShellExecutor {

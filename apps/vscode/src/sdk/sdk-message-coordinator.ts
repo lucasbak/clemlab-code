@@ -7,6 +7,9 @@ import { pushMessageToWebview } from "./webview-grpc-bridge"
 
 export type SessionEventListener = (messages: ClineMessage[], event: CoreSessionEvent) => void
 
+/** How many row identities keep their first-seen wall clock in memory. */
+const MAX_CREATED_AT_ENTRIES = 5_000
+
 let fallbackClockTs = 0
 
 /**
@@ -60,6 +63,7 @@ export interface SdkMessageSink {
 
 export class SdkMessageCoordinator implements SdkMessageSink {
 	private readonly sessionEventListeners = new Set<SessionEventListener>()
+	private readonly createdAtByTs = new Map<number, number>()
 	private saveClineMessagesTimer: ReturnType<typeof setTimeout> | undefined
 
 	constructor(private readonly options: SdkMessageCoordinatorOptions) {}
@@ -84,8 +88,15 @@ export class SdkMessageCoordinator implements SdkMessageSink {
 	 * handler AND emitted through the partial stream, so both channels carry identical stamps.
 	 * A message that is updated (partial → final, same id) passes through again and gets a NEW,
 	 * higher `seq`, so the webview always keeps the freshest copy regardless of arrival order.
+	 *
+	 * `createdAt` is the wall-clock time the row first appeared, which is what clients show
+	 * ("5 minutes ago"). It is stamped once per identity and kept across that row's updates.
+	 * `createdAt: false` is for a rehydrated history transcript: the row keeps the clock it
+	 * already carries (sdkMessagesToClineMessages attributes each row to the `ts` the SDK
+	 * persisted on the message that produced it), and a row that carries none stays untimed
+	 * rather than claiming "just now".
 	 */
-	private stamp(messages: ClineMessage[]): void {
+	private stamp(messages: ClineMessage[], options: { createdAt?: boolean } = {}): void {
 		const minter = this.options.getMinter?.()
 		if (!minter) {
 			return
@@ -94,6 +105,27 @@ export class SdkMessageCoordinator implements SdkMessageSink {
 		for (const message of messages) {
 			message.seq = minter.nextSeq()
 			message.epoch = epoch
+			if (options.createdAt === false) {
+				if (message.createdAt !== undefined) {
+					this.rememberCreatedAt(message.ts, message.createdAt)
+				}
+				continue
+			}
+			const createdAt = message.createdAt ?? this.createdAtByTs.get(message.ts) ?? Date.now()
+			message.createdAt = createdAt
+			this.rememberCreatedAt(message.ts, createdAt)
+		}
+	}
+
+	/** Remembers a row's first-seen time, bounded so a long-lived host cannot grow forever. */
+	private rememberCreatedAt(ts: number, createdAt: number): void {
+		this.createdAtByTs.set(ts, createdAt)
+		if (this.createdAtByTs.size > MAX_CREATED_AT_ENTRIES) {
+			// Map iterates in insertion order: drop the oldest identities first.
+			const oldest = this.createdAtByTs.keys().next().value
+			if (oldest !== undefined) {
+				this.createdAtByTs.delete(oldest)
+			}
 		}
 	}
 
@@ -140,7 +172,10 @@ export class SdkMessageCoordinator implements SdkMessageSink {
 	}
 
 	replaceMessages(messages: ClineMessage[]): void {
-		this.stamp(messages)
+		// A rehydrated history transcript: each row keeps the wall clock the SDK message it was
+		// rendered from carried, and a row with none stays untimed (see stamp) rather than
+		// claiming "just now" for an old conversation.
+		this.stamp(messages, { createdAt: false })
 
 		const task = this.options.getTask()
 		if (!task?.messageStateHandler) {

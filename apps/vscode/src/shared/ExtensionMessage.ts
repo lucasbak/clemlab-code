@@ -11,7 +11,6 @@ import { ClineFeatureSetting } from "./ClineFeatureSetting"
 import { BannerCardData } from "./cline/banner"
 import type { ClineProviderStage } from "./cline-provider-stage"
 import { ClineRulesToggles } from "./cline-rules"
-import type { CloudTaskTargetView, CurrentCloudTaskInfo } from "./cloud/cloud-sessions"
 import { HistoryItem } from "./HistoryItem"
 import { McpDisplayMode } from "./McpDisplayMode"
 import { ClineMessageModelInfo } from "./messages"
@@ -209,21 +208,7 @@ export interface ExtensionState {
 	showFeatureTips?: boolean
 	banners?: BannerCardData[]
 	welcomeBanners?: BannerCardData[]
-	/** Cline Cloud sessions rollout flag; shows the Settings toggle. */
-	cloudSessionsAvailable?: boolean
 	clineProviderStage?: ClineProviderStage
-	/** Cline Cloud sessions are available and turned on in Settings. */
-	cloudSessionsEnabled?: boolean
-	/** Where a new task runs, resolved from the user's choice, the account's repositories and the workspace. */
-	cloudTaskTarget?: CloudTaskTargetView
-	/** Present while the displayed task runs in Cline Cloud. */
-	currentCloudTask?: CurrentCloudTaskInfo
-	/** Cline model the displayed cloud task runs on, else the one a new cloud task would use. */
-	cloudModelId?: string
-	/** Cline model a new cloud task would run on; Settings edits this one. */
-	nextCloudModelId?: string
-	/** Whether the account has ClinePass for cloud tasks; unset until checked, or when the check failed. */
-	clinePassSubscribed?: boolean
 	openAiCodexIsAuthenticated?: boolean
 }
 
@@ -303,6 +288,21 @@ export interface ClineMessage {
 	 */
 	epoch?: number
 	commandCompleted?: boolean
+	/**
+	 * The model's own one-sentence summary of a shell command (the `description`
+	 * field of its `run_commands` input): what the command does and why. Rendered
+	 * in the command row instead of a label derived from the command line; absent
+	 * when the model sent none.
+	 */
+	commandDescription?: string
+	/**
+	 * Wall-clock ms when this row first appeared in the transcript. `ts` is a message
+	 * IDENTITY minted by MessageIdMinter (a boot-seeded counter), not a clock, so every
+	 * "5 minutes ago" / "8:53 AM" label must read this instead. Stamped once per row by
+	 * the extension and kept across its updates; absent on rows rehydrated from history,
+	 * where per-message times are not persisted.
+	 */
+	createdAt?: number
 	lastCheckpointHash?: string
 	isCheckpointCheckedOut?: boolean
 	isOperationOutsideWorkspace?: boolean
@@ -368,7 +368,6 @@ export type ClineSay =
 	| "subagent_usage"
 	| "conditional_rules_applied"
 	| "compaction" // context compaction progress/result divider
-	| "cloud_provisioning" // cloud sandbox start/resume progress
 
 export interface ClineSayTool {
 	tool:
@@ -495,16 +494,6 @@ export interface ClineCompactionInfo {
 	tokensAfter?: number
 	messagesBefore?: number
 	messagesAfter?: number
-}
-
-/**
- * JSON payload of a say:"cloud_provisioning" message. The row is updated in
- * place (same ts) as the sandbox advances through its phases.
- */
-export interface ClineCloudProvisioningInfo {
-	phase: "starting" | "cloning_repo" | "agent_starting" | "resuming"
-	repo?: string
-	branch?: string
 }
 
 export interface ClineSubagentUsageInfo {

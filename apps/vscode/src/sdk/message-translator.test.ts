@@ -2511,6 +2511,84 @@ describe("translateSessionEvent — agent_event content_update", () => {
 })
 
 // ---------------------------------------------------------------------------
+// translateSessionEvent — model-written command descriptions
+// ---------------------------------------------------------------------------
+
+describe("translateSessionEvent — model-written command descriptions", () => {
+	const translate = (state: MessageTranslatorState, event: AgentEvent) =>
+		translateSessionEvent({ type: "agent_event", payload: { sessionId: "session-1", event } }, state).messages
+	const input = {
+		commands: ["bun run test"],
+		description: "Run the webview unit tests to check the welcome-screen change",
+	}
+
+	it("carries the model's sentence from the tool call through the whole command row", () => {
+		const state = new MessageTranslatorState()
+		const [initial] = translate(state, {
+			type: "content_start",
+			contentType: "tool",
+			toolName: "run_commands",
+			toolCallId: "call-1",
+			input,
+		})
+		expect(initial.commandDescription).toBe(input.description)
+
+		// The streamed update rebuilds the row from the stored tool input, so the
+		// sentence has to survive the rebuild.
+		const [streaming] = translate(state, {
+			type: "content_update",
+			contentType: "tool",
+			toolName: "run_commands",
+			toolCallId: "call-1",
+			update: { chunk: "ok\n" },
+		})
+		expect(streaming.commandDescription).toBe(input.description)
+
+		const [completed] = translate(state, {
+			type: "content_end",
+			contentType: "tool",
+			toolName: "run_commands",
+			toolCallId: "call-1",
+			output: [{ result: "ok", success: true }],
+		})
+		expect(completed.commandDescription).toBe(input.description)
+		expect(completed.commandCompleted).toBe(true)
+	})
+
+	it("puts the sentence on the approval ask as well", () => {
+		const message = buildToolApprovalAskMessage("run_commands", input, 7)
+		expect(message.ask).toBe("command")
+		expect(message.commandDescription).toBe(input.description)
+	})
+
+	it("collapses whitespace and caps an over-long sentence", () => {
+		const message = buildToolApprovalAskMessage(
+			"run_commands",
+			{ commands: ["ls"], description: `  List the\n  workspace   root ${"x".repeat(400)}` },
+			7,
+		)
+		const description = message.commandDescription ?? ""
+		expect(description.startsWith("List the workspace root x")).toBe(true)
+		expect(description).not.toContain("\n")
+		expect(description.length).toBe(160)
+		expect(description.endsWith("…")).toBe(true)
+	})
+
+	it("omits the field when the model sent no description", () => {
+		const state = new MessageTranslatorState()
+		const [initial] = translate(state, {
+			type: "content_start",
+			contentType: "tool",
+			toolName: "run_commands",
+			toolCallId: "call-1",
+			input: { commands: ["ls"] },
+		})
+		expect("commandDescription" in initial).toBe(false)
+		expect("commandDescription" in buildToolApprovalAskMessage("run_commands", { commands: ["ls"] }, 7)).toBe(false)
+	})
+})
+
+// ---------------------------------------------------------------------------
 // translateSessionEvent — agent_event (usage)
 // ---------------------------------------------------------------------------
 
@@ -4511,6 +4589,26 @@ describe("tool display paths are relativized to the cwd", () => {
 		const toolMessage = clineMessages.find((m) => m.say === "tool")
 		expect(toolMessage).toBeDefined()
 		expect(parseTool(toolMessage?.text).path).toBe("src/index.ts")
+	})
+
+	it("attributes each history row to the wall clock the SDK persisted on its message", () => {
+		const askedAt = 1_700_000_000_000
+		const answeredAt = askedAt + 42_000
+		const messages: SdkMessage[] = [
+			{ role: "user", content: "why is the sky blue", ts: askedAt } as SdkMessage,
+			{ role: "assistant", content: "rayleigh scattering", ts: answeredAt } as SdkMessage,
+		]
+		const clineMessages = sdkMessagesToClineMessages(messages)
+
+		const prompt = clineMessages.find((m) => m.say === "task")
+		const reply = clineMessages.find((m) => m.text === "rayleigh scattering")
+		expect(prompt?.createdAt).toBe(askedAt)
+		expect(reply?.createdAt).toBe(answeredAt)
+
+		// A session persisted before the SDK stamped `ts` carries no clock: the rows stay
+		// untimed rather than claiming "just now".
+		const untimed = sdkMessagesToClineMessages([{ role: "user", content: "old session" } as SdkMessage])
+		expect(untimed.every((m) => m.createdAt === undefined)).toBe(true)
 	})
 
 	it("rehydrates generated images from persisted SDK history", () => {

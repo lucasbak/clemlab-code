@@ -3,7 +3,8 @@ import { formatRelativeTime } from "./conversation"
 
 interface MessageMetaProps {
 	text: string
-	ts: number
+	/** Wall-clock ms of the row's creation; absent for rows rehydrated from history. */
+	createdAt?: number
 }
 
 /** Two overlapping sheets — drawn inline so it does not depend on a font glyph. */
@@ -17,7 +18,7 @@ function CopyIcon() {
 }
 
 /** Copy button + relative timestamp, shown under an assistant message. */
-export function MessageMeta({ text, ts }: MessageMetaProps) {
+export function MessageMeta({ text, createdAt }: MessageMetaProps) {
 	const [copied, setCopied] = useState(false)
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -49,7 +50,7 @@ export function MessageMeta({ text, ts }: MessageMetaProps) {
 		)
 	}, [text])
 
-	const time = formatRelativeTime(ts)
+	const time = formatRelativeTime(createdAt)
 	if (!text && !time) {
 		return null
 	}

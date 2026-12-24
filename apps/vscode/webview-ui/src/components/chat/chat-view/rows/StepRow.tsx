@@ -1,5 +1,6 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { memo, useState } from "react"
+import { formatCompactionLabel, parseCompactionInfo } from "@/components/chat/compaction"
 import { AskRow } from "./AskRow"
 import type { RowActions } from "./actions"
 import { CommandRow } from "./CommandRow"
@@ -34,8 +35,6 @@ export interface StepRowProps {
 	/** True for the last row in the transcript. */
 	isLast?: boolean
 	actions?: RowActions
-	/** False for cloud tasks: edit-and-regenerate rebuilds a local session. */
-	canEdit?: boolean
 	/** True when a workspace checkpoint exists for this prompt (Reset code). */
 	canRestoreWorkspace?: boolean
 	/** Offer "View changes" on the completion row. */
@@ -68,21 +67,15 @@ function FeedbackDiffRow({ text }: { text: string | undefined }) {
 	)
 }
 
-function SayRow({ message, isLast, actions, canEdit, canRestoreWorkspace, showViewChanges }: StepRowProps) {
+function SayRow({ message, isLast, actions, canRestoreWorkspace, showViewChanges }: StepRowProps) {
 	const text = message.text
 	const partial = message.partial
 	switch (message.say) {
 		case "text":
-			return <TextRow onSetQuote={actions?.onSetQuote} partial={partial} text={text} ts={message.ts} />
+			return <TextRow createdAt={message.createdAt} onSetQuote={actions?.onSetQuote} partial={partial} text={text} />
 		case "task":
 		case "user_feedback":
-			return (
-				<UserRow
-					canRestoreWorkspace={canRestoreWorkspace}
-					message={message}
-					messageTs={canEdit === false ? undefined : message.ts}
-				/>
-			)
+			return <UserRow canRestoreWorkspace={canRestoreWorkspace} message={message} messageTs={message.ts} />
 		case "reasoning":
 			return <ReasoningRow partial={partial} text={text} />
 		case "tool": {
@@ -91,7 +84,7 @@ function SayRow({ message, isLast, actions, canEdit, canRestoreWorkspace, showVi
 		}
 		case "command": {
 			const { command, output } = parseCommandText(text)
-			return <CommandRow command={command} output={output} partial={partial} />
+			return <CommandRow command={command} description={message.commandDescription} output={output} partial={partial} />
 		}
 		case "command_output":
 			return <OutputRow text={text} />
@@ -123,11 +116,11 @@ function SayRow({ message, isLast, actions, canEdit, canRestoreWorkspace, showVi
 			return (
 				<TextRow
 					completion
+					createdAt={message.createdAt}
 					onSetQuote={actions?.onSetQuote}
 					partial={partial}
 					showViewChanges={isLast === true && showViewChanges === true}
 					text={text}
-					ts={message.ts}
 				/>
 			)
 		case "error":
@@ -140,19 +133,13 @@ function SayRow({ message, isLast, actions, canEdit, canRestoreWorkspace, showVi
 			return <DividerRow label="Loading MCP documentation" />
 		case "mcp_notification":
 			return <DividerRow label={text ? `MCP notification: ${text}` : "MCP notification"} />
-		case "cloud_provisioning":
-			return <DividerRow label={text || "Provisioning cloud sandbox"} />
 		case "compaction": {
-			const info = parseJson<{
-				messagesBefore?: number
-				messagesAfter?: number
-				tokensBefore?: number
-				tokensAfter?: number
-			}>(text)
-			const label = info
-				? `Compacted · ${info.messagesBefore ?? "?"} → ${info.messagesAfter ?? "?"} messages, ${info.tokensBefore ?? "?"} → ${info.tokensAfter ?? "?"} tokens`
-				: "Conversation compacted"
-			return <DividerRow label={label} />
+			const info = parseCompactionInfo(text)
+			if (!info) {
+				return <DividerRow label="Conversation compacted" />
+			}
+			const label = formatCompactionLabel(info)
+			return <DividerRow label={info.status === "started" ? `${label}…` : label} />
 		}
 		case "shell_integration_warning":
 		case "shell_integration_warning_with_suggestion":
@@ -202,7 +189,7 @@ function AskMessageRow({ message, pending, actions }: StepRowProps) {
 		}
 		case "command": {
 			const { command, output } = parseCommandText(text)
-			return <CommandRow command={command} output={output} pending={pending} />
+			return <CommandRow command={command} description={message.commandDescription} output={output} pending={pending} />
 		}
 		case "use_subagents":
 			return <SubagentPromptsRow prompts={parseSubagentPrompts(text)} />
@@ -218,10 +205,10 @@ function AskMessageRow({ message, pending, actions }: StepRowProps) {
 		case "completion_result":
 			return (
 				<TextRow
+					createdAt={message.createdAt}
 					onSetQuote={actions?.onSetQuote}
 					pendingHint={pending ? "Waiting for your reply" : undefined}
 					text={text}
-					ts={message.ts}
 				/>
 			)
 		default:

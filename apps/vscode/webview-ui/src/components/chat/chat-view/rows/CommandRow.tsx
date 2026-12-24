@@ -4,23 +4,26 @@ import { describeCommand } from "./conversation"
 interface CommandRowProps {
 	command: string
 	output: string
+	/** The model's own sentence for what the command does and why. */
+	description?: string
 	partial?: boolean
 	pending?: boolean
 }
 
 /**
- * A shell command as one step row: "Bash  bunx biome lint  8 lines ›". The head
- * carries a short description of the command (the model sends no description
- * field, so it is derived from the command line) and everything else — the full
- * command and its output — stays folded behind it, so a long transcript stays
- * scannable and the details are one click away. Approvals stay in the webview
- * footer, so no inline Run/Reject buttons here.
+ * A shell command as one step row: "Bash  Run the webview unit tests  8 lines ›".
+ * The head carries the model's one-sentence summary of the command; when the
+ * model sent none (older transcripts, other models) it falls back to a label
+ * derived from the command line. Everything else — the full command and its
+ * output — stays folded behind the head, so a long transcript stays scannable
+ * and the details are one click away. Approvals stay in the webview footer, so
+ * no inline Run/Reject buttons here.
  */
-export function CommandRow({ command, output, partial, pending }: CommandRowProps) {
+export function CommandRow({ command, output, description, partial, pending }: CommandRowProps) {
 	const [expanded, setExpanded] = useState(false)
 	const lines = output ? output.replace(/\n$/, "").split("\n") : []
 	const hasOutput = lines.length > 0
-	const description = describeCommand(command) || command
+	const label = description?.trim() || describeCommand(command) || command
 	const hasDetails = hasOutput || command.trim().length > 0
 
 	return (
@@ -33,7 +36,7 @@ export function CommandRow({ command, output, partial, pending }: CommandRowProp
 				title={command || "(empty command)"}
 				type="button">
 				<span className="row-verb">Bash</span>
-				<span className="row-detail">{description || "(empty command)"}</span>
+				<span className="row-detail">{label || "(empty command)"}</span>
 				{partial ? <span className="spinner tiny" /> : null}
 				{hasOutput ? (
 					<span className="row-stats">

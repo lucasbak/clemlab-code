@@ -58,19 +58,9 @@ export class SdkTaskControlCoordinator {
 
 	constructor(private readonly options: SdkTaskControlCoordinatorOptions) {}
 
-	/**
-	 * Allocates a task-view generation for a task-open flow that runs outside
-	 * this coordinator (cloud sessions). The returned predicate reports whether
-	 * a newer showTaskWithId/clearTask has superseded the caller.
-	 */
-	claimTaskViewGeneration(): () => boolean {
-		const generation = ++this.taskViewGeneration
-		return () => generation !== this.taskViewGeneration
-	}
-
 	async cancelClineTaskOnSignOut(isClineManagedProvider: boolean): Promise<void> {
 		const activeSession = this.options.sessions.getActiveSession()
-		if (!isClineManagedProvider || !activeSession?.isRunning || "isCloud" in activeSession.sdkHost) {
+		if (!isClineManagedProvider || !activeSession?.isRunning) {
 			return
 		}
 
@@ -121,35 +111,55 @@ export class SdkTaskControlCoordinator {
 	}
 
 	/**
+	 * Whether the task in view has a session that is still running behind it. A
+	 * conversation like that stays open as a background tab when the view moves
+	 * away, so its pending approval, transcript, settings overlay and streaming
+	 * state must all survive the move — none of them may be cleared here.
+	 */
+	private isLive(taskId: string | undefined): boolean {
+		return Boolean(taskId && this.options.sessions.getSession?.(taskId))
+	}
+
+	/**
 	 * Clears the task view under a new task-view generation and returns that
-	 * generation's fence. A caller installing a task next (a cloud open or
-	 * start) keeps this fence rather than claiming again after the await: a
-	 * selection made while the view was clearing must win over it.
+	 * generation's fence. A caller installing a task next (a task start) keeps
+	 * this fence rather than claiming again after the await: a selection made
+	 * while the view was clearing must win over it.
+	 *
+	 * Clearing the view never ends a session: a conversation whose session is
+	 * still live becomes a background tab and keeps running (the tab bar lists
+	 * it). Ending a conversation is explicit — cancelTask, or closing its tab.
 	 */
 	async clearTask(): Promise<() => boolean> {
 		// Supersede any in-flight showTaskWithId so it cannot re-install a task
 		// after the user cleared the view (e.g. clicked New Task).
 		const generation = ++this.taskViewGeneration
 		const isSuperseded = () => generation !== this.taskViewGeneration
-		this.options.interactions.clearPending("Task cleared")
+		// Reject a pending approval before the view clears — unless the conversation
+		// keeps running as a background tab, where that approval is still answerable.
+		if (!this.isLive(this.options.getTask()?.taskId)) {
+			this.options.interactions.clearPending("Task cleared")
+		}
 		await this.options.rebuilds.runTaskTransition(async () => {
 			if (generation !== this.taskViewGeneration) {
 				return
 			}
 
-			await this.options.sessions.endActiveSession("clearTask")
-
 			const task = this.options.getTask()
-			if (task) {
+			const staysLive = this.isLive(task?.taskId)
+			if (task && !staysLive) {
 				// SDK session persistence owns conversation history. Do not write classic
 				// ui_messages.json here; history viewing reloads from SDK readMessages().
 				this.options.messages.cancelPendingSave()
 				task.messageStateHandler.clear()
-				this.options.setTask(undefined)
 			}
 
-			await this.options.clearTaskSettings(task?.taskId)
-			this.options.resetMessageTranslator()
+			this.options.setTask(undefined)
+
+			if (!staysLive) {
+				await this.options.clearTaskSettings(task?.taskId)
+				this.options.resetMessageTranslator()
+			}
 		})
 		return isSuperseded
 	}
@@ -162,6 +172,11 @@ export class SdkTaskControlCoordinator {
 	 * lookup used to live in SdkController before the generation was taken; a
 	 * stalled preflight could then re-enter with a NEWER generation than a
 	 * later selection and replace it.)
+	 *
+	 * The task shown before keeps running: a conversation whose session is live
+	 * becomes a background tab (the tab bar lists it) instead of being ended
+	 * here. A conversation that is itself already live never reaches this
+	 * method — SdkController shows it by focus.
 	 *
 	 * Returns the task's HistoryItem, or undefined when the task is unknown.
 	 * A superseded call still returns the item (the lookup succeeded); it just
@@ -189,31 +204,31 @@ export class SdkTaskControlCoordinator {
 			return undefined
 		}
 
-		// FENCE: before stopping the active session. A superseded request must
-		// not stop a session that a newer selection just started or resumed.
+		// FENCE: a superseded request must not touch the task view a newer
+		// selection just installed.
 		if (isSuperseded()) {
 			return historyItem
 		}
 
 		await this.options.rebuilds.runTaskTransition(async () => {
 			try {
-				// Reject any outstanding approval before tearing down the old session. Approval
-				// resolvers live on the shared interaction coordinator, so ending the session
-				// alone does not discard them; if one leaks across this task switch, the first
-				// message sent in the newly selected task is consumed as the old task's response.
-				this.options.interactions.clearPending("Task switched")
+				// The outgoing conversation keeps running when its session is live: it
+				// becomes a background tab, so its pending approval, transcript and
+				// streaming state must survive the view move. Only a task with nothing
+				// running behind it is torn down here.
+				const outgoing = this.options.getTask()
+				const outgoingStaysLive = this.isLive(outgoing?.taskId)
+				if (!outgoingStaysLive) {
+					// Reject any outstanding approval before tearing down the old session.
+					// Approval resolvers live on the shared interaction coordinator, so
+					// ending the session alone does not discard them; if one leaks across
+					// this task switch, the first message sent in the newly selected task
+					// is consumed as the old task's response.
+					this.options.interactions.clearPending("Task switched")
+				}
 				if (isSuperseded()) {
 					return
 				}
-
-				// When reopening the task that is currently active, wait for its stop to
-				// land so the persisted session status read below reflects how the last
-				// turn actually ended (completed vs cancelled) instead of a transient
-				// non-terminal status.
-				const activeSession = this.options.sessions.getActiveSession()
-				await this.options.sessions.endActiveSession("showTaskWithId", {
-					awaitStop: activeSession?.sessionId === taskId,
-				})
 
 				// FENCE: everything below mutates the shared task view (clearing the
 				// current task, installing the new proxy, setting the turn phase). If a
@@ -224,15 +239,17 @@ export class SdkTaskControlCoordinator {
 				}
 
 				const currentTask = this.options.getTask()
-				if (currentTask) {
+				if (currentTask && !outgoingStaysLive) {
 					currentTask.messageStateHandler.clear()
 				}
 
-				// The outgoing task's settings overlay must not apply to the newly
-				// opened task (see clearTaskSettings option doc).
-				await this.options.clearTaskSettings(currentTask?.taskId)
-
-				this.options.resetMessageTranslator()
+				if (!outgoingStaysLive) {
+					// The outgoing task's settings overlay must not apply to the newly
+					// opened task (see clearTaskSettings option doc). A background tab
+					// keeps its own overlay: it is still that conversation's settings.
+					await this.options.clearTaskSettings(currentTask?.taskId)
+					this.options.resetMessageTranslator()
+				}
 
 				// Load messages before installing the new task proxy so any concurrent
 				// postStateToWebview() caller never sees the new id with empty messages.

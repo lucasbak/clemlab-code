@@ -130,6 +130,47 @@ describe("createVscodeRunCommandsTool", () => {
 		expect(tool.description).toContain("another powershell.exe -Command invocation")
 	})
 
+	it("asks the model for a one-sentence description and accepts it in the schema", () => {
+		const tool = createVscodeRunCommandsTool({
+			cwd: "/workspace",
+			getTerminalManager: () => {
+				throw new Error("Terminal manager should not be created during tool construction")
+			},
+		})
+		const schema = tool.inputSchema as {
+			properties?: Record<string, { type?: string; description?: string }>
+			required?: string[]
+			additionalProperties?: boolean
+		}
+
+		// The model writes what the command is for; the webview shows that sentence
+		// instead of the command line. The field stays optional so a model that
+		// omits it still runs commands.
+		expect(schema.properties?.description?.type).toBe("string")
+		expect(schema.properties?.description?.description).toContain("what the command does and why")
+		expect(schema.required).toEqual(["commands"])
+		expect(schema.additionalProperties).toBe(false)
+		expect(schema.properties?.commands).toBeDefined()
+		expect(tool.description).toContain("Always include `description`")
+	})
+
+	it("keeps the shell-specific description live behind the added instruction", () => {
+		Object.defineProperty(process, "platform", { value: "win32" })
+		process.env.windir = "C:\\Windows"
+		mocks.existsSync.mockReturnValue(true)
+		mocks.getGlobalSettingsKey.mockReturnValue("cmd")
+
+		const tool = createVscodeRunCommandsTool({
+			cwd: "C:\\workspace",
+			getTerminalManager: () => {
+				throw new Error("Terminal manager should not be created during tool construction")
+			},
+			vscodeTerminalExecutionMode: "vscodeTerminal",
+		})
+		expect(tool.description).toContain("Commands run through cmd.exe")
+		expect(tool.description).toContain("Always include `description`")
+	})
+
 	it("keeps the prompted PowerShell edition until the next model request", async () => {
 		Object.defineProperty(process, "platform", { value: "win32" })
 		mocks.existsSync.mockReturnValue(true)

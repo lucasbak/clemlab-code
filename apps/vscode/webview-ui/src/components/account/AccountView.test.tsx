@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock("@/context/ExtensionStateContext", () => ({
-	useExtensionState: () => ({ remoteConfigSettings: {}, environment: "production", cloudSessionsEnabled: false }),
+	useExtensionState: () => ({ remoteConfigSettings: {}, environment: "production" }),
 }))
 
 vi.mock("@/hooks/useClinePassPromo", () => ({
@@ -111,14 +111,12 @@ describe("AccountView organization switch", () => {
 		expect(screen.getByLabelText("Switching account")).toBeInTheDocument()
 
 		await act(async () => {
-			switching.reject(new Error("Cloud session cleanup is still pending."))
+			switching.reject(new Error("Account switch is still pending."))
 		})
 
 		expect(dropdown.value).toBe(organization.organizationId)
 		expect(dropdown.disabled).toBe(false)
-		expect(screen.getByRole("alert")).toHaveTextContent(
-			"Could not confirm account switch: Cloud session cleanup is still pending.",
-		)
+		expect(screen.getByRole("alert")).toHaveTextContent("Could not confirm account switch: Account switch is still pending.")
 	})
 
 	it("loads the new account's credits only after the server has switched", async () => {

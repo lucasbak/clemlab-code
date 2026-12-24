@@ -131,6 +131,65 @@ describe("SdkMessageCoordinator", () => {
 		expect(after.epoch).toBe(1)
 	})
 
+	it("stamps a wall-clock createdAt that the row keeps across its updates", () => {
+		const minter = new MessageIdMinter()
+		const task = createTaskProxy("session-123", vi.fn(), vi.fn())
+		const coordinator = new SdkMessageCoordinator({ getTask: () => task, getMinter: () => minter })
+
+		const partial: ClineMessage = { ts: 10, type: "say" as const, say: "text" as const, text: "Hel", partial: true }
+		coordinator.appendMessages([partial])
+		const createdAt = partial.createdAt ?? 0
+		// `ts` is an identity (a counter), never a clock: the wall clock is separate.
+		expect(createdAt).toBeGreaterThan(1_600_000_000_000)
+		expect(createdAt).not.toBe(partial.ts)
+
+		// A later copy of the same row (partial -> final) keeps the stamp the host
+		// already knows, and an explicit one from the caller wins over the memory.
+		const final: ClineMessage = {
+			ts: 10,
+			type: "say" as const,
+			say: "text" as const,
+			text: "Hello",
+			partial: false,
+			createdAt: createdAt + 5_000,
+		}
+		coordinator.appendMessages([final])
+		expect(final.createdAt).toBe(createdAt + 5_000)
+
+		// The same identity without a stamp re-uses what the row carries now, so
+		// alternating copies can never flip-flop between two different clocks.
+		const copy: ClineMessage = { ts: 10, type: "say" as const, say: "text" as const, text: "Hello", partial: false }
+		coordinator.appendMessages([copy])
+		expect(copy.createdAt).toBe(createdAt + 5_000)
+	})
+
+	it("keeps the SDK message clock on rehydrated history rows and invents none", () => {
+		const minter = new MessageIdMinter()
+		const task = createTaskProxy("session-123", vi.fn(), vi.fn())
+		const coordinator = new SdkMessageCoordinator({ getTask: () => task, getMinter: () => minter })
+
+		// sdkMessagesToClineMessages attributes each row to the `ts` the SDK persisted on the
+		// message that produced it; replaceMessages must keep that clock.
+		const timed: ClineMessage = {
+			ts: 7,
+			type: "say" as const,
+			say: "text" as const,
+			text: "old",
+			partial: false,
+			createdAt: 1_700_000_000_000,
+		}
+		// A row from a session written before the SDK stamped `ts` has no clock at all.
+		const untimed: ClineMessage = { ts: 8, type: "say" as const, say: "text" as const, text: "older", partial: false }
+		coordinator.replaceMessages([timed, untimed])
+
+		// Stamped for ordering, and the untimed row gets no invented wall clock: a client
+		// shows no time rather than "just now" for a conversation from days ago.
+		expect(typeof timed.seq).toBe("number")
+		expect(timed.createdAt).toBe(1_700_000_000_000)
+		expect(typeof untimed.seq).toBe("number")
+		expect(untimed.createdAt).toBeUndefined()
+	})
+
 	it("leaves messages unstamped when no minter is wired (classic/legacy)", () => {
 		const task = createTaskProxy("session-123", vi.fn(), vi.fn())
 		const coordinator = new SdkMessageCoordinator({ getTask: () => task })

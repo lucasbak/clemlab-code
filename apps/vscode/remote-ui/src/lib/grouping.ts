@@ -111,7 +111,8 @@ export function summarizeActions(rows: ClineMessage[]): ActionGroupSummary {
 		if (kind === "command") {
 			commands++
 			if (message.partial) {
-				liveCommand = (message.text ?? "").split("\n")[0].replace(/^`|`$/g, "")
+				// The model's own sentence wins; the raw command line is the fallback.
+				liveCommand = message.commandDescription?.trim() || (message.text ?? "").split("\n")[0].replace(/^`|`$/g, "")
 			}
 			continue
 		}

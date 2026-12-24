@@ -103,6 +103,16 @@ describe("groupActionRuns", () => {
 		expect(summary.running).toBe(true)
 		expect(summary.liveCommand).toBe("npm test")
 	})
+
+	it("prefers the model's sentence over the derived label for a running command", () => {
+		const summary = summarizeActions([
+			{
+				...command(1, "cd /repo && timeout 120 bunx biome lint", true),
+				commandDescription: "Check the webview for lint errors",
+			},
+		])
+		expect(summary.liveCommand).toBe("Check the webview for lint errors")
+	})
 })
 
 describe("StepRow", () => {
@@ -133,6 +143,30 @@ describe("StepRow", () => {
 
 		expect(screen.getByText("bunx biome lint")).toBeTruthy()
 		expect(screen.queryByText(/cd \/home\/lbakalian/)).toBeNull()
+
+		fireEvent.click(screen.getByRole("button"))
+		expect(screen.getByText("Command")).toBeTruthy()
+		expect(screen.getByText(/cd \/home\/lbakalian/)).toBeTruthy()
+		expect(screen.getByText("Output")).toBeTruthy()
+		expect(screen.getByText(/Checked 42 files/)).toBeTruthy()
+	})
+
+	it("shows the model's sentence in the head and keeps the raw command behind the fold", () => {
+		render(
+			<StepRow
+				message={{
+					ts: 1,
+					type: "say",
+					say: "command",
+					text: "cd /home/lbakalian/clemlab-code && bunx biome lint --max-diagnostics=200 webview-ui\nOutput:\nChecked 42 files",
+					commandDescription: "Check the webview for lint errors",
+				}}
+			/>,
+		)
+
+		expect(screen.getByText("Check the webview for lint errors")).toBeTruthy()
+		// The derived program-name label is the fallback, not a second line.
+		expect(screen.queryByText("bunx biome lint")).toBeNull()
 
 		fireEvent.click(screen.getByRole("button"))
 		expect(screen.getByText("Command")).toBeTruthy()
@@ -199,17 +233,10 @@ describe("prose, user and ask rows", () => {
 	})
 
 	it("renders the user prompt as a bubble with its attachments", () => {
-		render(
-			<StepRow
-				canEdit={false}
-				message={{ ts: 1, type: "say", say: "user_feedback", text: "Fix the test", files: ["src/a.ts"] }}
-			/>,
-		)
+		render(<StepRow message={{ ts: 1, type: "say", say: "user_feedback", text: "Fix the test", files: ["src/a.ts"] }} />)
 
 		expect(screen.getByText("Fix the test")).toBeTruthy()
 		expect(screen.getByText("a.ts")).toBeTruthy()
-		// Read-only without a timestamp: no edit affordance.
-		expect(screen.queryByRole("button", { name: /Edit and regenerate/ })).toBeNull()
 	})
 
 	it("renders a failed request as an error row with its details collapsed", () => {
@@ -244,5 +271,38 @@ describe("prose, user and ask rows", () => {
 		render(<StepRow message={{ ts: 1, type: "ask", ask: "resume_task", text: "" }} />)
 
 		expect(screen.getByText("Resume the task")).toBeTruthy()
+	})
+	it("names a compaction divider by its status instead of placeholder counts", () => {
+		const compaction = (info: Record<string, unknown>) => ({
+			ts: 1,
+			type: "say" as const,
+			say: "compaction",
+			text: JSON.stringify(info),
+		})
+
+		const started = render(<StepRow message={compaction({ status: "started", mode: "auto" })} />)
+		expect(screen.getByText("Auto compacting context…")).toBeTruthy()
+		expect(screen.queryByText(/\?/)).toBeNull()
+		started.unmount()
+
+		const skipped = render(<StepRow message={compaction({ status: "skipped", mode: "auto" })} />)
+		expect(screen.getByText("Compaction skipped")).toBeTruthy()
+		expect(screen.queryByText(/\?/)).toBeNull()
+		skipped.unmount()
+
+		const completed = render(
+			<StepRow
+				message={compaction({
+					status: "completed",
+					mode: "manual",
+					tokensBefore: 48_200,
+					tokensAfter: 3_100,
+					messagesBefore: 42,
+					messagesAfter: 12,
+				})}
+			/>,
+		)
+		expect(screen.getByText("Context compacted (manual) · 48.2k → 3.1k tokens · 42 → 12 messages")).toBeTruthy()
+		completed.unmount()
 	})
 })

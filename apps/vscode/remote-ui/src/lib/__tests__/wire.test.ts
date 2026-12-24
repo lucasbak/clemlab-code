@@ -59,6 +59,27 @@ describe("normalizeClineMessage", () => {
 		})
 	})
 
+	test("keeps the row's wall clock and the model's command sentence", () => {
+		// `ts` is a message identity (a host-boot-seeded counter), not a time: the
+		// row's "5 minutes ago" label and the command row's head both come from
+		// these two fields, so they must survive the bridge's JSON hop.
+		const row = normalizeClineMessage({
+			ts: 1_700_000_000_123,
+			type: 1,
+			say: 10,
+			text: "npm test\nOutput:\nok",
+			createdAt: 1_700_000_050_000,
+			commandDescription: "Run the unit tests to check the fix",
+		})
+
+		expect(row.createdAt).toBe(1_700_000_050_000)
+		expect(row.commandDescription).toBe("Run the unit tests to check the fix")
+		// A legacy host sends neither: no invented time, no invented sentence.
+		const legacy = normalizeClineMessage({ ts: 5, type: 1, say: 4, text: "hi" })
+		expect(legacy.createdAt).toBeUndefined()
+		expect(legacy.commandDescription).toBeUndefined()
+	})
+
 	test("every proto enum member decodes to the host's domain string", () => {
 		const asks = hostDomainMap("ClineAsk")
 		for (const member of enumMembers("ClineAsk")) {

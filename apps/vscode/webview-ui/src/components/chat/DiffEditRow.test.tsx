@@ -22,16 +22,4 @@ describe("DiffEditRow", () => {
 
 		expect(openFileRelativePath).toHaveBeenCalledWith({ value: "src/app.ts" })
 	})
-
-	it("does not offer to open a file that lives in a cloud sandbox", () => {
-		openFileRelativePath.mockClear()
-		render(<DiffEditRow canOpenFile={false} patch={patch} path="src/app.ts" />)
-
-		// The path is relative to the sandbox's /workspace; resolving it against the
-		// local workspace would open an unrelated file or fail.
-		fireEvent.click(screen.getByText("src/app.ts"))
-
-		expect(openFileRelativePath).not.toHaveBeenCalled()
-		expect(screen.queryByTitle("Open file in editor")).toBeNull()
-	})
 })

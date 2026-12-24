@@ -82,17 +82,6 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(options.sessions.setRunning).not.toHaveBeenCalled()
 	})
 
-	it("leaves a running cloud host alone on sign-out even without a displayed task", async () => {
-		const activeSession = makeActiveSession()
-		Object.assign(activeSession.sdkHost, { isCloud: true })
-		const { coordinator, options } = makeCoordinator({ activeSession })
-
-		await coordinator.cancelClineTaskOnSignOut(true)
-
-		expect(activeSession.sdkHost.abort).not.toHaveBeenCalled()
-		expect(options.sessions.setRunning).not.toHaveBeenCalled()
-	})
-
 	it("raises the cancel fence BEFORE aborting the session (so stragglers are fenced)", async () => {
 		const activeSession = makeActiveSession()
 		const { coordinator, options } = makeCoordinator({ activeSession })
@@ -109,7 +98,7 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(order).toEqual(["fence", "abort"])
 	})
 
-	it("clears the active session and task proxy without writing classic UI message persistence", async () => {
+	it("clears the task view without ending the session behind it", async () => {
 		const activeSession = makeActiveSession()
 		const task = makeTask("task-1", [{ ts: 1, type: "say", say: "text", text: "hi", partial: true }])
 		const { coordinator, options, state } = makeCoordinator({ activeSession, task })
@@ -118,7 +107,9 @@ describe("SdkTaskControlCoordinator", () => {
 
 		expect(options.interactions.clearPending).toHaveBeenCalledWith("Task cleared")
 		expect(options.rebuilds.runTaskTransition).toHaveBeenCalledOnce()
-		expect(options.sessions.endActiveSession).toHaveBeenCalledWith("clearTask")
+		// Clearing the view is not ending the conversation: a live session keeps
+		// running as a background tab and is ended only by cancel or a tab close.
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
 		expect(options.messages.finalizeMessagesForSave).not.toHaveBeenCalled()
 		expect(options.messages.cancelPendingSave).toHaveBeenCalledOnce()
 		expect(task.messageStateHandler.clear).toHaveBeenCalledOnce()
@@ -126,7 +117,28 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
 	})
 
-	it("waits for the task-transition boundary before ending the active session", async () => {
+	it("keeps a live conversation running when the view is cleared for a new task", async () => {
+		const task = makeTask("task-1", [{ ts: 1, type: "say", say: "text", text: "hi", partial: true }])
+		const { coordinator, options, state } = makeCoordinator({
+			activeSession: makeActiveSession(),
+			task,
+			liveSessions: ["task-1"],
+		})
+
+		await coordinator.clearTask()
+
+		// The conversation stays as a background tab: its approval stays answerable,
+		// its transcript stays in memory, its settings overlay and streaming state
+		// stay its own. Only the view is cleared.
+		expect(state.task).toBeUndefined()
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
+		expect(options.interactions.clearPending).not.toHaveBeenCalled()
+		expect(task.messageStateHandler.clear).not.toHaveBeenCalled()
+		expect(options.clearTaskSettings).not.toHaveBeenCalled()
+		expect(options.resetMessageTranslator).not.toHaveBeenCalled()
+	})
+
+	it("waits for the task-transition boundary before clearing the view", async () => {
 		let releaseRebuild: () => void = () => {}
 		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession() })
 		options.rebuilds.runTaskTransition.mockImplementationOnce(
@@ -141,17 +153,18 @@ describe("SdkTaskControlCoordinator", () => {
 		const clear = coordinator.clearTask()
 		await Promise.resolve()
 
-		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
+		expect(options.setTask).not.toHaveBeenCalled()
 
 		releaseRebuild()
 		await clear
 
-		expect(options.sessions.endActiveSession).toHaveBeenCalledWith("clearTask")
+		expect(options.setTask).toHaveBeenCalledWith(undefined)
 	})
 
-	it("does not end the session when a task selection supersedes clearTask during the rebuild wait", async () => {
+	it("does not clear the view when a task selection supersedes clearTask during the rebuild wait", async () => {
 		let releaseRebuild: () => void = () => {}
-		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession() })
+		const task = makeTask("task-1")
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession(), task })
 		options.rebuilds.runTaskTransition.mockImplementationOnce(
 			(operation: () => Promise<void>) =>
 				new Promise<void>((resolve) => {
@@ -162,11 +175,12 @@ describe("SdkTaskControlCoordinator", () => {
 		)
 
 		const clear = coordinator.clearTask()
+		// A newer selection claims the view generation before the clear can run.
 		void coordinator.showTaskWithId("missing-task")
 		releaseRebuild()
 		await clear
 
-		expect(options.sessions.endActiveSession).not.toHaveBeenCalledWith("clearTask")
+		expect(options.setTask).not.toHaveBeenCalledWith(undefined)
 	})
 
 	it("drops the task-scoped settings overlay when the task is cleared (#13260)", async () => {
@@ -220,7 +234,9 @@ describe("SdkTaskControlCoordinator", () => {
 		await coordinator.showTaskWithId("task-1")
 
 		expect(options.taskHistory.findHistoryItem).toHaveBeenCalledWith("task-1")
-		expect(options.sessions.endActiveSession).toHaveBeenCalledWith("showTaskWithId", { awaitStop: false })
+		// Nothing is ended: a conversation that is not live has no session to stop,
+		// and a live one keeps running as a background tab.
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
 		expect(existingTask.messageStateHandler.clear).toHaveBeenCalledOnce()
 		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
 		expect(state.task?.taskId).toBe("task-1")
@@ -229,6 +245,30 @@ describe("SdkTaskControlCoordinator", () => {
 			{ ts: 1, type: "say", say: "task", text: "hello" },
 			{ ts: 2, type: "ask", ask: "completion_result", text: "" },
 		])
+		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
+	it("leaves a live conversation running when another conversation is opened from history", async () => {
+		const existingTask = makeTask("old-task", [{ ts: 1, type: "say", say: "text", text: "still going", partial: true }])
+		const { coordinator, options, state } = makeCoordinator({
+			activeSession: makeActiveSession(),
+			task: existingTask,
+			hasHistoryItem: true,
+			clineMessages: [{ ts: 1, type: "say", say: "task", text: "hello" }],
+			sessionStatus: "completed",
+			liveSessions: ["old-task"],
+		})
+
+		await coordinator.showTaskWithId("task-1")
+
+		// The outgoing conversation is now a background tab: its pending approval,
+		// transcript, settings overlay and streaming state all survive the move.
+		expect(state.task?.taskId).toBe("task-1")
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
+		expect(options.interactions.clearPending).not.toHaveBeenCalled()
+		expect(existingTask.messageStateHandler.clear).not.toHaveBeenCalled()
+		expect(options.clearTaskSettings).not.toHaveBeenCalled()
+		expect(options.resetMessageTranslator).not.toHaveBeenCalled()
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
@@ -449,16 +489,16 @@ describe("SdkTaskControlCoordinator", () => {
 		// Task B is selected afterwards and loads successfully.
 		await coordinator.showTaskWithId("task-new")
 		expect(state.task?.taskId).toBe("task-new")
-		const endActiveSessionCalls = options.sessions.endActiveSession.mock.calls.length
+		const setTaskCalls = options.setTask.mock.calls.length
 
-		// Task A's lookup finally resolves. It must neither stop the session the
-		// newer selection installed nor replace the selection.
+		// Task A's lookup finally resolves. It must neither replace the selection
+		// nor install anything over it.
 		resolveLookup?.({ id: "task-old", ts: 1, task: "old", tokensIn: 0, tokensOut: 0, totalCost: 0 })
 		const staleResult = await staleOpen
 
 		expect(staleResult).toBeDefined()
 		expect(state.task?.taskId).toBe("task-new")
-		expect(options.sessions.endActiveSession.mock.calls.length).toBe(endActiveSessionCalls)
+		expect(options.setTask.mock.calls.length).toBe(setTaskCalls)
 	})
 
 	it("abandons a superseded showTaskWithId so the newest selection wins", async () => {
@@ -570,6 +610,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	const options = {
 		sessions: {
 			getActiveSession: vi.fn(() => input.activeSession),
+			getSession: vi.fn((sessionId: string) => (input.liveSessions?.includes(sessionId) ? { sessionId } : undefined)),
 			endActiveSession: vi.fn().mockResolvedValue(input.activeSession),
 			setRunning: vi.fn(),
 		},
@@ -623,6 +664,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	} as unknown as SdkTaskControlCoordinatorOptions & {
 		sessions: SdkTaskControlCoordinatorOptions["sessions"] & {
 			getActiveSession: ReturnType<typeof vi.fn>
+			getSession: ReturnType<typeof vi.fn>
 			endActiveSession: ReturnType<typeof vi.fn>
 			setRunning: ReturnType<typeof vi.fn>
 		}
@@ -662,6 +704,8 @@ interface MakeCoordinatorInput {
 	clineMessages: ClineMessage[]
 	isLegacyTask: boolean
 	sessionStatus: string
+	/** Task ids whose session is still live behind the view (a background tab). */
+	liveSessions: string[]
 }
 
 function makeActiveSession() {

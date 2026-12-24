@@ -147,6 +147,13 @@ describe("summarizeActions", () => {
 		expect(summary.running).toBe(true)
 		expect(summary.liveCommand).toBe("npm test")
 	})
+
+	test("prefers the model's sentence over the raw command line while running", () => {
+		const summary = summarizeActions([
+			command(1, "npm test", { partial: true, commandDescription: "Run the unit tests to check the fix" }),
+		])
+		expect(summary.liveCommand).toBe("Run the unit tests to check the fix")
+	})
 })
 
 describe("transcriptDiffTotals", () => {

@@ -83,7 +83,9 @@ export function summarizeActions(rows: ClineMessage[]): ActionGroupSummary {
 			commands++
 			if (message.partial) {
 				const { command } = parseCommandText(message.text)
-				liveCommand = describeCommand(command) || command.split("\n")[0].replace(/^`|`$/g, "")
+				// The model's own sentence wins; the derived label is the fallback.
+				liveCommand =
+					message.commandDescription?.trim() || describeCommand(command) || command.split("\n")[0].replace(/^`|`$/g, "")
 			}
 			continue
 		}

@@ -9,7 +9,7 @@ import { ACTION_METADATA } from "./auto-approve-menu/constants"
 /**
  * Compact replacement for the footer `AutoApproveBar`: shows how many actions are
  * auto-approved and opens the same `AutoApproveModal` menu as a popover above the
- * chip. Cloud sessions hide the chip (they always auto-approve).
+ * chip.
  */
 export const AutoApproveChip = () => {
 	const { autoApprovalSettings } = useExtensionState()

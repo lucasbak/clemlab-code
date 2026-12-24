@@ -42,7 +42,7 @@ export function useMessageHandlers(
 	} = {},
 ): MessageHandlers {
 	const newTabDraft = options.newTabDraft === true
-	const { backgroundCommandRunning, turnState, cloudSessionsEnabled, cloudTaskTarget } = useExtensionState()
+	const { backgroundCommandRunning, turnState } = useExtensionState()
 	const {
 		setInputValue,
 		activeQuote,
@@ -275,26 +275,13 @@ export function useMessageHandlers(
 				}
 
 				if (messages.length === 0 || newTabDraft) {
-					// Cloud selected means cloud requested, even without a repository: the
-					// extension refuses an incomplete cloud request rather than running the
-					// task locally behind a Cloud label.
-					const runInCloud = !!cloudSessionsEnabled && cloudTaskTarget?.target === "cloud"
 					const request = NewTaskRequest.create({
 						text: messageToSend,
 						images,
-						// Local file paths cannot be read from a cloud sandbox; the composer
-						// refuses a cloud send while files are attached.
-						files: runInCloud ? [] : files,
+						files,
 						// A drafted tab starts its task in a new tab so the focused tab
 						// keeps running in the background.
 						...(newTabDraft ? { newTab: true } : {}),
-						...(runInCloud
-							? {
-									executionTarget: "cloud",
-									cloudRepoUrl: cloudTaskTarget.repoUrl,
-									cloudBranch: cloudTaskTarget.branch,
-								}
-							: {}),
 					})
 					clearSentMessageState()
 					trackPromptSubmitted(false)
@@ -431,8 +418,8 @@ export function useMessageHandlers(
 				}
 
 				// Every send path clears the draft before its RPC. Do not clear it again
-				// here: the RPC can take a while (a cloud task provisions its sandbox
-				// first) and the user may have typed a new draft in the meantime.
+				// here: the RPC can take a while and the user may have typed a new
+				// draft in the meantime.
 				if (messageSent) {
 					// Reset auto-scroll
 					if ("disableAutoScrollRef" in chatState) {
@@ -463,8 +450,6 @@ export function useMessageHandlers(
 			setPendingUserMessage,
 			setPendingResponse,
 			chatState,
-			cloudSessionsEnabled,
-			cloudTaskTarget,
 		],
 	)
 

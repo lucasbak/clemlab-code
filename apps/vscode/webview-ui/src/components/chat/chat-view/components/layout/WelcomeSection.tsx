@@ -6,8 +6,6 @@ import { TrackWorktreeViewOpenedRequest } from "@shared/proto/cline/worktree"
 import { isClineManagedProvider } from "@shared/utils/cline"
 import { GitBranch } from "lucide-react"
 import React, { useCallback, useEffect, useMemo, useState } from "react"
-import RunningCloudTasks from "@/components/cloud/RunningCloudTasks"
-import { TaskTargetPanel } from "@/components/cloud/TaskTargetPanel"
 import WhatsNewModal from "@/components/common/WhatsNewModal"
 import HistoryPreview from "@/components/history/HistoryPreview"
 import { useApiConfigurationHandlers } from "@/components/settings/utils/useApiConfigurationHandlers"
@@ -83,7 +81,6 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 		worktreesEnabled,
 		banners,
 		welcomeBanners,
-		cloudSessionsEnabled,
 	} = useExtensionState()
 	const { canSignUp } = useClineProviderCapabilities()
 	// Stop Cline sign-up and switch nudges once a provider stage is set.
@@ -316,11 +313,6 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 								<HistoryPreview showHistoryView={showHistoryView} />
 							)}
 							<WelcomePromo banners={activeBanners} />
-							{cloudSessionsEnabled && (
-								<div className="mt-4">
-									<RunningCloudTasks />
-								</div>
-							)}
 							{/* Quick launch worktree button */}
 							{isGitRepo && worktreesEnabled?.featureFlag && worktreesEnabled?.user && (
 								<div className="flex flex-col items-center gap-3 mt-4 px-5">
@@ -371,11 +363,6 @@ export const WelcomeSection: React.FC<WelcomeSectionProps> = ({
 					)}
 				</div>
 				<SuggestedTasks shouldShowQuickWins={shouldShowQuickWins} />
-				{cloudSessionsEnabled && isVisible && (
-					<div className="mt-auto pt-2">
-						<TaskTargetPanel />
-					</div>
-				)}
 			</div>
 
 			{/* Quick launch worktree modal */}

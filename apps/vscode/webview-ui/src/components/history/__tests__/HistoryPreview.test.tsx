@@ -6,7 +6,6 @@ const showTaskWithId = vi.fn().mockResolvedValue(undefined)
 
 vi.mock("@/services/grpc-client", () => ({
 	TaskServiceClient: { showTaskWithId: (req: unknown) => showTaskWithId(req) },
-	CloudServiceClient: { resolveCloudSessionStatuses: vi.fn().mockResolvedValue({ statuses: [] }) },
 }))
 
 let mockTaskHistory: HistoryItem[] = []

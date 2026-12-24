@@ -146,13 +146,12 @@ function baseName(path: string): string {
 }
 
 /**
- * A short, readable description of a shell command for the collapsed row.
- *
- * The model sends only the command line (`run_commands` has no description
- * field), and the raw line is mostly noise: an absolute `cd`, a timeout, a
- * flag wall. Derive the label from the meaningful part instead — the last
- * segment of the chain, minus wrappers and flags: `bunx biome lint`,
- * `git commit`, `npm test`. The full command stays one click away.
+ * A short, readable fallback label for a shell command when the model sent no
+ * `description` (older transcripts, other models): the raw line is mostly noise
+ * — an absolute `cd`, a timeout, a flag wall — so derive the label from the
+ * meaningful part instead: the last segment of the chain, minus wrappers and
+ * flags: `bunx biome lint`, `git commit`, `npm test`. The full command stays one
+ * click away. Never used over the model's own sentence (`commandDescription`).
  */
 export function describeCommand(command: string | undefined): string {
 	const firstLine =
@@ -284,6 +283,12 @@ export function formatCost(cost: number | undefined): string {
 	return `$${value.toFixed(2)}`
 }
 
+/**
+ * Relative "when" label for a transcript row. Takes the row's WALL CLOCK
+ * (`ClineMessage.createdAt`), never its `ts`: `ts` is a message identity minted
+ * by the host's counter (seeded at host boot), so reading it as a time would
+ * label every new message with the host's uptime.
+ */
 export function formatRelativeTime(ts: number | undefined, now: number = Date.now()): string {
 	if (!ts || !Number.isFinite(ts)) {
 		return ""

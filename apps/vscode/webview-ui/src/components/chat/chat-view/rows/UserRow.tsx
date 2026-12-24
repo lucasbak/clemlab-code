@@ -61,7 +61,7 @@ export function UserRow({ message, messageTs, canRestoreWorkspace }: UserRowProp
 	const collapsible = text.length > COLLAPSE_CHARS || text.split("\n").length > COLLAPSE_LINES
 	const [open, setOpen] = useState(!collapsible)
 	const collapsed = collapsible && !open
-	const time = formatClockTime(message.ts)
+	const time = formatClockTime(message.createdAt)
 
 	const [editing, setEditing] = useState(false)
 	const [draft, setDraft] = useState(text)

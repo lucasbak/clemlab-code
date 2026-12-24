@@ -173,6 +173,16 @@ export class SdkSessionLifecycle {
 		return this.focusedSessionId
 	}
 
+	/**
+	 * Points the host-level session focus at `sessionId`, or at nothing when the
+	 * task view shows a conversation with no live session (a history open, a new
+	 * draft). Background tabs are untouched: this only decides what "the active
+	 * session" resolves to for views that do not resolve it themselves.
+	 */
+	setFocusedSessionId(sessionId: string | undefined): void {
+		this.focusedSessionId = sessionId
+	}
+
 	/** True when `sessionId` is the session the task view is showing. */
 	isFocused(sessionId: string): boolean {
 		return this.focusedSessionId === sessionId
@@ -286,12 +296,6 @@ export class SdkSessionLifecycle {
 
 	async startNewSession(
 		startInput: Parameters<VscodeSessionHost["start"]>[0],
-		/**
-		 * Session-scoped host (e.g. a CloudSessionHost) to start on instead of the
-		 * shared local host. Its events are routed to onSessionEvent for as long
-		 * as the session is active; tool policies are left to the host.
-		 */
-		hostOverride?: SdkSessionHost,
 		/** Rechecked at every suspension point so a stale start cannot replace its successor. */
 		shouldContinue: () => boolean = () => true,
 		/**
@@ -304,10 +308,7 @@ export class SdkSessionLifecycle {
 		if (!shouldContinue()) {
 			throw new SessionStartSupersededError()
 		}
-		// Cloud hosts use their own managed model; local starts cover new, resumed, edited, and restored tasks.
-		if (!hostOverride) {
-			assertClineProviderAvailable(startInput.config?.providerId)
-		}
+		assertClineProviderAvailable(startInput.config?.providerId)
 		if (this.activeSession && !options.keepExisting) {
 			await this.endActiveSession("startNewSession")
 		}
@@ -329,10 +330,9 @@ export class SdkSessionLifecycle {
 		}
 
 		const autoApprovalSettings = StateManager.get().getGlobalSettingsKey("autoApprovalSettings")
-		const toolPolicies =
-			!hostOverride && autoApprovalSettings ? buildToolPolicies(autoApprovalSettings, this.options.mcpHub) : undefined
+		const toolPolicies = autoApprovalSettings ? buildToolPolicies(autoApprovalSettings, this.options.mcpHub) : undefined
 
-		const sdkHost = hostOverride ?? (await this.getOrCreateSharedHost())
+		const sdkHost = await this.getOrCreateSharedHost()
 		if (!shouldContinue()) {
 			throw new SessionStartSupersededError()
 		}
@@ -355,7 +355,7 @@ export class SdkSessionLifecycle {
 				: undefined,
 			mode: toSessionMode(startInput.config?.mode),
 			sdkHost,
-			unsubscribe: hostOverride ? this.subscribeSessionHost(hostOverride) : () => {},
+			unsubscribe: () => {},
 			startResult,
 			isRunning: true,
 			queuedPromptCount: 0,
@@ -364,51 +364,6 @@ export class SdkSessionLifecycle {
 		this.focusedSessionId = session.sessionId
 
 		return { startResult, sdkHost }
-	}
-
-	/**
-	 * Makes an already-running conversation on a session-scoped host the active
-	 * session without starting a new one (e.g. reopening a cloud session that
-	 * keeps running in its sandbox). Events flow to onSessionEvent until the
-	 * session is ended; the host itself is not stopped when it is.
-	 */
-	async attachExistingSession(input: {
-		sdkHost: SdkSessionHost
-		sessionId: string
-		startConfig?: ActiveSession["startConfig"]
-		isRunning: boolean
-		shouldContinue?: () => boolean
-	}): Promise<ActiveSession> {
-		if (input.shouldContinue?.() === false) {
-			throw new SessionStartSupersededError()
-		}
-		if (this.activeSession) {
-			await this.endActiveSession("attachExistingSession")
-		}
-		if (input.shouldContinue?.() === false) {
-			throw new SessionStartSupersededError()
-		}
-		const session: ActiveSession = {
-			sessionId: input.sessionId,
-			startConfig: input.startConfig,
-			sdkHost: input.sdkHost,
-			unsubscribe: this.subscribeSessionHost(input.sdkHost),
-			isRunning: input.isRunning,
-			queuedPromptCount: 0,
-		}
-		this.sessions.set(session.sessionId, session)
-		this.focusedSessionId = session.sessionId
-		return session
-	}
-
-	async endActiveSessionIfHost(host: SdkSessionHost, reason: string): Promise<void> {
-		if (this.activeSession?.sdkHost === host) {
-			await this.endActiveSession(reason)
-		}
-	}
-
-	private subscribeSessionHost(sdkHost: SdkSessionHost): () => void {
-		return this.createSafeUnsubscribe(sdkHost.subscribe(this.options.onSessionEvent), "session-host")
 	}
 
 	async replaceActiveSession(options: {

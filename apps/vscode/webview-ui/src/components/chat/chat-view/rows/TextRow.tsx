@@ -9,7 +9,8 @@ import { useQuoteSelection } from "./useQuoteSelection"
 
 interface TextRowProps {
 	text: string | undefined
-	ts: number
+	/** Wall-clock ms of the row's creation; absent for rows rehydrated from history. */
+	createdAt?: number
 	partial?: boolean
 	/** Completion rows get the green badge (and the View changes affordance). */
 	completion?: boolean
@@ -71,7 +72,7 @@ function ViewChanges() {
 }
 
 /** Assistant prose: markdown, the copy/clock meta line, and selection quoting. */
-export function TextRow({ text, ts, partial, completion, showViewChanges, pendingHint, onSetQuote }: TextRowProps) {
+export function TextRow({ text, createdAt, partial, completion, showViewChanges, pendingHint, onSetQuote }: TextRowProps) {
 	const body = text ?? ""
 	const { contentRef, handleMouseUp, quoteState, quote } = useQuoteSelection(onSetQuote)
 	return (
@@ -81,7 +82,7 @@ export function TextRow({ text, ts, partial, completion, showViewChanges, pendin
 				<Markdown text={body} />
 				{quoteState.visible ? <QuoteButton left={quoteState.left} onClick={quote} top={quoteState.top} /> : null}
 			</div>
-			{partial ? null : <MessageMeta text={body} ts={ts} />}
+			{partial ? null : <MessageMeta createdAt={createdAt} text={body} />}
 			{completion && showViewChanges && !partial ? <ViewChanges /> : null}
 			{pendingHint ? <div className="pending-hint">{pendingHint}</div> : null}
 		</div>

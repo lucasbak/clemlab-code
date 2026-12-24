@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
 	supportsImages: true as boolean | undefined,
 	selectedProvider: "anthropic",
 	navigateToSettingsModelPicker: vi.fn(),
-	cloudState: {} as Record<string, unknown>,
 }))
 
 vi.mock("@/context/ExtensionStateContext", () => ({
@@ -21,7 +20,6 @@ vi.mock("@/context/ExtensionStateContext", () => ({
 		navigateToSettingsModelPicker: mocks.navigateToSettingsModelPicker,
 		mcpServers: [],
 		autoApprovalSettings: { actions: {} },
-		...mocks.cloudState,
 	}),
 }))
 
@@ -88,7 +86,6 @@ function pasteImage(target: HTMLElement) {
 
 describe("ChatTextArea model label", () => {
 	beforeEach(() => {
-		mocks.cloudState = {}
 		mocks.selectedProvider = "anthropic"
 		mocks.navigateToSettingsModelPicker.mockReset()
 	})
@@ -110,37 +107,12 @@ describe("ChatTextArea model label", () => {
 		fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } })
 		expect(screen.getByText("Problems")).toBeInTheDocument()
 	})
-
-	it.each([
-		["a new task targets Cloud", { cloudSessionsEnabled: true, cloudTaskTarget: { target: "cloud" } }],
-		["a cloud task is shown", { currentCloudTask: { sessionId: "ses-1", status: "running" } }],
-	])("shows the cloud model and hides local-only controls when %s", (_case, cloudState) => {
-		mocks.cloudState = { ...cloudState, cloudModelId: "anthropic/claude-sonnet-4.5" }
-		const { textarea } = renderTextArea()
-		expect(screen.getByTitle("Open API Settings")).toHaveTextContent("cline:anthropic/claude-sonnet-4.5")
-		expect(screen.queryByTestId("mode-switch")).not.toBeInTheDocument()
-		expect(screen.queryByTestId("context-button")).not.toBeInTheDocument()
-		expect(screen.queryByTestId("mcp-toggle")).not.toBeInTheDocument()
-		expect(screen.queryByTestId("rules-toggle")).not.toBeInTheDocument()
-		expect(screen.getByTestId("files-button")).toBeInTheDocument()
-		expect(screen.queryByText(/Type @ for context/)).not.toBeInTheDocument()
-		fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } })
-		expect(screen.queryByText("Problems")).not.toBeInTheDocument()
-	})
 })
 
 describe("ChatTextArea image attachments vs. model capability", () => {
 	beforeEach(() => {
 		mocks.supportsImages = true
-		mocks.cloudState = {}
 		mocks.navigateToSettingsModelPicker.mockReset()
-	})
-
-	it("renders before optional cloud state has hydrated", () => {
-		renderTextArea()
-
-		expect(screen.getByPlaceholderText("Type a message")).toBeInTheDocument()
-		expect(screen.getByTestId("mode-switch")).toBeInTheDocument()
 	})
 
 	it("still takes the image attach path on paste for a text-only model, without a refusal message", () => {

@@ -141,11 +141,6 @@ export class SdkModeCoordinator {
 		// The mode the focused conversation is actually on (its own mode), falling
 		// back to the setting when no session is open.
 		const currentMode = activeSession?.mode ?? this.options.stateManager.getGlobalSettingsKey("mode")
-		// Cloud sessions are Act-only; the webview disables the toggle, this
-		// guards the keyboard shortcut and any other caller.
-		if (activeSession?.sdkHost && "isCloud" in activeSession.sdkHost) {
-			return false
-		}
 		if (currentMode === modeToSwitchTo && (activeSession?.mode ?? modeToSwitchTo) === modeToSwitchTo) {
 			if (activeSession) {
 				// Only the setting had drifted from the session's own mode (a stale

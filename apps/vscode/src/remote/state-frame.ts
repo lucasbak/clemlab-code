@@ -98,7 +98,6 @@ const FOCUSED_CONVERSATION_KEYS = [
 	"foregroundCommandRunning",
 	"lastCompletedCommandTs",
 	"checkpointRestoreInput",
-	"currentCloudTask",
 ] as const
 
 /**

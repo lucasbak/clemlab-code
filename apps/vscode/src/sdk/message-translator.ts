@@ -1225,6 +1225,34 @@ function extractCommandText(input: unknown): string {
 	)
 }
 
+/** Cap on the model-written command summary; it is a row label, not prose. */
+const COMMAND_DESCRIPTION_MAX_CHARS = 160
+
+/**
+ * The model's own one-sentence summary of a `run_commands` call — the
+ * `description` field of its input. Collapsed onto one line and capped, or
+ * undefined when the model sent none (older transcripts, other models); the
+ * webview then falls back to a label derived from the command line.
+ */
+export function extractCommandDescription(input: unknown): string | undefined {
+	const description = getStringField(parseToolInput(input), "description")?.replace(/\s+/g, " ").trim()
+	if (!description) {
+		return undefined
+	}
+	return description.length > COMMAND_DESCRIPTION_MAX_CHARS
+		? `${description.slice(0, COMMAND_DESCRIPTION_MAX_CHARS - 1)}…`
+		: description
+}
+
+/**
+ * `{ commandDescription }` when the model wrote one — spread into a command
+ * message so the row can show the model's sentence instead of the command line.
+ */
+function commandDescriptionField(input: unknown): { commandDescription?: string } {
+	const commandDescription = extractCommandDescription(input)
+	return commandDescription ? { commandDescription } : {}
+}
+
 /**
  * Build the Cline approval ask message for an SDK tool approval request.
  * Keeps approval prompts aligned with the SDK event translator so the webview
@@ -1249,6 +1277,7 @@ export function buildToolApprovalAskMessage(toolName: string, input: unknown, ts
 			type: "ask",
 			ask: "command",
 			text: extractCommandText(input),
+			...commandDescriptionField(input),
 			partial: false,
 		}
 	}
@@ -1493,6 +1522,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 							type: "say",
 							say: "command",
 							text: `${commandText}\n${COMMAND_OUTPUT_STRING}`,
+							...commandDescriptionField(input),
 							partial: true,
 						})
 						break
@@ -1590,11 +1620,13 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 				if (output === undefined) {
 					break
 				}
+				const streamingInput = state.getStreamingToolInput()
 				messages.push({
 					ts: state.getStreamingToolTs(),
 					type: "say",
 					say: "command",
-					text: `${extractCommandText(state.getStreamingToolInput())}\n${COMMAND_OUTPUT_STRING}\n${output}`,
+					text: `${extractCommandText(streamingInput)}\n${COMMAND_OUTPUT_STRING}\n${output}`,
+					...commandDescriptionField(streamingInput),
 					partial: true,
 				})
 				break
@@ -1829,6 +1861,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 							type: "say",
 							say: "command",
 							text: outputStr ? `${commandText}\n${COMMAND_OUTPUT_STRING}\n${outputStr}` : commandText,
+							...commandDescriptionField(storedInput),
 							partial: false,
 							commandCompleted: true,
 						})
@@ -2463,11 +2496,13 @@ export function sdkMessagesToClineMessages(
 		() => currentMode,
 		() => options?.cwd,
 	)
-	const pendingToolUses = new Map<string, SdkToolUseBlock>()
+	const pendingToolUses = new Map<string, { block: SdkToolUseBlock; createdAt: number | undefined }>()
 
 	const flushUnmatchedToolUses = () => {
-		for (const toolUse of pendingToolUses.values()) {
-			clineMessages.push(...finalizePersistedToolUse(toolUse, state))
+		for (const { block, createdAt } of pendingToolUses.values()) {
+			for (const row of finalizePersistedToolUse(block, state)) {
+				clineMessages.push(createdAt === undefined || row.createdAt !== undefined ? row : { ...row, createdAt })
+			}
 		}
 		pendingToolUses.clear()
 	}
@@ -2478,7 +2513,13 @@ export function sdkMessagesToClineMessages(
 		for (const update of updates) {
 			const existingIndex = clineMessages.findIndex((m) => m.ts === update.ts)
 			if (existingIndex !== -1) {
-				clineMessages[existingIndex] = update
+				// A retag replaces the row's content but not when it was written: keep the
+				// creation time the row was emitted with.
+				const existing = clineMessages[existingIndex]
+				clineMessages[existingIndex] =
+					update.createdAt === undefined && existing.createdAt !== undefined
+						? { ...update, createdAt: existing.createdAt }
+						: update
 			} else {
 				clineMessages.push(update)
 			}
@@ -2500,8 +2541,16 @@ export function sdkMessagesToClineMessages(
 		state.clearTurnOutcome()
 	}
 
+	// The SDK persists a wall clock on every message it writes (`MessageWithMetadata.ts`, stamped
+	// by agentMessageToMessageWithMetadata in @cline/core), so a rehydrated transcript can show
+	// when each row was written instead of no time at all. Rows are appended in source order
+	// while one source message is being replayed, so remembering the array length at the start
+	// of each message attributes every row it produced to that message's clock.
+	const createdAtMarks: Array<{ start: number; createdAt: number | undefined }> = []
+
 	for (const { message, sourceIndex } of projectSessionMessagesForDisplay(messages)) {
 		const sourceMessage = messages[sourceIndex]
+		createdAtMarks.push({ start: clineMessages.length, createdAt: persistedCreatedAt(sourceMessage) })
 		if (resolveMessageDisplayRole(message) === "error") {
 			flushUnmatchedToolUses()
 			const text = typeof message.content === "string" ? message.content : textContentBlocksToText(message.content)
@@ -2593,7 +2642,7 @@ export function sdkMessagesToClineMessages(
 						// turn-final response (also covers dangling tool_use blocks whose
 						// results never arrived — an aborted turn must not retag).
 						state.clearTurnFinalText()
-						pendingToolUses.set(block.id, block)
+						pendingToolUses.set(block.id, { block, createdAt: persistedCreatedAt(sourceMessage) })
 						break
 				}
 			}
@@ -2661,13 +2710,13 @@ export function sdkMessagesToClineMessages(
 				continue
 			}
 
-			const toolUse = pendingToolUses.get(block.tool_use_id)
-			if (!toolUse) {
+			const pending = pendingToolUses.get(block.tool_use_id)
+			if (!pending) {
 				continue
 			}
 
 			pendingToolUses.delete(block.tool_use_id)
-			clineMessages.push(...finalizePersistedToolUse(toolUse, state, block.content, block.is_error))
+			clineMessages.push(...finalizePersistedToolUse(pending.block, state, block.content, block.is_error))
 		}
 	}
 
@@ -2695,7 +2744,28 @@ export function sdkMessagesToClineMessages(
 		})
 
 	flushUnmatchedToolUses()
+
+	// Attribute each row to the persisted message that produced it (rows without a clock —
+	// e.g. a session written before the SDK stamped `ts` — stay untimed rather than "just now").
+	for (let index = 0; index < createdAtMarks.length; index++) {
+		const { start, createdAt } = createdAtMarks[index]
+		if (createdAt === undefined) {
+			continue
+		}
+		const end = index + 1 < createdAtMarks.length ? createdAtMarks[index + 1].start : clineMessages.length
+		for (let row = start; row < end && row < clineMessages.length; row++) {
+			if (clineMessages[row].createdAt === undefined) {
+				clineMessages[row].createdAt = createdAt
+			}
+		}
+	}
 	return clineMessages
+}
+
+/** The wall clock the SDK persisted for a message, if it carries one. */
+function persistedCreatedAt(message: { ts?: number } | undefined): number | undefined {
+	const ts = message?.ts
+	return typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? ts : undefined
 }
 
 // ---------------------------------------------------------------------------

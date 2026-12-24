@@ -107,7 +107,6 @@ function convertClineSayToProtoEnum(say: AppClineSay | undefined): ClineSay | un
 		use_subagents: ClineSay.USE_SUBAGENTS_SAY,
 		subagent_usage: ClineSay.SUBAGENT_USAGE,
 		compaction: ClineSay.COMPACTION,
-		cloud_provisioning: ClineSay.CLOUD_PROVISIONING,
 	}
 
 	const result = mapping[say]
@@ -157,7 +156,6 @@ function convertProtoEnumToClineSay(say: ClineSay): AppClineSay | undefined {
 		[ClineSay.USE_SUBAGENTS_SAY]: "use_subagents",
 		[ClineSay.SUBAGENT_USAGE]: "subagent_usage",
 		[ClineSay.COMPACTION]: "compaction",
-		[ClineSay.CLOUD_PROVISIONING]: "cloud_provisioning",
 	}
 
 	return mapping[say]
@@ -194,6 +192,9 @@ export function convertClineMessageToProto(message: AppClineMessage): ProtoCline
 		// Convergent-replica fields (default 0 = unstamped, e.g. classic/legacy path).
 		seq: message.seq ?? 0,
 		epoch: message.epoch ?? 0,
+		// Wall clock of the row's first appearance; `ts` is an identity, not a time.
+		createdAt: message.createdAt ?? 0,
+		commandDescription: message.commandDescription ?? "",
 		lastCheckpointHash: message.lastCheckpointHash ?? "",
 		isCheckpointCheckedOut: message.isCheckpointCheckedOut ?? false,
 		isOperationOutsideWorkspace: message.isOperationOutsideWorkspace ?? false,
@@ -288,6 +289,13 @@ export function convertProtoToClineMessage(protoMessage: ProtoClineMessage): App
 	}
 	if (protoMessage.epoch && protoMessage.epoch !== 0) {
 		message.epoch = protoMessage.epoch
+	}
+	// 0 means unstamped (legacy host / history row with no known time).
+	if (protoMessage.createdAt && protoMessage.createdAt !== 0) {
+		message.createdAt = protoMessage.createdAt
+	}
+	if (protoMessage.commandDescription) {
+		message.commandDescription = protoMessage.commandDescription
 	}
 
 	return message

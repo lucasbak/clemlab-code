@@ -101,7 +101,6 @@ const SAY_BY_NUMBER: Record<number, string> = {
 	36: "subagent_usage",
 	37: "compaction",
 	38: "plan_completion_result",
-	39: "cloud_provisioning",
 }
 
 const SAY_BY_NAME: Record<string, string> = {
@@ -140,7 +139,6 @@ const SAY_BY_NAME: Record<string, string> = {
 	USE_SUBAGENTS_SAY: "use_subagents",
 	SUBAGENT_USAGE: "subagent_usage",
 	COMPACTION: "compaction",
-	CLOUD_PROVISIONING: "cloud_provisioning",
 }
 
 const ASK_DOMAIN = new Set(Object.values(ASK_BY_NUMBER))
@@ -244,6 +242,15 @@ export function normalizeClineMessage(raw: unknown): ClineMessage {
 	const epoch = toNumber(source.epoch)
 	if (epoch !== undefined && epoch !== 0) {
 		message.epoch = epoch
+	}
+	// Wall clock of the row's first appearance (`ts` is an identity, not a time).
+	const createdAt = toNumber(source.createdAt ?? source.created_at)
+	if (createdAt !== undefined && createdAt !== 0) {
+		message.createdAt = createdAt
+	}
+	const commandDescription = source.commandDescription ?? source.command_description
+	if (typeof commandDescription === "string" && commandDescription.length > 0) {
+		message.commandDescription = commandDescription
 	}
 	return message
 }

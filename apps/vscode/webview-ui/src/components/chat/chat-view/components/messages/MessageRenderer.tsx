@@ -48,7 +48,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	messageHandlers,
 	footerActive,
 }) => {
-	const { enableCheckpointsSetting, currentCloudTask } = useExtensionState()
+	const { enableCheckpointsSetting } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])
 
@@ -113,7 +113,6 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 		<div className="cline-rows px-3.5" data-message-ts={message.ts}>
 			<StepRow
 				actions={actions}
-				canEdit={!currentCloudTask}
 				canRestoreWorkspace={enableCheckpointsSetting && canRestoreWorkspaceFromMessage(modifiedMessages, message.ts)}
 				isLast={isLastMessage}
 				message={message}

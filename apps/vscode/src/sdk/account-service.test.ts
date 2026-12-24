@@ -29,29 +29,11 @@ vi.mock("@/config", () => ({ ClineEnv: { config: () => ({ apiBaseUrl: "http://12
 vi.mock("@/services/EnvUtils", () => ({ buildBasicClineHeaders: async () => ({}) }))
 vi.mock("@/shared/net", () => ({ getAxiosSettings: () => ({}) }))
 
-describe("switchAccount owns the account boundary", () => {
+describe("switchAccount", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
 		mocks.restore.mockResolvedValue(undefined)
 		mocks.activeOrganizationId = "org-old"
-	})
-
-	it("runs the account request inside the installed boundary", async () => {
-		const order: string[] = []
-		mocks.request.mockImplementation(async () => {
-			order.push("request")
-			return { status: 200, data: { success: true, data: "" } }
-		})
-		const service = new ClineAccountService()
-		service.onAccountChange(async (change) => {
-			order.push("teardown")
-			await change()
-			order.push("reopen")
-		})
-
-		await service.switchAccount("org-new")
-
-		expect(order).toEqual(["teardown", "request", "reopen"])
 	})
 
 	it("serialises overlapping switches and re-checks the target once the pending one settles", async () => {
@@ -77,19 +59,15 @@ describe("switchAccount owns the account boundary", () => {
 		expect(mocks.request).toHaveBeenLastCalledWith(expect.objectContaining({ data: { organizationId: null } }))
 	})
 
-	it("restores the server account without tearing down cloud state when the cached account already matches", async () => {
+	it("restores the server account even when the cached account already matches", async () => {
 		// Another client on the same login may have moved the server's active
-		// account; the request must still be sent, but the cloud state here is
-		// scoped by the cached account, which is not changing.
+		// account; the request must still be sent to restore it.
 		mocks.request.mockResolvedValue({ status: 200, data: { success: true, data: "" } })
-		const boundary = vi.fn(async (change: () => Promise<void>) => change())
 		const service = new ClineAccountService()
-		service.onAccountChange(boundary)
 
 		await service.switchAccount("org-old")
 
 		expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({ data: { organizationId: "org-old" } }))
-		expect(boundary).not.toHaveBeenCalled()
 	})
 })
 

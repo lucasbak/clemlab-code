@@ -111,6 +111,22 @@ describe("mergeMessages (partial stream over the transcript)", () => {
 		const merged = mergeMessages(base, { 5: say(1_700_000_000_001.5, "text", "streaming", { partial: true, seq: 9 }) })
 		expect(merged.map((m) => m.text)).toEqual(["start", "done", "streaming"])
 	})
+
+	test("a partial for a row outside the held window is not appended after the newest row", () => {
+		// The replica holds only the newest rows of a long conversation (seq 41+), while the
+		// partial stream still carries rows from before the window — e.g. a turn that streamed
+		// while the page was open before the window was re-anchored. Appending one would print
+		// an old message after the newest answer.
+		const base = [say(101, "text", "answer", { seq: 41 }), ask(102, "completion_result", "", { seq: 42 })]
+		const merged = mergeMessages(base, { 12: say(12, "text", "old message", { partial: false, seq: 12 }) })
+		expect(merged.map((m) => m.ts)).toEqual([101, 102])
+	})
+
+	test("a partial newer than everything held still streams at the tail", () => {
+		const base = [say(101, "text", "answer", { seq: 41 })]
+		const merged = mergeMessages(base, { 103: say(103, "text", "streaming", { partial: true, seq: 43 }) })
+		expect(merged.map((m) => m.ts)).toEqual([101, 103])
+	})
 })
 
 describe("mergeFetchedMessages (delta over the local transcript)", () => {

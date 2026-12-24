@@ -4,43 +4,51 @@ import type { RowActions } from "./actions"
 interface CommandRowProps {
 	command: string
 	output: string
+	/** The model's own sentence for what the command does and why. */
+	description?: string
 	partial?: boolean
 	pending?: boolean
 	actions: RowActions
 }
 
 /**
- * A shell command as one step row: "Bash  git status  6 lines ›". Output stays
- * collapsed behind the row head (as in the redesign) so a long transcript stays
- * scannable; tapping the row opens the full output.
+ * A shell command as one step row: "Bash  Run the webview unit tests  6 lines ›".
+ * The head shows the model's one-sentence summary of the command; when the model
+ * sent none it shows the raw command line instead. Output (and the raw command,
+ * when a summary replaced it) stays collapsed behind the row head so a long
+ * transcript stays scannable; tapping the row opens it.
  */
-export function CommandRow({ command, output, partial, pending, actions }: CommandRowProps) {
+export function CommandRow({ command, output, description, partial, pending, actions }: CommandRowProps) {
 	const [expanded, setExpanded] = useState(false)
 	const lines = output ? output.replace(/\n$/, "").split("\n") : []
 	const hasOutput = lines.length > 0
+	const label = description?.trim() || command
+	const showCommand = command.trim().length > 0 && label !== command
+	const hasDetails = hasOutput || showCommand
 
 	return (
 		<div className={`row command-row${pending ? " pending" : ""}`}>
 			<button
-				aria-expanded={hasOutput ? expanded : undefined}
+				aria-expanded={hasDetails ? expanded : undefined}
 				className="row-head"
-				disabled={!hasOutput}
+				disabled={!hasDetails}
 				onClick={() => setExpanded((value) => !value)}
 				title={command || "(empty command)"}
 				type="button">
 				<span className="row-verb">Bash</span>
-				<span className="row-detail mono">{command || "(empty command)"}</span>
+				<span className="row-detail">{label || "(empty command)"}</span>
 				{partial ? <span className="spinner tiny" /> : null}
 				{hasOutput ? (
 					<span className="row-stats">
 						{lines.length} line{lines.length === 1 ? "" : "s"}
 					</span>
 				) : null}
-				{hasOutput ? <span className="row-chevron">{expanded ? "⌄" : "›"}</span> : null}
+				{hasDetails ? <span className="row-chevron">{expanded ? "⌄" : "›"}</span> : null}
 			</button>
-			{expanded && hasOutput ? (
+			{expanded && hasDetails ? (
 				<div className="command-output">
-					<pre className="code">{lines.join("\n")}</pre>
+					{showCommand ? <pre className="code">{command}</pre> : null}
+					{hasOutput ? <pre className="code">{lines.join("\n")}</pre> : null}
 				</div>
 			) : null}
 			{pending ? (

@@ -1,8 +1,6 @@
 import { StringRequest } from "@shared/proto/cline/common"
 import { memo, useMemo } from "react"
-import { CloudStatusPill } from "@/components/cloud/CloudStatusPill"
 import { useExtensionState } from "@/context/ExtensionStateContext"
-import { useResolvedCloudStatuses } from "@/hooks/useResolvedCloudStatuses"
 import { TaskServiceClient } from "@/services/grpc-client"
 import { formatRelativeTime } from "@/utils/format"
 
@@ -23,7 +21,6 @@ const HistoryPreview = ({ showHistoryView }: HistoryPreviewProps) => {
 	const { taskHistory } = useExtensionState()
 	const sessions = useMemo(() => taskHistory.filter((item) => item.ts && item.task), [taskHistory])
 	const previewItems = useMemo(() => sessions.slice(0, RECENT_SESSION_COUNT), [sessions])
-	const resolvedCloudStatuses = useResolvedCloudStatuses(previewItems)
 
 	const handleHistorySelect = (id: string) => {
 		TaskServiceClient.showTaskWithId(StringRequest.create({ value: id })).catch((error) =>
@@ -56,9 +53,6 @@ const HistoryPreview = ({ showHistoryView }: HistoryPreviewProps) => {
 							title={item.task}
 							type="button">
 							<span className="min-w-0 flex-1 truncate">{item.task}</span>
-							{item.executionTarget === "cloud" && (
-								<CloudStatusPill status={resolvedCloudStatuses.get(item.id) ?? item.cloudStatus} />
-							)}
 							<span className="shrink-0 text-xs text-description tabular-nums">{formatRelativeTime(item.ts)}</span>
 						</button>
 					</li>

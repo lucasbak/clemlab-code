@@ -173,6 +173,9 @@ export const CommandOutputRow = memo(
 
 		const requestsApproval = rawCommand.endsWith(COMMAND_REQ_APP_STRING)
 		const command = requestsApproval ? rawCommand.slice(0, -COMMAND_REQ_APP_STRING.length) : rawCommand
+		// The model's own sentence for what the command does and why. When it sent
+		// none (older transcripts, other models) the row keeps its status label only.
+		const description = message.commandDescription?.trim()
 		const showCancelButton =
 			(isCommandExecuting || isCommandPending) && typeof onCancelCommand === "function" && isBackgroundExec
 
@@ -207,6 +210,11 @@ export const CommandOutputRow = memo(
 									})}>
 									{getCommandStatusText(isCommandExecuting, isCommandPending, isCommandCompleted)}
 								</span>
+								{description && (
+									<span className="text-foreground text-base truncate" title={description}>
+										{description}
+									</span>
+								)}
 							</div>
 							<div className="flex items-center gap-2 shrink-0">
 								{showCancelButton && (
@@ -239,8 +247,8 @@ export const CommandOutputRow = memo(
 						<CommandOutputContent
 							isContainerExpanded={true}
 							isOutputFullyExpanded={isOutputFullyExpanded}
-							onToggle={() => setIsOutputFullyExpanded(!isOutputFullyExpanded)}
 							onOutputChange={onOutputChange}
+							onToggle={() => setIsOutputFullyExpanded(!isOutputFullyExpanded)}
 							output={output}
 						/>
 					)}

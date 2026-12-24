@@ -54,9 +54,6 @@ vi.mock("@/context/ExtensionStateContext", () => ({
 	useExtensionState: () => ({
 		checkpointRestoreInput: undefined,
 		clineMessages: mockMessages,
-		cloudSessionsEnabled: false,
-		cloudTaskTarget: undefined,
-		currentCloudTask: undefined,
 		hooksEnabled: false,
 		mode: "act",
 		openTasks: mockOpenTasks,

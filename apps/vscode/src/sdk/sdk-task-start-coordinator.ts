@@ -77,9 +77,10 @@ export class SdkTaskStartCoordinator {
 		historyItem?: HistoryItem,
 		taskSettings?: Partial<Settings>,
 		/**
-		 * newTab opens the task in a new tab and leaves the focused session
-		 * running in the background. Without it the focused task is replaced,
-		 * which is what editor commands and other single-view entry points expect.
+		 * newTab skips clearing the task view first, so the conversation on screen
+		 * stays on screen until the new task replaces it. Either way the previous
+		 * conversation keeps running in the background: every new task is a tab,
+		 * and only an explicit cancel or tab close ends a session.
 		 */
 		options: { newTab?: boolean } = {},
 	): Promise<string | undefined> {
@@ -172,8 +173,11 @@ export class SdkTaskStartCoordinator {
 					Logger.error("[SdkController] Failed to post state after emitting initial task message:", error)
 				})
 
-				const { startResult, sdkHost } = await this.options.sessions.startNewSession(startInput, undefined, undefined, {
-					keepExisting: options.newTab === true,
+				const { startResult, sdkHost } = await this.options.sessions.startNewSession(startInput, undefined, {
+					// Every new conversation is a new tab: a conversation that is still
+					// running keeps running in the background rather than being ended by
+					// the next one. Ending one is explicit (cancel, or closing its tab).
+					keepExisting: true,
 				})
 				if (startResult.sessionId !== taskSessionId) {
 					Logger.warn(

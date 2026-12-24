@@ -75,6 +75,7 @@ function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: s
 			// The sessions module owns which session is active; it does not move the
 			// task view — the `task` setter does (see SdkController.focusTask).
 			focusSession: vi.fn((_sessionId: string) => true),
+			setFocusedSessionId: vi.fn(),
 			endSession: vi.fn(async (sessionId: string) => {
 				const index = sessions.findIndex((session) => session.sessionId === sessionId)
 				if (index >= 0) {
@@ -87,6 +88,7 @@ function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: s
 		idleTurnState: { set: vi.fn(), get: vi.fn(), touch: vi.fn() },
 		viewContext: new AsyncLocalStorage<{ viewId: string }>(),
 		viewTaskIds: new Map<string, string>(),
+		sessionEventListeners: [],
 		remoteOriginatedTasks: 0,
 	})
 	return { controller, sessions }
@@ -278,6 +280,111 @@ describe("SdkController — open tabs", () => {
 		expect(controller.sessions.focusSession).not.toHaveBeenCalled()
 		expect(controller.idleTurnState.set).toHaveBeenCalledWith("idle")
 		expect(controller.postStateToWebview).toHaveBeenCalled()
+	})
+
+	it("shows a live conversation by focus instead of reopening it from history", async () => {
+		// Clicking the running conversation in the remote UI's Recents list (or
+		// in the sidebar's history view) selects the task the view already holds.
+		// Reopening it from history would end its session and abort the turn.
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const { controller } = makeController([tabA, tabB], "tab-a")
+		const historyItem = { id: "tab-b", ts: 1, task: "second" }
+		Object.assign(controller, {
+			taskHistory: { findHistoryItem: vi.fn(async () => historyItem) },
+			taskControl: {
+				showTaskWithId: vi.fn(async () => {
+					throw new Error("a live conversation must not be reopened from history")
+				}),
+			},
+		})
+
+		const response = await SdkController.prototype.showTaskWithId.call(controller as never, "tab-b")
+
+		expect(response.id).toBe("tab-b")
+		expect(controller.taskControl.showTaskWithId).not.toHaveBeenCalled()
+		// Both sessions are still there; only the view's focus moved.
+		expect(controller.sessions.endSession).not.toHaveBeenCalled()
+		expect(controller.sessions.focusSession).toHaveBeenCalledWith("tab-b")
+		expect(controller.focusedTask).toBe(tabB.task)
+		expect(tabA.messages.dispose).not.toHaveBeenCalled()
+	})
+
+	it("re-selecting the focused conversation leaves the running turn alone", async () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([tabA], "tab-a")
+		Object.assign(controller, {
+			taskHistory: { findHistoryItem: vi.fn(async () => ({ id: "tab-a", ts: 1, task: "first" })) },
+			taskControl: {
+				showTaskWithId: vi.fn(async () => {
+					throw new Error("a live conversation must not be reopened from history")
+				}),
+			},
+		})
+
+		const response = await SdkController.prototype.showTaskWithId.call(controller as never, "tab-a")
+
+		expect(response.id).toBe("tab-a")
+		expect(controller.taskControl.showTaskWithId).not.toHaveBeenCalled()
+		expect(controller.sessions.endSession).not.toHaveBeenCalled()
+		expect(controller.sessions.focusSession).not.toHaveBeenCalled()
+		expect(controller.focusedTask).toBe(tabA.task)
+	})
+
+	it("still opens a conversation with no live session from history", async () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([tabA], "tab-a")
+		const historyItem = { id: "old-task", ts: 1, task: "an older conversation" }
+		const showTaskWithId = vi.fn(async () => historyItem)
+		Object.assign(controller, {
+			taskHistory: { findHistoryItem: vi.fn(async () => undefined) },
+			taskControl: { showTaskWithId },
+		})
+
+		const response = await SdkController.prototype.showTaskWithId.call(controller as never, "old-task")
+
+		expect(response.id).toBe("old-task")
+		expect(showTaskWithId).toHaveBeenCalledWith("old-task")
+	})
+
+	it("keeps a running conversation alive when another conversation is opened from history", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([tabA], "tab-a")
+		const historyTask = createTaskProxy(
+			"old-task",
+			async () => {},
+			async () => {},
+		)
+		const historyRuntime = { ...makeRuntime("old-task"), task: historyTask }
+		Object.assign(controller, { createRuntime: vi.fn(() => historyRuntime) })
+
+		controller.task = historyTask
+
+		// The view moved on to a conversation with no live session; the one it left
+		// keeps running as a background tab — its runtime and session both stay.
+		expect(controller.focusedTask).toBe(historyTask)
+		expect(controller.sessions.endSession).not.toHaveBeenCalled()
+		expect(controller.sessions.getSession("tab-a")).toBeDefined()
+		expect(tabA.messages.dispose).not.toHaveBeenCalled()
+		// Nothing is focused at the session level: "the active session" must not
+		// resolve to the tab the user is not looking at.
+		expect(controller.sessions.setFocusedSessionId).toHaveBeenCalledWith(undefined)
+	})
+
+	it("keeps a running conversation alive when the view is cleared for a new task", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([tabA], "tab-a")
+
+		controller.task = undefined
+
+		// "New Task" clears the view; the conversation it showed keeps running and
+		// stays listed as an open tab.
+		expect(controller.focusedTask).toBeUndefined()
+		expect(controller.sessions.endSession).not.toHaveBeenCalled()
+		expect(controller.sessions.getSession("tab-a")).toBeDefined()
+		expect(tabA.messages.dispose).not.toHaveBeenCalled()
+		expect(controller.sessions.setFocusedSessionId).toHaveBeenCalledWith(undefined)
+		expect(controller.idleTurnState.touch).toHaveBeenCalled()
 	})
 })
 

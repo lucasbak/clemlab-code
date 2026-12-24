@@ -85,12 +85,12 @@ describe("FeatureFlagsService", () => {
 
 		expect(provider.pending.map((request) => request.distinctId)).toEqual([undefined, "account-123"])
 
-		provider.pending[1].resolve({ featureFlags: { [FeatureFlag.CLOUD_SESSIONS]: true } })
+		provider.pending[1].resolve({ featureFlags: { [FeatureFlag.WORKTREES]: true } })
 		await authenticatedPoll
-		expect(service.getBooleanFlagEnabled(FeatureFlag.CLOUD_SESSIONS)).toBe(true)
+		expect(service.getBooleanFlagEnabled(FeatureFlag.WORKTREES)).toBe(true)
 
-		provider.pending[0].resolve({ featureFlags: { [FeatureFlag.CLOUD_SESSIONS]: false } })
+		provider.pending[0].resolve({ featureFlags: { [FeatureFlag.WORKTREES]: false } })
 		await anonymousPoll
-		expect(service.getBooleanFlagEnabled(FeatureFlag.CLOUD_SESSIONS)).toBe(true)
+		expect(service.getBooleanFlagEnabled(FeatureFlag.WORKTREES)).toBe(true)
 	})
 })

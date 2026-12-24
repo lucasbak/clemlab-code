@@ -1118,6 +1118,9 @@ textarea:focus {
 	border-left: 2px solid var(--border);
 	padding-left: 12px;
 	margin-left: 3px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
 }
 
 .command-output .link {

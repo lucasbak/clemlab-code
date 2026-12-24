@@ -64,15 +64,6 @@ describe("SdkSessionLifecycle", () => {
 		expect(sdkHost.stop).not.toHaveBeenCalled()
 	})
 
-	it("leaves cloud-host starts to the cloud session flow", async () => {
-		vi.mocked(featureFlagsService.getClineProviderStage).mockReturnValue({ stage: "removed" })
-		const sdkHost = makeSdkHost({ startResult: { sessionId: "cloud-session" } })
-		const lifecycle = makeLifecycle()
-
-		await lifecycle.startNewSession({ config: { providerId: "cline", modelId: "model" } } as StartInput, sdkHost as never)
-		expect(sdkHost.start).toHaveBeenCalled()
-	})
-
 	it("starts a session and stores active session state", async () => {
 		const unsubscribe = vi.fn()
 		const sdkHost = makeSdkHost({ startResult: { sessionId: "session-123" }, unsubscribe })
@@ -93,7 +84,7 @@ describe("SdkSessionLifecycle", () => {
 		const sdkHost = makeSdkHost({ startResult: { sessionId: "session-stale" } })
 		const lifecycle = makeLifecycle()
 
-		await expect(lifecycle.startNewSession({} as StartInput, sdkHost as never, () => false)).rejects.toMatchObject({
+		await expect(lifecycle.startNewSession({} as StartInput, () => false)).rejects.toMatchObject({
 			name: "SessionStartSupersededError",
 		})
 
@@ -849,7 +840,7 @@ describe("SdkSessionLifecycle — parallel tabs", () => {
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
 		await lifecycle.startNewSession({} as any)
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
-		await lifecycle.startNewSession({} as any, undefined, undefined, { keepExisting: true })
+		await lifecycle.startNewSession({} as any, undefined, { keepExisting: true })
 		return { sdkHost, lifecycle }
 	}
 
@@ -906,11 +897,11 @@ describe("SdkSessionLifecycle — parallel tabs", () => {
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
 		await lifecycle.startNewSession({} as any)
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
-		await lifecycle.startNewSession({} as any, undefined, undefined, { keepExisting: true })
+		await lifecycle.startNewSession({} as any, undefined, { keepExisting: true })
 
 		// Rebuild of the background tab reuses its id: the old session is stopped first.
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
-		await lifecycle.startNewSession({ config: { sessionId: "tab-1" } } as any, undefined, undefined, {
+		await lifecycle.startNewSession({ config: { sessionId: "tab-1" } } as any, undefined, {
 			keepExisting: true,
 		})
 

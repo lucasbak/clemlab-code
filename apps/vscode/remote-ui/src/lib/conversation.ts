@@ -14,6 +14,18 @@ export interface ClineMessage {
 	seq?: number
 	/** Conversation fence the message belongs to. */
 	epoch?: number
+	/**
+	 * Wall-clock ms when the row first appeared. `ts` is a message IDENTITY (a
+	 * host-boot-seeded counter), not a time, so every "5 minutes ago" / "8:53 AM"
+	 * label reads this. Absent on rows rehydrated from history, which carry no
+	 * per-message time — the UI then shows none rather than a made-up one.
+	 */
+	createdAt?: number
+	/**
+	 * The model's own one-sentence summary of a shell command (what it does and
+	 * why), shown instead of the raw command line when present.
+	 */
+	commandDescription?: string
 }
 
 export interface HistoryItem {
@@ -165,19 +177,34 @@ export interface SubagentRunDetail extends SubagentRunSummary {
  * stop ordering the conversation — a user prompt sorts past every reply. So the
  * base order is kept verbatim; a partial replaces the row with the same `ts`
  * when it is fresher, and a partial the transcript has not delivered yet goes
- * to the tail, which is where the row being streamed right now belongs.
+ * to the tail — but only when it really is newer than everything held.
+ *
+ * That last condition is the `seq` fence: the replica holds a WINDOW of the
+ * newest rows (see TaskPanel's TRANSCRIPT_WINDOW_ROWS), while the partial stream
+ * keeps pushing every row of the conversation. A partial for a row outside the
+ * window (history the user has not paged in, or a copy from an epoch the host
+ * has already replaced) must never be appended: it would print an old message
+ * after the newest answer. `seq` is the host's monotonic stamp, so a row that is
+ * being streamed right now always outranks the last row the transcript holds.
  */
 export function mergeMessages(base: ClineMessage[], partials: Record<number, ClineMessage>): ClineMessage[] {
 	const rows = base.slice()
 	const indexByTs = new Map<number, number>()
+	let newestSeq = 0
 	for (let index = 0; index < rows.length; index++) {
 		indexByTs.set(rows[index].ts, index)
+		newestSeq = Math.max(newestSeq, rows[index].seq ?? 0)
 	}
 	const unseen: ClineMessage[] = []
 	for (const partial of Object.values(partials)) {
 		const index = indexByTs.get(partial.ts)
 		if (index === undefined) {
-			// Streamed row the transcript has not delivered yet.
+			// Streamed row the transcript has not delivered yet — unless it is older
+			// than what the transcript already holds (unstamped legacy rows have no
+			// seq to compare, so they keep the old append-at-tail behaviour).
+			if (newestSeq > 0 && (partial.seq ?? 0) <= newestSeq) {
+				continue
+			}
 			unseen.push(partial)
 			continue
 		}
@@ -898,8 +925,10 @@ export function isAgentRunning(status: SubagentRunSummary["status"]): boolean {
 
 /**
  * "just now", "5 minutes ago", "1 hour ago", "3 days ago" — the transcript's
- * per-message timestamp, in the same voice as the desktop client. `now` is
- * injectable so tests do not depend on the clock.
+ * per-message timestamp, in the same voice as the desktop client. Takes the
+ * row's WALL CLOCK (`ClineMessage.createdAt`), never its `ts` (which is an
+ * identity minted by the host's counter, not a time). `now` is injectable so
+ * tests do not depend on the clock.
  */
 export function formatRelativeTime(ts: number | undefined, now: number = Date.now()): string {
 	if (!ts || !Number.isFinite(ts)) {

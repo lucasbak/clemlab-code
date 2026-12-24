@@ -1,6 +1,6 @@
 import { memo, useState } from "react"
+import { formatCompactionLabel, parseCompactionInfo } from "../../lib/compaction"
 import {
-	type ClineCompactionInfo,
 	type ClineMessage,
 	type ClineSayTool,
 	type ClineSubagentUsageInfo,
@@ -77,7 +77,7 @@ function UserRow({ message }: { message: ClineMessage }) {
 	const collapsible = text.length > USER_PROMPT_COLLAPSE_CHARS || text.split("\n").length > USER_PROMPT_COLLAPSE_LINES
 	const [open, setOpen] = useState(!collapsible)
 	const collapsed = collapsible && !open
-	const time = formatClockTime(message.ts)
+	const time = formatClockTime(message.createdAt)
 	return (
 		<div className="row user-row">
 			<div className={`user-bubble${collapsible ? " has-toggle" : ""}${collapsed ? " collapsed" : ""}`}>
@@ -129,7 +129,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 			return (
 				<div className="row text-row">
 					<Markdown text={text ?? ""} />
-					{partial ? null : <MessageMeta text={text ?? ""} ts={message.ts} />}
+					{partial ? null : <MessageMeta createdAt={message.createdAt} text={text ?? ""} />}
 				</div>
 			)
 		case "task":
@@ -147,7 +147,16 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 		}
 		case "command": {
 			const { command, output } = parseCommandText(text)
-			return <CommandRow actions={actions} command={command} output={output} partial={partial} pending={pending} />
+			return (
+				<CommandRow
+					actions={actions}
+					command={command}
+					description={message.commandDescription}
+					output={output}
+					partial={partial}
+					pending={pending}
+				/>
+			)
 		}
 		case "command_output":
 			return <pre className="code row">{text}</pre>
@@ -180,7 +189,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 				<div className="row text-row completion">
 					<div className="completion-badge">Task completed</div>
 					<Markdown text={text ?? ""} />
-					{partial ? null : <MessageMeta text={text ?? ""} ts={message.ts} />}
+					{partial ? null : <MessageMeta createdAt={message.createdAt} text={text ?? ""} />}
 				</div>
 			)
 		case "error":
@@ -194,17 +203,16 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 			return <DividerRow label="Loading MCP documentation" />
 		case "mcp_notification":
 			return <DividerRow label={text ? `MCP notification: ${text}` : "MCP notification"} />
-		case "cloud_provisioning":
-			return <DividerRow label={text || "Provisioning cloud sandbox"} />
 		case "hook_output_stream":
 			// Folded into the matching hook_status row, as in the sidebar.
 			return null
 		case "compaction": {
-			const info = parseJson<ClineCompactionInfo>(text)
-			const label = info
-				? `Compacted · ${info.messagesBefore ?? "?"} → ${info.messagesAfter ?? "?"} messages, ${info.tokensBefore ?? "?"} → ${info.tokensAfter ?? "?"} tokens`
-				: "Conversation compacted"
-			return <DividerRow label={label} />
+			const info = parseCompactionInfo(text)
+			if (!info) {
+				return <DividerRow label="Conversation compacted" />
+			}
+			const label = formatCompactionLabel(info)
+			return <DividerRow label={info.status === "started" ? `${label}…` : label} />
 		}
 		case "condense":
 			return <DividerRow label="Context condensed" />
@@ -255,7 +263,15 @@ function AskMessageRow({ message, pending, actions }: MessageRowProps) {
 		}
 		case "command": {
 			const { command, output } = parseCommandText(text)
-			return <CommandRow actions={actions} command={command} output={output} pending={pending} />
+			return (
+				<CommandRow
+					actions={actions}
+					command={command}
+					description={message.commandDescription}
+					output={output}
+					pending={pending}
+				/>
+			)
 		}
 		case "use_subagents":
 			return <SubagentPromptsRow actions={actions} pending={pending} prompts={parseSubagentPrompts(text)} />
