@@ -146,6 +146,21 @@ export const StructuredCommandEntrySchema = z.union([
 	StructuredCommandInputSchema,
 ]);
 
+/**
+ * The model's own one-sentence summary of what a command does and why. It is
+ * part of the schema (not a field the validator would strip) because the
+ * transcript shows this sentence instead of the raw command line, and every
+ * host that renders command rows — the VS Code webview, the CLI TUI — reads it
+ * from the tool call's input.
+ */
+export const CommandDescriptionSchema = z
+	.string()
+	.describe(
+		'One short sentence saying what the command does and why, in the user\'s language (e.g. "Run the webview unit tests to check the welcome-screen change"). Shown to the user instead of the raw command line.',
+	);
+
+const CommandDescriptionField = CommandDescriptionSchema.optional();
+
 export const RunCommandsInputSchema = z.object({
 	commands: z
 		.array(CommandInputSchema)
@@ -154,10 +169,12 @@ export const RunCommandsInputSchema = z.object({
 		// message instead of a union error.
 		.min(1)
 		.describe("Array of complete shell command strings to execute."),
+	description: CommandDescriptionField,
 });
 
 const StructuredCommandsInputSchema = z.object({
 	commands: z.array(StructuredCommandEntrySchema),
+	description: CommandDescriptionField,
 });
 
 /**
@@ -166,11 +183,17 @@ const StructuredCommandsInputSchema = z.object({
 export const RunCommandsInputUnionSchema = z.union([
 	RunCommandsInputSchema,
 	StructuredCommandsInputSchema,
-	z.object({ commands: StructuredCommandEntrySchema }),
+	z.object({
+		commands: StructuredCommandEntrySchema,
+		description: CommandDescriptionField,
+	}),
 	z.array(StructuredCommandInputSchema),
 	StructuredCommandInputSchema,
-	z.object({ command: CommandInputSchema }),
-	z.object({ cmd: CommandInputSchema }),
+	z.object({
+		command: CommandInputSchema,
+		description: CommandDescriptionField,
+	}),
+	z.object({ cmd: CommandInputSchema, description: CommandDescriptionField }),
 	z.array(z.string()),
 	z.string(),
 ]);

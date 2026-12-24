@@ -18,6 +18,8 @@ export {
 	truncateCommandOutput,
 } from "../../../../sdk/packages/core/src/extensions/tools/executors/output-limits"
 
+export { extractRunCommandsDescription } from "../../../../sdk/packages/core/src/extensions/tools/helpers"
+
 export interface StoredModelEntry {
 	id?: string
 	name?: string

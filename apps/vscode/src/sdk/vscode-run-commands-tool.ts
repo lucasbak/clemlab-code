@@ -541,7 +541,7 @@ export function createVscodeRunCommandsTool(options: VscodeRunCommandsToolOption
 	return withCommandDescription(tool)
 }
 
-/** Input field added to the SDK's `run_commands` schema for the model's summary. */
+/** Input field of the SDK's `run_commands` schema carrying the model's summary. */
 export const RUN_COMMANDS_DESCRIPTION_FIELD = "description"
 
 /**
@@ -553,28 +553,14 @@ const RUN_COMMANDS_DESCRIPTION_INSTRUCTION =
 	'Always include `description`: one short sentence saying what the command does and why, in the user\'s language (e.g. "Run the webview unit tests to check the welcome-screen change"). It is what the user sees instead of the raw command line.'
 
 /**
- * Widens the SDK's `run_commands` schema with an optional `description` field
- * and asks the model to fill it. The SDK validates tool input with a zod schema
- * that strips unknown keys, so the executor never sees the field — the
- * translator reads it off the tool call input and carries it on the command
- * message for the webview.
+ * Asks the model to fill the `description` field the SDK's `run_commands`
+ * schema already declares (`CommandDescriptionSchema`). The schema keeps the
+ * field through validation, so the executor sees it too; the translator reads
+ * it off the tool call input and carries it on the command message for the
+ * webview.
  */
 function withCommandDescription(tool: AgentTool): AgentTool {
-	const schema = tool.inputSchema as { properties?: Record<string, unknown> }
-	const wrapped: AgentTool = {
-		...tool,
-		inputSchema: {
-			...tool.inputSchema,
-			properties: {
-				[RUN_COMMANDS_DESCRIPTION_FIELD]: {
-					type: "string",
-					description:
-						"One short sentence describing what the command does and why, shown to the user instead of the raw command line.",
-				},
-				...schema.properties,
-			},
-		},
-	}
+	const wrapped: AgentTool = { ...tool }
 	// The SDK exposes the description as a getter over the current shell
 	// profile; keep that live by delegating on every read.
 	Object.defineProperty(wrapped, "description", {

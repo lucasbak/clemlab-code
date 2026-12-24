@@ -153,6 +153,45 @@ export function normalizeRunCommandsInput(
 	return commands;
 }
 
+function asRecord(input: unknown): Record<string, unknown> | undefined {
+	if (input !== null && typeof input === "object" && !Array.isArray(input)) {
+		return input as Record<string, unknown>;
+	}
+	if (typeof input === "string") {
+		try {
+			const parsed: unknown = JSON.parse(input);
+			if (
+				parsed !== null &&
+				typeof parsed === "object" &&
+				!Array.isArray(parsed)
+			) {
+				return parsed as Record<string, unknown>;
+			}
+		} catch {
+			// Not JSON: no description to read.
+		}
+	}
+	return undefined;
+}
+
+/**
+ * The model's own one-sentence summary of a `run_commands` call, read from the
+ * tool call's input — the raw model input, or the validated input (the schema
+ * keeps the field, so both carry it). Whitespace-trimmed and returned as
+ * written; callers that show it as a row label collapse it onto one line and
+ * cap its length.
+ */
+export function extractRunCommandsDescription(
+	input: unknown,
+): string | undefined {
+	const description = asRecord(input)?.description;
+	if (typeof description !== "string") {
+		return undefined;
+	}
+	const trimmed = description.trim();
+	return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function collectRunCommands(
 	validate: z.infer<typeof RunCommandsInputUnionSchema>,
 ): Array<string | StructuredCommandInput> {

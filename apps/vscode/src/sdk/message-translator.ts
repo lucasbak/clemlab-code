@@ -27,7 +27,13 @@
 // - SDK "ended" event → finalizes the session
 
 import type { CoreSessionEvent } from "@cline/core"
-import { PATCH_MARKERS, projectSessionMessagesForDisplay, resolveMessageDisplayRole, truncateCommandOutput } from "@cline/core"
+import {
+	extractRunCommandsDescription,
+	PATCH_MARKERS,
+	projectSessionMessagesForDisplay,
+	resolveMessageDisplayRole,
+	truncateCommandOutput,
+} from "@cline/core"
 import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
 import { type AgentEvent, formatDisplayUserInput, type ProviderErrorClass } from "@cline/shared"
 import { COMMAND_OUTPUT_STRING } from "@shared/combineCommandSequences"
@@ -1243,7 +1249,7 @@ const COMMAND_DESCRIPTION_MAX_CHARS = 160
  * webview then falls back to a label derived from the command line.
  */
 export function extractCommandDescription(input: unknown): string | undefined {
-	const description = getStringField(parseToolInput(input), "description")?.replace(/\s+/g, " ").trim()
+	const description = extractRunCommandsDescription(input)?.replace(/\s+/g, " ").trim()
 	if (!description) {
 		return undefined
 	}

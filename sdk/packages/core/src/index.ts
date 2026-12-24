@@ -1043,6 +1043,7 @@ export {
 	type EditFileInput,
 	type EditorExecutor,
 	type EditorExecutorOptions,
+	extractRunCommandsDescription,
 	getCoreAcpToolNames,
 	getCoreBuiltinToolCatalog,
 	getCoreDefaultEnabledToolIds,
