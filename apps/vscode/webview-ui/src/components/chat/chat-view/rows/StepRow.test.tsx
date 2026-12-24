@@ -67,6 +67,12 @@ describe("step row parsers", () => {
 		)
 		// A throwaway tail ("OK.") does not become the label.
 		expect(summarizeNarration("Let me check which bundle shipped. OK.")).toBe("Let me check which bundle shipped")
+		// A terse tail that says nothing on its own falls back to the sentence before it.
+		expect(summarizeNarration("Let me verify the installed bundles. Let me check.")).toBe(
+			"Let me verify the installed bundles",
+		)
+		// When every sentence is terse, the last one is still the label.
+		expect(summarizeNarration("Hmm. Let me check.")).toBe("Let me check")
 		// Fenced code and markdown noise never reach the row.
 		expect(summarizeNarration("Run this:\n\n```bash\nhead -3 /tmp/x.log\n```\n\nThen read the log tail.")).toBe(
 			"Then read the log tail",

@@ -761,6 +761,23 @@ export function describeCommand(command: string | undefined): string {
 /** A narration label is a row label, not prose, but a sentence reads better than a truncated clause. */
 const NARRATION_MAX_CHARS = 96
 
+/** Shorter than this and a sentence says nothing on its own ("OK", "Let me check"). */
+const NARRATION_MIN_CHARS = 16
+
+function cleanNarrationParagraph(paragraph: string): string {
+	return paragraph
+		.replace(/\s+/g, " ")
+		.replace(/^(?:[#>*\-+]|\d+[.)])\s+/, "")
+		.replace(/[`*_]+/g, "")
+		.trim()
+}
+
+function capNarration(sentence: string): string {
+	// A row label does not end in a full stop; "?" and "!" still read as written.
+	const label = sentence.replace(/\.+$/, "")
+	return label.length > NARRATION_MAX_CHARS ? `${label.slice(0, NARRATION_MAX_CHARS - 1)}…` : label
+}
+
 /**
  * One-line summary of what the assistant said or thought before an action: the
  * last sentence of the last paragraph, with fenced code, list markers and
@@ -772,25 +789,24 @@ export function summarizeNarration(text: string | undefined): string {
 	const body = (text ?? "").replace(/```[\s\S]*?```/g, " ")
 	const paragraphs = body
 		.split(/\n\s*\n/)
-		.map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
+		.map(cleanNarrationParagraph)
 		.filter(Boolean)
-	const paragraph = (paragraphs.at(-1) ?? "")
-		.replace(/^(?:[#>*\-+]|\d+[.)])\s+/, "")
-		.replace(/[`*_]+/g, "")
-		.trim()
-	if (!paragraph) {
-		return ""
+	// Thinking blocks end with the intent, so read from the end; a terse tail
+	// ("OK.", "Let me check") is skipped for the sentence before it.
+	let terse = ""
+	for (const paragraph of [...paragraphs].reverse()) {
+		const sentences = paragraph
+			.split(/(?<=[.!?])\s+/)
+			.map((sentence) => sentence.trim())
+			.filter(Boolean)
+		for (const sentence of [...sentences].reverse()) {
+			terse ||= sentence
+			if (sentence.length >= NARRATION_MIN_CHARS) {
+				return capNarration(sentence)
+			}
+		}
 	}
-	// Thinking blocks end with the intent, so read from the end; "OK." alone
-	// says nothing, so prefer the last sentence that carries content.
-	const sentences = paragraph
-		.split(/(?<=[.!?])\s+/)
-		.map((sentence) => sentence.trim())
-		.filter(Boolean)
-	const sentence = [...sentences].reverse().find((candidate) => candidate.length >= 24) ?? sentences.at(-1) ?? paragraph
-	// A row label does not end in a full stop; "?" and "!" still read as written.
-	const label = sentence.replace(/\.+$/, "")
-	return label.length > NARRATION_MAX_CHARS ? `${label.slice(0, NARRATION_MAX_CHARS - 1)}…` : label
+	return terse ? capNarration(terse) : ""
 }
 
 /** Rows that carry no narrative: they neither supply nor reset the narration. */
