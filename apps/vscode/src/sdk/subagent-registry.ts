@@ -325,6 +325,12 @@ export class SubagentRegistry {
 		return this.runs.get(runId)
 	}
 
+	/** Display name of the run a child agent id is bound to, when one is known. */
+	nameForAgent(agentId: string): string | undefined {
+		const runId = this.runIdByAgent.get(agentId)
+		return runId ? this.runs.get(runId)?.name : undefined
+	}
+
 	getRunByToolCall(toolCallId: string): SubagentRun | undefined {
 		const runId = this.runIdByToolCall.get(toolCallId)
 		return runId ? this.runs.get(runId) : undefined

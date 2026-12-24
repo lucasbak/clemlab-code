@@ -28,6 +28,40 @@ export interface RemoteControlState {
 	connectedDevices: number
 }
 
+/**
+ * One agent's live state, as published in `ExtensionState.agents`.
+ *
+ * The main agent of a conversation and every subagent it delegates to appear
+ * here, so the webview can show what is running (and for how long) without
+ * reconstructing it from transcript rows.
+ */
+export interface AgentSnapshot {
+	/** Agent id stamped by core on every event it emits. */
+	id: string
+	/** The agent that delegated to this one, when it is a child. */
+	parentId?: string
+	/** "main" for the conversation's own agent, otherwise the child's name. */
+	role: string
+	/** What the run is about: the request, the delegated task. */
+	subject?: string
+	/** One line describing what this agent is for. */
+	purpose?: string
+	status: "pending" | "running" | "awaiting-approval" | "completed" | "failed" | "cancelled"
+	modelId?: string
+	startedAt: number
+	endedAt?: number
+	/** Human label for what it is doing right now ("Thinking", a tool name, …). */
+	currentStep?: string
+	/** Tool call in flight, when one is running. */
+	currentTool?: string
+	iterations: number
+	toolCalls: number
+	inputTokens: number
+	outputTokens: number
+	cost: number
+	error?: string
+}
+
 /** Summary of one subagent run (published in `ExtensionState.subagentRuns`). */
 export interface SubagentRunSummary {
 	id: string
@@ -138,6 +172,12 @@ export interface ExtensionState {
 	 * is fetched on demand. Optional: absent when no subagent has run.
 	 */
 	subagentRuns?: SubagentRunSummary[]
+	/**
+	 * Every agent of the current conversation — the main agent and its
+	 * subagents — with live status, elapsed anchor and current step. Drives the
+	 * agent chip and the "… 4m 25s" status line. Absent until an agent runs.
+	 */
+	agents?: AgentSnapshot[]
 	/** Remote-control bridge status (drives the Remote Control chip in the chat webview). */
 	remoteControl?: RemoteControlState
 	currentTaskItem?: HistoryItem

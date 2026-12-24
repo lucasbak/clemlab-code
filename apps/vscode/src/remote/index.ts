@@ -212,8 +212,9 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 				},
 			})
 			lastArmError = undefined
-			// A bridge armed by a conversation switch is not persisted: after a
-			// reload no conversation is shared, so nothing should be listening.
+			// A bridge armed only by a conversation switch is not persisted as armed:
+			// the switch itself is (SdkController restores shared conversations), and
+			// the first restored conversation re-arms the bridge it needs.
 			if (options.persist !== false) {
 				setArmed(true)
 			}

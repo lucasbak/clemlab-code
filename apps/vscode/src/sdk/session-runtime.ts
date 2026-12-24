@@ -40,8 +40,8 @@ export interface SessionRuntime {
 	/**
 	 * This conversation's own remote-control switch: whether paired remote
 	 * devices may see and control it. Off by default and never shared between
-	 * tabs — sharing one conversation never exposes another, and the switch
-	 * dies with the session (a reload re-arms nothing).
+	 * tabs — sharing one conversation never exposes another. A switch that was
+	 * on is remembered across window reloads (see SdkController).
 	 */
 	remoteControlEnabled: boolean
 }

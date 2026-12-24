@@ -84,7 +84,11 @@ function makeController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: s
 			}),
 		},
 		postStateToWebview: vi.fn(async () => {}),
-		stateManager: { focusTask: vi.fn(async () => {}) },
+		stateManager: {
+			focusTask: vi.fn(async () => {}),
+			getGlobalStateKey: vi.fn(() => []),
+			setGlobalState: vi.fn(),
+		},
 		idleTurnState: { set: vi.fn(), get: vi.fn(), touch: vi.fn() },
 		viewContext: new AsyncLocalStorage<{ viewId: string }>(),
 		viewTaskIds: new Map<string, string>(),
@@ -462,6 +466,73 @@ describe("SdkController — per-conversation remote control", () => {
 		await SdkController.prototype.closeTask.call(controller as never, "tab-a")
 
 		expect(exposure.releaseRemoteControlArm).toHaveBeenCalledTimes(1)
+	})
+
+	it("remembers a shared conversation so it comes back shared after a reload", async () => {
+		const tabA = makeRuntime("tab-a")
+		const { controller } = makeController([tabA], "tab-a")
+		let persisted: string[] = []
+		controller.stateManager.getGlobalStateKey = vi.fn(() => persisted) as never
+		controller.stateManager.setGlobalState = vi.fn((_key: string, value: string[]) => {
+			persisted = value
+		}) as never
+
+		await SdkController.prototype.setRemoteControlEnabled.call(controller as never, "tab-a", true)
+		expect(persisted).toEqual(["tab-a"])
+
+		// A fresh controller after a reload reads the switch back from persisted state.
+		const reloaded = makeController([makeRuntime("tab-a")], "tab-a")
+		reloaded.controller.stateManager.getGlobalStateKey = vi.fn(() => persisted) as never
+		const shared = (SdkController.prototype as unknown as { isTaskSharedWithRemote: (id: string) => boolean })
+			.isTaskSharedWithRemote
+		expect(shared.call(reloaded.controller as never, "tab-a")).toBe(true)
+		expect(shared.call(reloaded.controller as never, "tab-b")).toBe(false)
+
+		await SdkController.prototype.setRemoteControlEnabled.call(controller as never, "tab-a", false)
+		expect(persisted).toEqual([])
+	})
+
+	it("re-arms the bridge when a shared conversation is installed after a reload", async () => {
+		const tabA = makeRuntime("tab-a")
+		tabA.remoteControlEnabled = true
+		const { controller } = makeController([tabA], "tab-a")
+		exposure.ensureRemoteControlArmed.mockClear()
+
+		SdkController.prototype["rearmRestoredRemoteControl"].call(controller as never, tabA as never)
+		await Promise.resolve()
+
+		expect(exposure.ensureRemoteControlArmed).toHaveBeenCalledTimes(1)
+		expect(tabA.remoteControlEnabled).toBe(true)
+	})
+
+	it("turns the restored switch back off when the bridge cannot be armed", async () => {
+		const tabA = makeRuntime("tab-a")
+		tabA.remoteControlEnabled = true
+		const { controller } = makeController([tabA], "tab-a")
+		const persisted = ["tab-a"]
+		controller.stateManager.getGlobalStateKey = vi.fn(() => persisted) as never
+		controller.stateManager.setGlobalState = vi.fn() as never
+		exposure.ensureRemoteControlArmed.mockResolvedValue({ armed: false, error: "port 8899 in use" })
+
+		SdkController.prototype["rearmRestoredRemoteControl"].call(controller as never, tabA as never)
+		await Promise.resolve()
+		await Promise.resolve()
+
+		expect(tabA.remoteControlEnabled).toBe(false)
+		expect(controller.stateManager.setGlobalState).toHaveBeenCalledWith("remoteSharedTaskIds", [])
+		expect(controller.postStateToWebview).toHaveBeenCalled()
+	})
+
+	it("forgets a conversation when its history is deleted", async () => {
+		const tabA = makeRuntime("tab-a")
+		const { controller } = makeController([tabA], "tab-a")
+		controller.stateManager.getGlobalStateKey = vi.fn(() => ["tab-a", "tab-b"]) as never
+		controller.stateManager.setGlobalState = vi.fn() as never
+		Object.assign(controller, { taskHistory: { deleteTaskFromState: vi.fn(async () => []) } })
+
+		await SdkController.prototype.deleteTaskFromState.call(controller as never, "tab-a")
+
+		expect(controller.stateManager.setGlobalState).toHaveBeenCalledWith("remoteSharedTaskIds", ["tab-b"])
 	})
 
 	it("shares a task started by a paired remote device", async () => {

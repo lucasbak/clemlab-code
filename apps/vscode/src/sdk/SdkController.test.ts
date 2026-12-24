@@ -75,6 +75,7 @@ describe("SDK remote-config coordination", () => {
 			messageTranslatorState: {
 				getMinter: () => ({ epoch: 1, nextSeq: () => 1 }),
 				subagentRegistry: { summaries: () => [] },
+				agentBus: { snapshots: () => [] },
 			},
 			getUntrustedWorkspacePath,
 		}
@@ -112,7 +113,11 @@ describe("SDK remote-config coordination", () => {
 			},
 			sessions: { getActiveSession: () => undefined },
 			turnStateTracker: { get: () => undefined },
-			messageTranslatorState: { getMinter: () => minter, subagentRegistry: { summaries: () => [] } },
+			messageTranslatorState: {
+				getMinter: () => minter,
+				subagentRegistry: { summaries: () => [] },
+				agentBus: { snapshots: () => [] },
+			},
 			getUntrustedWorkspacePath,
 			getStateToPostToWebview: SdkController.prototype.getStateToPostToWebview,
 		}
@@ -665,7 +670,10 @@ describe("cancelling a conversation that is not running", () => {
 				interactionsFor: vi.fn(() => ({ hasPendingInteraction: () => session.pending ?? false })),
 				turnStateTracker: { set: vi.fn() },
 				taskControl: { cancelTask: vi.fn(async () => undefined) },
-				messageTranslatorState: { subagentRegistry: { cancelRunning: vi.fn() } },
+				messageTranslatorState: {
+					subagentRegistry: { cancelRunning: vi.fn() },
+					agentBus: { cancelRunning: vi.fn() },
+				},
 				task: undefined,
 			},
 		}

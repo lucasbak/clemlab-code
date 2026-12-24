@@ -98,6 +98,8 @@ const GLOBAL_STATE_FIELDS = {
 	worktreeAutoOpenPath: { default: undefined as string | undefined },
 	// Remote control bridge was armed by the user; re-arm it after a window reload
 	remoteBridgeArmed: { default: false as boolean },
+	// Conversations whose remote-control switch was on; restored after a window reload
+	remoteSharedTaskIds: { default: [] as string[] },
 } satisfies FieldDefinitions
 
 // Fields that map directly to ApiHandlerOptions in @shared/api.ts

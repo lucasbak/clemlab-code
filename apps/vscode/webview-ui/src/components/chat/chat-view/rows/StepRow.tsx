@@ -1,6 +1,7 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { memo, useState } from "react"
 import { formatCompactionLabel, parseCompactionInfo } from "@/components/chat/compaction"
+import { AgentStatusLine } from "./AgentStatusLine"
 import { AskRow } from "./AskRow"
 import type { RowActions } from "./actions"
 import { CommandRow } from "./CommandRow"
@@ -27,6 +28,7 @@ import { SubagentPromptsRow, SubagentStatusRow, SubagentUsageRow } from "./Subag
 import { TextRow } from "./TextRow"
 import { ToolRow } from "./ToolRow"
 import { UserRow } from "./UserRow"
+import { WAITING_ROW_TS } from "./waitingRow"
 
 export interface StepRowProps {
 	message: ClineMessage
@@ -260,5 +262,9 @@ function AskMessageRow({ message, pending, actions, narration }: StepRowProps) {
  * conversation lag.
  */
 export const StepRow = memo(function StepRow(props: StepRowProps) {
+	// The waiting placeholder is not a message: it is the live agent status line.
+	if (props.message.ts === WAITING_ROW_TS) {
+		return <AgentStatusLine />
+	}
 	return props.message.type === "ask" ? <AskMessageRow {...props} /> : <SayRow {...props} />
 })

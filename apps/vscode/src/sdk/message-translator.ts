@@ -52,6 +52,7 @@ import {
 	isClineFreePromotionEndedMessage,
 	MODEL_NOT_FOUND_GUIDANCE,
 } from "../services/error/ClineError"
+import { AgentBus } from "./agent-bus"
 import { MessageIdMinter } from "./message-id-minter"
 import { describeCredentialRejectedError, describeMissingCredentialError } from "./provider-credential-error"
 import { extractPersistedHookContextChips, isSyntheticSdkUserMessage, isSyntheticUserPrompt } from "./sdk-user-message-mapping"
@@ -158,6 +159,13 @@ export class MessageTranslatorState {
 	 * can span iterations. Cleared at conversation boundaries by the controller.
 	 */
 	readonly subagentRegistry = new SubagentRegistry()
+	/**
+	 * Live state of this conversation's agents — the main agent and its
+	 * subagents — published as `ExtensionState.agents`. Fed from the same agent
+	 * event stream as the subagent registry, so the webview can show what is
+	 * running without deriving it from transcript rows.
+	 */
+	readonly agentBus = new AgentBus({ nameForAgent: (agentId) => this.subagentRegistry.nameForAgent(agentId) })
 	/**
 	 * Process-wide id/seq/epoch authority. Shared with the interaction coordinator and history
 	 * rendering so that message ids never collide across generators. See message-id-minter.ts.
@@ -2194,6 +2202,9 @@ export function translateSessionEvent(event: CoreSessionEvent, state: MessageTra
 			// Worker progress belongs to the parent's delegation tool. Worker text,
 			// tool calls, and completion must not become parent chat/turn events.
 			const agentEvent = event.payload.event
+			// Every agent of this conversation publishes its state here, main agent and
+			// subagents alike, before the transcript split below.
+			state.agentBus.observe(agentEvent)
 			// Core stamps identity on every event, including locally adapted events.
 			// Filter by ancestry so every delegation tool is handled consistently
 			// and concurrent work by the parent remains visible.

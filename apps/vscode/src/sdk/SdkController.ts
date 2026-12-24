@@ -201,6 +201,9 @@ interface StartRetry {
 // Controller
 // ---------------------------------------------------------------------------
 
+/** How many shared conversations are remembered across reloads. */
+const MAX_REMEMBERED_SHARED_TASKS = 50
+
 export class Controller {
 	// Per-session conversation state, keyed by session id. The task view shows
 	// the focused one; the others are background tabs that keep running.
@@ -493,7 +496,16 @@ export class Controller {
 			},
 			getCwd: () => this.lastKnownWorkspaceRoot,
 		})
-		return { sessionId, task, translator, turnState, messages, interactions, remoteControlEnabled: false }
+		return {
+			sessionId,
+			task,
+			translator,
+			turnState,
+			messages,
+			interactions,
+			// A conversation shared before a window reload comes back shared.
+			remoteControlEnabled: this.isTaskSharedWithRemote(sessionId),
+		}
 	}
 
 	/** Returns the task's runtime, creating it (and wiring event listeners) on first use. */
@@ -950,13 +962,21 @@ export class Controller {
 				const runtime = this.runtimeFor(task.taskId)
 				runtime?.translator.clearTurnOutcome()
 				runtime?.turnState.set("streaming")
+				// What this conversation's agent is working on, so the agent chip and the
+				// status line can name it before the first event arrives.
+				runtime?.translator.agentBus.seedMain({
+					subject: this.taskTitleFor(task),
+					modelId: this.getTaskModelId() ?? this.getSessionModelId(task.taskId),
+				})
 				// A task a paired device starts is shared from the first snapshot, so
 				// the device that asked for it sees it stream instead of an unshared
 				// tab for the whole session startup (shareIfRemoteOriginated covers
 				// starts that install their task through another path).
 				if (runtime && this.remoteOriginatedTasks > 0) {
 					runtime.remoteControlEnabled = true
+					this.rememberRemoteShared(runtime.sessionId, true)
 				}
+				this.rearmRestoredRemoteControl(runtime)
 			},
 			onAskResponse: (text, images, files) => this.askResponse(text, images, files),
 			onCancelTask: () => this.cancelTask(),
@@ -1923,6 +1943,7 @@ export class Controller {
 		const runtime = this.runtimeFor(taskId)
 		if (runtime && !runtime.remoteControlEnabled) {
 			runtime.remoteControlEnabled = true
+			this.rememberRemoteShared(runtime.sessionId, true)
 			await this.postStateToWebview()
 		}
 		return taskId
@@ -1960,6 +1981,7 @@ export class Controller {
 		// so straggler work cannot restore the cancelled turn's streaming state.
 		this.turnStateTracker.set("resumable")
 		this.messageTranslatorState.subagentRegistry.cancelRunning()
+		this.messageTranslatorState.agentBus.cancelRunning()
 		await this.taskControl.cancelTask()
 	}
 
@@ -2727,6 +2749,26 @@ export class Controller {
 		return runtime?.remoteControlEnabled === true
 	}
 
+	/** Conversations whose remote-control switch was on, as persisted across reloads. */
+	private sharedRemoteTaskIds(): string[] {
+		const ids = this.stateManager.getGlobalStateKey("remoteSharedTaskIds")
+		return Array.isArray(ids) ? ids : []
+	}
+
+	private isTaskSharedWithRemote(taskId: string): boolean {
+		return this.sharedRemoteTaskIds().includes(taskId)
+	}
+
+	/** Remembers (or forgets) a conversation's remote-control switch across window reloads. */
+	private rememberRemoteShared(taskId: string, shared: boolean): void {
+		const current = this.sharedRemoteTaskIds()
+		if (current.includes(taskId) === shared) {
+			return
+		}
+		const next = shared ? [...current, taskId].slice(-MAX_REMEMBERED_SHARED_TASKS) : current.filter((id) => id !== taskId)
+		this.stateManager.setGlobalState("remoteSharedTaskIds", next)
+	}
+
 	/**
 	 * Turns one conversation's remote-control switch on or off. Turning it on
 	 * arms the remote bridge when nothing is listening yet; turning off the last
@@ -2754,11 +2796,31 @@ export class Controller {
 			}
 		}
 		runtime.remoteControlEnabled = enabled
+		this.rememberRemoteShared(runtime.sessionId, enabled)
 		if (!enabled) {
 			await this.releaseRemoteControlIfUnused()
 		}
 		await this.postStateToWebview()
 		return enabled
+	}
+
+	/**
+	 * Re-arms the bridge for a conversation whose remote-control switch is on
+	 * when its view is installed — a switch restored from a previous window, or
+	 * one a paired device's request just turned on. A bridge that cannot come up
+	 * turns the switch back off rather than claiming reachability.
+	 */
+	private rearmRestoredRemoteControl(runtime: SessionRuntime | undefined): void {
+		if (!runtime?.remoteControlEnabled) {
+			return
+		}
+		void ensureRemoteControlArmed().then((result) => {
+			if (!result.armed && runtime.remoteControlEnabled) {
+				runtime.remoteControlEnabled = false
+				this.rememberRemoteShared(runtime.sessionId, false)
+				void this.postStateToWebview()
+			}
+		})
 	}
 
 	/**
@@ -3006,6 +3068,7 @@ export class Controller {
 	}
 
 	async deleteTaskFromState(id: string): Promise<HistoryItem[]> {
+		this.rememberRemoteShared(id, false)
 		return this.taskHistory.deleteTaskFromState(id)
 	}
 
@@ -3133,6 +3196,7 @@ export class Controller {
 	resetMessageTranslatorAndFence(): void {
 		this.messageTranslatorState.reset()
 		this.messageTranslatorState.subagentRegistry.clear()
+		this.messageTranslatorState.agentBus.clear()
 		this.messageTranslatorState.getMinter().bumpEpoch()
 	}
 
@@ -3273,6 +3337,7 @@ export class Controller {
 				stateVersion: minter.nextSeq(),
 				epoch: minter.epoch,
 				subagentRuns: this.messageTranslatorState.subagentRegistry.summaries(),
+				agents: this.messageTranslatorState.agentBus.snapshots(),
 			}
 		} catch (error) {
 			Logger.error("[SdkController] Failed to get state for webview:", error)

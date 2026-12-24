@@ -6,6 +6,7 @@ import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import { narrationMap } from "../../rows/conversation"
 import { StepRow } from "../../rows/StepRow"
+import { WAITING_ROW, WAITING_ROW_TS } from "../../rows/waitingRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
 import { createMessageRenderer } from "../messages/MessageRenderer"
@@ -13,19 +14,6 @@ import { createMessageRenderer } from "../messages/MessageRenderer"
 // Starting value for Virtuoso's `firstItemIndex`. Any positive number works; it only ever
 // decreases as older rows are prepended, so it just needs room for a whole session of pages.
 const INITIAL_FIRST_ITEM_INDEX = 10_000_000
-
-// Sentinel ts for the synthetic "Thinking..." placeholder row. Not a real message; ignored when
-// deriving scroll triggers from the tail of the rendered list.
-const WAITING_ROW_TS = Number.MIN_SAFE_INTEGER
-
-// Synthetic placeholder rendered while waiting for the model with no visible rows streaming.
-const WAITING_ROW: ClineMessage = {
-	ts: WAITING_ROW_TS,
-	type: "say",
-	say: "reasoning",
-	partial: true,
-	text: "",
-}
 
 interface MessagesAreaProps {
 	task: ClineMessage

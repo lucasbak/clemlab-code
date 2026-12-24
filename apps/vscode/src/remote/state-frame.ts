@@ -93,6 +93,7 @@ const FOCUSED_CONVERSATION_KEYS = [
 	"turnState",
 	"queuedPrompts",
 	"subagentRuns",
+	"agents",
 	"backgroundCommandRunning",
 	"backgroundCommandTaskId",
 	"foregroundCommandRunning",
