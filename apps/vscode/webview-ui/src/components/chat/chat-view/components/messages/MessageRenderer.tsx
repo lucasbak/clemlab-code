@@ -1,4 +1,5 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import { EmptyRequest } from "@shared/proto/cline/common"
 import { AskResponseRequest } from "@shared/proto/cline/task"
 import type React from "react"
 import { useMemo } from "react"
@@ -51,7 +52,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	messageHandlers,
 	footerActive,
 }) => {
-	const { enableCheckpointsSetting } = useExtensionState()
+	const { enableCheckpointsSetting, foregroundCommandRunning } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])
 
@@ -79,8 +80,19 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 					AskResponseRequest.create({ responseType: "messageResponse", text: text + suffix, images: [] }),
 				).catch((error) => console.error("Error sending option response:", error))
 			},
+			// "Run in background" on the running command row: detach the
+			// foreground command so the agent continues with the partial output
+			// while the command keeps running in its terminal. Only offered while
+			// such a command is actually awaited.
+			onProceedWhileRunning: foregroundCommandRunning
+				? () => {
+						void TaskServiceClient.proceedWhileRunningCommand(EmptyRequest.create({})).catch((error) =>
+							console.error("Failed to proceed while running:", error),
+						)
+					}
+				: undefined,
 		}),
-		[onSetQuote, inputValue],
+		[onSetQuote, inputValue, foregroundCommandRunning],
 	)
 
 	// Browser session group

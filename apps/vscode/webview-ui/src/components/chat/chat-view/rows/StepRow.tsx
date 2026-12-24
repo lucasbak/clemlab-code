@@ -101,6 +101,7 @@ function SayRow({ message, isLast, actions, canRestoreWorkspace, showViewChanges
 					command={command}
 					description={message.commandDescription}
 					narration={narration}
+					onRunInBackground={actions?.onProceedWhileRunning}
 					output={output}
 					partial={partial}
 				/>

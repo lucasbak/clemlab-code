@@ -1,5 +1,6 @@
+import type { ClineMessage } from "@shared/ExtensionMessage"
 import { fireEvent, render, screen } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
 	describeCommand,
 	narrationMap,
@@ -359,6 +360,38 @@ describe("StepRow", () => {
 
 		expect(screen.getByText("tool")).toBeTruthy()
 		expect(screen.getByText("not json")).toBeTruthy()
+	})
+})
+
+describe("a command the turn is waiting on", () => {
+	const running: ClineMessage = {
+		ts: 1,
+		type: "say",
+		say: "command",
+		text: "npm run dev\nOutput:\nready on :3000",
+		partial: true,
+	}
+
+	it("offers Run in background on the running row and hands the click to the handler", () => {
+		const onProceedWhileRunning = vi.fn()
+		render(<StepRow actions={{ onProceedWhileRunning }} message={running} />)
+
+		const action = screen.getByRole("button", { name: "Run in background" })
+		fireEvent.click(action)
+
+		expect(onProceedWhileRunning).toHaveBeenCalledTimes(1)
+	})
+
+	it("offers nothing on a finished command row", () => {
+		render(<StepRow actions={{ onProceedWhileRunning: vi.fn() }} message={{ ...running, partial: false }} />)
+
+		expect(screen.queryByRole("button", { name: "Run in background" })).toBeNull()
+	})
+
+	it("offers nothing while no foreground command is awaited", () => {
+		render(<StepRow message={running} />)
+
+		expect(screen.queryByRole("button", { name: "Run in background" })).toBeNull()
 	})
 })
 

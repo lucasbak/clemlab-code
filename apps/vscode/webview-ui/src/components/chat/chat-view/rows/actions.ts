@@ -14,6 +14,13 @@ export interface RowActions {
 	onReply?: (text: string) => void
 	/** Retry the last failed request (error rows). */
 	onRetry?: () => void
+	/**
+	 * Let the turn continue while the foreground command keeps running in the
+	 * terminal (the running command row's "Run in background"). Set only while
+	 * such a command is actually awaited — same RPC as the footer's
+	 * "Proceed While Running" button.
+	 */
+	onProceedWhileRunning?: () => void
 	/** Quote a text selection into the composer. */
 	onSetQuote?: (text: string) => void
 }
