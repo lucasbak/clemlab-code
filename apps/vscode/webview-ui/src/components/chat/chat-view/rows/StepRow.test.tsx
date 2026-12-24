@@ -1,6 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
-import { describeCommand, parseCommandText, parseDiff, parseSubagentPrompts, parseSubagentStatus } from "./conversation"
+import {
+	describeCommand,
+	narrationMap,
+	parseCommandText,
+	parseDiff,
+	parseSubagentPrompts,
+	parseSubagentStatus,
+	summarizeNarration,
+} from "./conversation"
 import { groupActionRuns, isActionGroup, summarizeActions } from "./grouping"
 import { StepRow } from "./StepRow"
 
@@ -47,6 +55,50 @@ describe("step row parsers", () => {
 			"env | grep -i -E 'vsce|ovsx|marketplace' | sed 's/=.*/=<set>/'",
 		].join(" && ")
 		expect(describeCommand(batch)).toBe("git push origin main +2 more")
+	})
+
+	it("summarizes what the assistant said or thought before a command", () => {
+		expect(summarizeNarration("Let me look at what actually renders that row.")).toBe(
+			"Let me look at what actually renders that row",
+		)
+		// Thinking blocks end with the intent, so the last sentence wins.
+		expect(summarizeNarration("The label is wrong. I need to read the row component.\n\nLet me check the CSS.")).toBe(
+			"Let me check the CSS",
+		)
+		// A throwaway tail ("OK.") does not become the label.
+		expect(summarizeNarration("Let me check which bundle shipped. OK.")).toBe("Let me check which bundle shipped")
+		// Fenced code and markdown noise never reach the row.
+		expect(summarizeNarration("Run this:\n\n```bash\nhead -3 /tmp/x.log\n```\n\nThen read the log tail.")).toBe(
+			"Then read the log tail",
+		)
+		expect(summarizeNarration("**Check** the `push` output.")).toBe("Check the push output")
+		// A question keeps its mark.
+		expect(summarizeNarration("Why is the row label wrong?")).toBe("Why is the row label wrong?")
+		expect(summarizeNarration("   \n\n")).toBe("")
+		expect(summarizeNarration(undefined)).toBe("")
+	})
+
+	it("labels each command row with the narration that introduced it", () => {
+		const narrations = narrationMap([
+			{ ts: 1, type: "say", say: "reasoning", text: "Let me check which bundle shipped." },
+			// An empty streamed text block must not erase the thinking above it.
+			{ ts: 2, type: "say", say: "text", text: "\n\n" },
+			{ ts: 3, type: "say", say: "command", text: "head -3 /tmp/vsix51.log" },
+			// The narration is consumed: the next command falls back to its own label.
+			{ ts: 4, type: "say", say: "command", text: "ls -la" },
+			// A tool row ends the turn's narration.
+			{ ts: 5, type: "say", say: "text", text: "Now the stylesheet." },
+			{ ts: 6, type: "say", say: "tool", text: JSON.stringify({ tool: "readFile", path: "a.css" }) },
+			{ ts: 7, type: "say", say: "command", text: "grep -n padding a.css" },
+			// Prose after a user prompt starts a fresh narration.
+			{ ts: 8, type: "ask", ask: "tool", text: "" },
+			{ ts: 9, type: "say", say: "text", text: "Rerunning the suite." },
+			{ ts: 10, type: "say", say: "command", text: "bun test" },
+		])
+		expect(narrations.get(3)).toBe("Let me check which bundle shipped")
+		expect(narrations.get(4)).toBeUndefined()
+		expect(narrations.get(7)).toBeUndefined()
+		expect(narrations.get(10)).toBe("Rerunning the suite")
 	})
 
 	it("counts adds and removes in a SEARCH/REPLACE diff", () => {
@@ -198,6 +250,45 @@ describe("StepRow", () => {
 		expect(screen.getByText(/cd \/home\/lbakalian/)).toBeTruthy()
 		expect(screen.getByText("Output")).toBeTruthy()
 		expect(screen.getByText(/Checked 42 files/)).toBeTruthy()
+	})
+
+	it("labels a command row with the narration before it when the model sent no description", () => {
+		render(
+			<StepRow
+				message={{ ts: 1, type: "say", say: "command", text: "head -3 /tmp/vsix51.log\nOutput:\na\nb\nc" }}
+				narration="Let me check which bundle shipped"
+			/>,
+		)
+
+		expect(screen.getByText("Let me check which bundle shipped")).toBeTruthy()
+		// The command-derived label is the fallback, not a second line.
+		expect(screen.queryByText("head /tmp/vsix51.log")).toBeNull()
+
+		fireEvent.click(screen.getByRole("button"))
+		expect(screen.getByText(/head -3 \/tmp\/vsix51\.log/)).toBeTruthy()
+	})
+
+	it("prefers the model's own sentence over the narration", () => {
+		render(
+			<StepRow
+				message={{
+					ts: 1,
+					type: "say",
+					say: "command",
+					text: "head -3 /tmp/vsix51.log",
+					commandDescription: "Check the packaged log",
+				}}
+				narration="Let me check which bundle shipped"
+			/>,
+		)
+
+		expect(screen.getByText("Check the packaged log")).toBeTruthy()
+		expect(screen.queryByText("Let me check which bundle shipped")).toBeNull()
+	})
+
+	it("renders nothing for an empty text block between steps", () => {
+		const { container } = render(<StepRow message={{ ts: 1, type: "say", say: "text", text: "\n\n" }} />)
+		expect(container.firstChild).toBeNull()
 	})
 
 	it("folds a bare command_output stream behind one line", () => {

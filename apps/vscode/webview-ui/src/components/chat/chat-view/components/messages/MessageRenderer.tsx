@@ -18,6 +18,8 @@ interface MessageRendererProps {
 	messageOrGroup: ClineMessage | ClineMessage[]
 	groupedMessages: (ClineMessage | ClineMessage[])[]
 	modifiedMessages: ClineMessage[]
+	/** Row `ts` → what the assistant said or thought before it (see `narrationMap`). */
+	narrationByTs: Map<number, string>
 	expandedRows: Record<number, boolean>
 	onToggleExpand: (ts: number, options?: { preserveAutoScroll?: boolean }) => void
 	onHeightChange: (isTaller: boolean) => void
@@ -39,6 +41,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	messageOrGroup,
 	groupedMessages,
 	modifiedMessages,
+	narrationByTs,
 	expandedRows,
 	onToggleExpand,
 	onHeightChange,
@@ -116,6 +119,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				canRestoreWorkspace={enableCheckpointsSetting && canRestoreWorkspaceFromMessage(modifiedMessages, message.ts)}
 				isLast={isLastMessage}
 				message={message}
+				narration={narrationByTs.get(message.ts)}
 				showViewChanges={isLastMessage && message.partial !== true && enableCheckpointsSetting}
 			/>
 		</div>
@@ -129,6 +133,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 export const createMessageRenderer = (
 	groupedMessages: (ClineMessage | ClineMessage[])[],
 	modifiedMessages: ClineMessage[],
+	narrationByTs: Map<number, string>,
 	expandedRows: Record<number, boolean>,
 	onToggleExpand: (ts: number, options?: { preserveAutoScroll?: boolean }) => void,
 	onHeightChange: (isTaller: boolean) => void,
@@ -148,6 +153,7 @@ export const createMessageRenderer = (
 			messageHandlers={messageHandlers}
 			messageOrGroup={messageOrGroup}
 			modifiedMessages={modifiedMessages}
+			narrationByTs={narrationByTs}
 			onHeightChange={onHeightChange}
 			onLastRowContentChange={onLastRowContentChange}
 			onSetQuote={onSetQuote}

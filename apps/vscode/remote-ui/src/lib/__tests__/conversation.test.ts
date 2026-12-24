@@ -13,11 +13,13 @@ import {
 	isTurnRunning,
 	mergeFetchedMessages,
 	mergeMessages,
+	narrationMap,
 	parseAskQuestion,
 	parsePlanModeResponse,
 	prependOlderMessages,
 	type QueuedPrompt,
 	queuedSummary,
+	summarizeNarration,
 } from "../conversation"
 
 const say = (ts: number, kind: string, text?: string, extra: Partial<ClineMessage> = {}): ClineMessage => ({
@@ -367,5 +369,49 @@ describe("describeCommand", () => {
 			"env | grep -i -E 'vsce|ovsx|marketplace' | sed 's/=.*/=<set>/'",
 		].join(" && ")
 		expect(describeCommand(batch)).toBe("git push origin main +2 more")
+	})
+
+	test("summarizes what the assistant said or thought before a command", () => {
+		expect(summarizeNarration("Let me look at what actually renders that row.")).toBe(
+			"Let me look at what actually renders that row",
+		)
+		// Thinking blocks end with the intent, so the last sentence wins.
+		expect(summarizeNarration("The label is wrong. I need to read the row component.\n\nLet me check the CSS.")).toBe(
+			"Let me check the CSS",
+		)
+		// A throwaway tail ("OK.") does not become the label.
+		expect(summarizeNarration("Let me check which bundle shipped. OK.")).toBe("Let me check which bundle shipped")
+		// Fenced code and markdown noise never reach the row.
+		expect(summarizeNarration("Run this:\n\n```bash\nhead -3 /tmp/x.log\n```\n\nThen read the log tail.")).toBe(
+			"Then read the log tail",
+		)
+		expect(summarizeNarration("**Check** the `push` output.")).toBe("Check the push output")
+		// A question keeps its mark.
+		expect(summarizeNarration("Why is the row label wrong?")).toBe("Why is the row label wrong?")
+		expect(summarizeNarration("   \n\n")).toBe("")
+		expect(summarizeNarration(undefined)).toBe("")
+	})
+
+	test("labels each command row with the narration that introduced it", () => {
+		const narrations = narrationMap([
+			{ ts: 1, type: "say", say: "reasoning", text: "Let me check which bundle shipped." },
+			// An empty streamed text block must not erase the thinking above it.
+			{ ts: 2, type: "say", say: "text", text: "\n\n" },
+			{ ts: 3, type: "say", say: "command", text: "head -3 /tmp/vsix51.log" },
+			// The narration is consumed: the next command falls back to its own label.
+			{ ts: 4, type: "say", say: "command", text: "ls -la" },
+			// A tool row ends the turn's narration.
+			{ ts: 5, type: "say", say: "text", text: "Now the stylesheet." },
+			{ ts: 6, type: "say", say: "tool", text: JSON.stringify({ tool: "readFile", path: "a.css" }) },
+			{ ts: 7, type: "say", say: "command", text: "grep -n padding a.css" },
+			// Prose after a user prompt starts a fresh narration.
+			{ ts: 8, type: "ask", ask: "tool", text: "" },
+			{ ts: 9, type: "say", say: "text", text: "Rerunning the suite." },
+			{ ts: 10, type: "say", say: "command", text: "bun test" },
+		])
+		expect(narrations.get(3)).toBe("Let me check which bundle shipped")
+		expect(narrations.get(4)).toBeUndefined()
+		expect(narrations.get(7)).toBeUndefined()
+		expect(narrations.get(10)).toBe("Rerunning the suite")
 	})
 })

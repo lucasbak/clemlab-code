@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { type ApiReqTotals, type ClineMessage, formatCost, formatTokens } from "../lib/conversation"
+import { type ApiReqTotals, type ClineMessage, formatCost, formatTokens, narrationMap } from "../lib/conversation"
 import { type ActionGroupSummary, groupTranscript } from "../lib/grouping"
 import { MessageRow } from "./rows"
 import type { RowActions } from "./rows/actions"
@@ -49,10 +49,12 @@ interface ActionGroupProps {
 	open: boolean
 	onToggle: () => void
 	actions: RowActions
+	/** Row `ts` → what the assistant said or thought before it (see `narrationMap`). */
+	narrations: Map<number, string>
 }
 
 /** Collapsed run of commands/tool calls: "Ran 5 commands ›", expandable in place. */
-function ActionGroup({ rows, summary, open, onToggle, actions }: ActionGroupProps) {
+function ActionGroup({ rows, summary, open, onToggle, actions, narrations }: ActionGroupProps) {
 	const diff = summary.adds + summary.removes > 0
 	return (
 		<div className={`action-group${open ? " open" : ""}${summary.running ? " running" : ""}`}>
@@ -77,7 +79,7 @@ function ActionGroup({ rows, summary, open, onToggle, actions }: ActionGroupProp
 			{open ? (
 				<div className="group-body">
 					{rows.map((row) => (
-						<MessageRow actions={actions} key={row.ts} message={row} />
+						<MessageRow actions={actions} key={row.ts} message={row} narration={narrations.get(row.ts)} />
 					))}
 				</div>
 			) : null}
@@ -152,6 +154,9 @@ export function Transcript({
 	const prependedHeadRef = useRef<number | null>(null)
 
 	const items = useMemo(() => groupTranscript(messages, pendingAskTs), [messages, pendingAskTs])
+	// What the assistant said or thought before each command: the row's label
+	// when the model sent no `description`.
+	const narrations = useMemo(() => narrationMap(messages), [messages])
 	const tail = messages[messages.length - 1]
 	const tailKey = tail ? `${tail.ts}:${tail.text?.length ?? 0}:${tail.partial ? 1 : 0}` : ""
 
@@ -253,6 +258,7 @@ export function Transcript({
 							<ActionGroup
 								actions={actions}
 								key={item.key}
+								narrations={narrations}
 								onToggle={() => setExpanded((current) => ({ ...current, [item.key]: !current[item.key] }))}
 								open={expanded[item.key] === true}
 								rows={item.rows}
@@ -263,6 +269,7 @@ export function Transcript({
 								actions={actions}
 								key={item.key}
 								message={item.message}
+								narration={narrations.get(item.message.ts)}
 								pending={item.message.ts === pendingAskTs}
 							/>
 						),

@@ -39,6 +39,11 @@ export interface StepRowProps {
 	canRestoreWorkspace?: boolean
 	/** Offer "View changes" on the completion row. */
 	showViewChanges?: boolean
+	/**
+	 * What the assistant said or thought just before this row's command, when
+	 * the model sent no `description` (see `narrationMap`).
+	 */
+	narration?: string
 }
 
 function baseName(path: string): string {
@@ -67,11 +72,16 @@ function FeedbackDiffRow({ text }: { text: string | undefined }) {
 	)
 }
 
-function SayRow({ message, isLast, actions, canRestoreWorkspace, showViewChanges }: StepRowProps) {
+function SayRow({ message, isLast, actions, canRestoreWorkspace, showViewChanges, narration }: StepRowProps) {
 	const text = message.text
 	const partial = message.partial
 	switch (message.say) {
 		case "text":
+			// The model streams an empty text block ("\n\n") ahead of most tool
+			// calls; rendering it leaves a bare "just now · copy" line between steps.
+			if (!partial && !text?.trim()) {
+				return null
+			}
 			return <TextRow createdAt={message.createdAt} onSetQuote={actions?.onSetQuote} partial={partial} text={text} />
 		case "task":
 		case "user_feedback":
@@ -84,7 +94,15 @@ function SayRow({ message, isLast, actions, canRestoreWorkspace, showViewChanges
 		}
 		case "command": {
 			const { command, output } = parseCommandText(text)
-			return <CommandRow command={command} description={message.commandDescription} output={output} partial={partial} />
+			return (
+				<CommandRow
+					command={command}
+					description={message.commandDescription}
+					narration={narration}
+					output={output}
+					partial={partial}
+				/>
+			)
 		}
 		case "command_output":
 			return <OutputRow text={text} />
@@ -175,7 +193,7 @@ function SayRow({ message, isLast, actions, canRestoreWorkspace, showViewChanges
 	}
 }
 
-function AskMessageRow({ message, pending, actions }: StepRowProps) {
+function AskMessageRow({ message, pending, actions, narration }: StepRowProps) {
 	const ask = message.ask ?? "unknown"
 	const text = message.text
 	switch (ask) {
@@ -189,7 +207,15 @@ function AskMessageRow({ message, pending, actions }: StepRowProps) {
 		}
 		case "command": {
 			const { command, output } = parseCommandText(text)
-			return <CommandRow command={command} description={message.commandDescription} output={output} pending={pending} />
+			return (
+				<CommandRow
+					command={command}
+					description={message.commandDescription}
+					narration={narration}
+					output={output}
+					pending={pending}
+				/>
+			)
 		}
 		case "use_subagents":
 			return <SubagentPromptsRow prompts={parseSubagentPrompts(text)} />

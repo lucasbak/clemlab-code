@@ -6,6 +6,12 @@ interface CommandRowProps {
 	output: string
 	/** The model's own sentence for what the command does and why. */
 	description?: string
+	/**
+	 * What the assistant said or thought just before running it, when the model
+	 * sent no `description`: "Let me check which bundle shipped" beats
+	 * `head /tmp/vsix.log`.
+	 */
+	narration?: string
 	partial?: boolean
 	pending?: boolean
 }
@@ -13,17 +19,18 @@ interface CommandRowProps {
 /**
  * A shell command as one step row: "Bash  Run the webview unit tests  8 lines ›".
  * The head carries the model's one-sentence summary of the command; when the
- * model sent none (older transcripts, other models) it falls back to a label
+ * model sent none (older transcripts, other models) it shows what the assistant
+ * said or thought just before the call, and only as a last resort a label
  * derived from the command line. Everything else — the full command and its
  * output — stays folded behind the head, so a long transcript stays scannable
  * and the details are one click away. Approvals stay in the webview footer, so
  * no inline Run/Reject buttons here.
  */
-export function CommandRow({ command, output, description, partial, pending }: CommandRowProps) {
+export function CommandRow({ command, output, description, narration, partial, pending }: CommandRowProps) {
 	const [expanded, setExpanded] = useState(false)
 	const lines = output ? output.replace(/\n$/, "").split("\n") : []
 	const hasOutput = lines.length > 0
-	const label = description?.trim() || describeCommand(command) || command
+	const label = description?.trim() || narration?.trim() || describeCommand(command) || command
 	const hasDetails = hasOutput || command.trim().length > 0
 
 	return (

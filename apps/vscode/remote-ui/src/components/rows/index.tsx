@@ -31,6 +31,11 @@ export interface MessageRowProps {
 	message: ClineMessage
 	/** True when this message is the ask the extension is blocked on. */
 	pending?: boolean
+	/**
+	 * What the assistant said or thought just before this row's command, when
+	 * the model sent no `description` (see `narrationMap`).
+	 */
+	narration?: string
 	actions: RowActions
 }
 
@@ -121,17 +126,23 @@ function FeedbackDiffRow({ text }: { text: string | undefined }) {
 	)
 }
 
-function SayRow({ message, pending, actions }: MessageRowProps) {
+function SayRow({ message, pending, narration, actions }: MessageRowProps) {
 	const text = message.text
 	const partial = message.partial
 	switch (message.say) {
-		case "text":
+		case "text": {
+			// The model streams an empty text block ("\n\n") ahead of most tool
+			// calls; rendering it leaves a bare "just now · copy" line between steps.
+			if (!partial && !text?.trim()) {
+				return null
+			}
 			return (
 				<div className="row text-row">
 					<Markdown text={text ?? ""} />
 					{partial ? null : <MessageMeta createdAt={message.createdAt} text={text ?? ""} />}
 				</div>
 			)
+		}
 		case "task":
 		case "user_feedback":
 			return <UserRow message={message} />
@@ -152,6 +163,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 					actions={actions}
 					command={command}
 					description={message.commandDescription}
+					narration={narration}
 					output={output}
 					partial={partial}
 					pending={pending}
@@ -249,7 +261,7 @@ function SayRow({ message, pending, actions }: MessageRowProps) {
 	}
 }
 
-function AskMessageRow({ message, pending, actions }: MessageRowProps) {
+function AskMessageRow({ message, pending, narration, actions }: MessageRowProps) {
 	const ask = message.ask ?? "unknown"
 	const text = message.text
 	switch (ask) {
@@ -268,6 +280,7 @@ function AskMessageRow({ message, pending, actions }: MessageRowProps) {
 					actions={actions}
 					command={command}
 					description={message.commandDescription}
+					narration={narration}
 					output={output}
 					pending={pending}
 				/>

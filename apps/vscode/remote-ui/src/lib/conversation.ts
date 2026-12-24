@@ -758,6 +758,87 @@ export function describeCommand(command: string | undefined): string {
 	return actions.length === 1 ? actions[0] : `${actions[0]} +${actions.length - 1} more`
 }
 
+/** A narration label is a row label, not prose, but a sentence reads better than a truncated clause. */
+const NARRATION_MAX_CHARS = 96
+
+/**
+ * One-line summary of what the assistant said or thought before an action: the
+ * last sentence of the last paragraph, with fenced code, list markers and
+ * emphasis stripped. The command-derived label (`describeCommand`) names the
+ * program; the model's own narration says what it is doing — "Let me check
+ * which bundle shipped" reads better than `head /tmp/vsix.log`.
+ */
+export function summarizeNarration(text: string | undefined): string {
+	const body = (text ?? "").replace(/```[\s\S]*?```/g, " ")
+	const paragraphs = body
+		.split(/\n\s*\n/)
+		.map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
+		.filter(Boolean)
+	const paragraph = (paragraphs.at(-1) ?? "")
+		.replace(/^(?:[#>*\-+]|\d+[.)])\s+/, "")
+		.replace(/[`*_]+/g, "")
+		.trim()
+	if (!paragraph) {
+		return ""
+	}
+	// Thinking blocks end with the intent, so read from the end; "OK." alone
+	// says nothing, so prefer the last sentence that carries content.
+	const sentences = paragraph
+		.split(/(?<=[.!?])\s+/)
+		.map((sentence) => sentence.trim())
+		.filter(Boolean)
+	const sentence = [...sentences].reverse().find((candidate) => candidate.length >= 24) ?? sentences.at(-1) ?? paragraph
+	// A row label does not end in a full stop; "?" and "!" still read as written.
+	const label = sentence.replace(/\.+$/, "")
+	return label.length > NARRATION_MAX_CHARS ? `${label.slice(0, NARRATION_MAX_CHARS - 1)}…` : label
+}
+
+/** Rows that carry no narrative: they neither supply nor reset the narration. */
+const NARRATION_TRANSPARENT = new Set([
+	"api_req_started",
+	"api_req_finished",
+	"command_output",
+	"checkpoint_created",
+	"deleted_api_reqs",
+	"conditional_rules_applied",
+	"hook_output_stream",
+	"mcp_server_request_started",
+	"mcp_server_response",
+	"subagent_usage",
+])
+
+/**
+ * The narration that introduced each command row: the nearest prose or thinking
+ * block before it, within the same turn. A command consumes its narration, so a
+ * run of commands does not all wear the same sentence; a tool row or a user
+ * prompt ends the turn's narration.
+ */
+export function narrationMap(messages: ClineMessage[]): Map<number, string> {
+	const out = new Map<number, string>()
+	let narration: string | undefined
+	for (const message of messages) {
+		const kind = message.type === "say" ? message.say : undefined
+		if (kind === "reasoning" || kind === "text" || kind === "completion_result") {
+			// An empty streamed text block ("\n\n") must not erase the thinking
+			// that introduced the action.
+			narration = summarizeNarration(message.text) || narration
+			continue
+		}
+		if (kind === "command") {
+			if (narration) {
+				out.set(message.ts, narration)
+				narration = undefined
+			}
+			continue
+		}
+		if (kind && NARRATION_TRANSPARENT.has(kind)) {
+			continue
+		}
+		narration = undefined
+	}
+	return out
+}
+
 // ---------------------------------------------------------------------------
 // Diff parsing (ClineSayTool.diff uses SEARCH/REPLACE blocks)
 // ---------------------------------------------------------------------------

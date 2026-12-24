@@ -6,6 +6,7 @@ import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessa
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
+import { narrationMap } from "../../rows/conversation"
 import { StepRow } from "../../rows/StepRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
@@ -197,6 +198,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 			createMessageRenderer(
 				displayedGroupedMessages,
 				modifiedMessages,
+				narrationMap(modifiedMessages),
 				expandedRows,
 				toggleRowExpansion,
 				handleRowHeightChange,
