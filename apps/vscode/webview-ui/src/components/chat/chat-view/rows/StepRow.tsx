@@ -229,6 +229,16 @@ function AskMessageRow({ message, pending, actions, narration }: StepRowProps) {
 		case "act_mode_respond":
 			return <QuestionRow actions={actions} ask={ask} pending={pending} text={text} />
 		case "completion_result":
+			// The SDK turn-final ask carries no text: the completion box above already
+			// holds the answer, so an empty row would only draw a bare timestamp under
+			// it ("1 hour ago" twice in a row).
+			if (!text?.trim()) {
+				return pending ? (
+					<div className="row text-row">
+						<div className="pending-hint">Waiting for your reply</div>
+					</div>
+				) : null
+			}
 			return (
 				<TextRow
 					createdAt={message.createdAt}

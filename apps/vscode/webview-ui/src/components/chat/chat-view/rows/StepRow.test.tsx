@@ -354,6 +354,15 @@ describe("prose, user and ask rows", () => {
 		expect(screen.getByText("Finished")).toBeTruthy()
 	})
 
+	it("renders nothing for the SDK's empty turn-final completion ask", () => {
+		// The host appends ask:"completion_result" with no text after every clean turn;
+		// rendered, it was a bare "1 hour ago" under the completion row's own meta line.
+		const { container } = render(
+			<StepRow message={{ ts: 1, type: "ask", ask: "completion_result", text: "", createdAt: 1 }} />,
+		)
+		expect(container.firstChild).toBeNull()
+	})
+
 	it("renders the user prompt as a bubble with its attachments", () => {
 		render(<StepRow message={{ ts: 1, type: "say", say: "user_feedback", text: "Fix the test", files: ["src/a.ts"] }} />)
 
