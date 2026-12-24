@@ -29,6 +29,13 @@
 	--rail: var(--vscode-panel-border, rgba(127, 127, 127, 0.25));
 	--mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 	--sans: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+	/* The step rows hang off a rail that sits inset from the prose column: the dot
+	   column is --rail-x in from the left edge, a row's text starts at --rail-text
+	   and --row-gap is the air between two rows. Assistant prose stays at the left
+	   edge, so only the steps are indented. */
+	--rail-x: 10px;
+	--rail-text: 40px;
+	--row-gap: 12px;
 	color: var(--text);
 	font-family: var(--sans);
 }
@@ -43,26 +50,24 @@
 }
 
 .cline-rows .row {
-	margin-bottom: 8px;
-}
-
-.cline-rows .row:last-child {
-	margin-bottom: 0;
-}
-
-.cline-rows .row {
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
 	min-width: 0;
+	/* The air between two rows is padding inside the row, not a margin: each
+	   message is its own virtualized item, and a margin that collapses out of the
+	   item is not measured, so the rows would overlap. */
+	padding-bottom: var(--row-gap);
 }
 
-/* Assistant prose shares the step rows' gutter so the text column of the whole
-   transcript lines up: prose, the meta line, "Thought", "Bash", the dots. */
-.cline-rows .text-row {
-	padding-left: 20px;
+/* A row nested in an expanded action run is the last thing in the group box, so
+   it does not need the trailing gap. */
+.cline-rows .group-body .row:last-child {
+	padding-bottom: 0;
 }
 
+/* Assistant prose sits at the left edge of the transcript; only the step rows are
+   indented, past the rail (see --rail-text). */
 .cline-rows .text-row .md {
 	font-size: 14.5px;
 	line-height: 1.6;
@@ -212,7 +217,7 @@
 	border: 0;
 	background: transparent;
 	padding: 2px 0;
-	font-size: 13.5px;
+	font-size: 14px;
 	color: var(--text-soft);
 	min-width: 0;
 }
@@ -274,11 +279,13 @@
 .cline-rows .row-actions {
 	display: flex;
 	gap: 8px;
-	padding: 4px 0 2px 20px;
+	padding: 4px 0 2px var(--rail-text);
 }
 
 /* The rail: each step draws its own dot and a hairline down to the next row, so
-   a run of steps reads as one connected sequence. */
+   a run of steps reads as one connected sequence. The rail runs through the
+   dot column (--rail-x) and the row's text starts at --rail-text, so the whole
+   run is indented past the prose column while the dots stay in the gutter. */
 .tool-row,
 .command-row,
 .reasoning-row,
@@ -287,7 +294,7 @@
 .fallback-row,
 .cline-rows .error-row {
 	position: relative;
-	padding-left: 20px;
+	padding-left: var(--rail-text);
 }
 
 .tool-row::before,
@@ -299,7 +306,7 @@
 .cline-rows .error-row::before {
 	content: "";
 	position: absolute;
-	left: 3px;
+	left: calc(var(--rail-x) - 0.5px);
 	top: 10px;
 	bottom: -8px;
 	width: 1px;
@@ -315,7 +322,7 @@
 .cline-rows .error-row::after {
 	content: "";
 	position: absolute;
-	left: 0;
+	left: calc(var(--rail-x) - 3.5px);
 	top: 7px;
 	width: 7px;
 	height: 7px;
@@ -379,9 +386,15 @@
 }
 
 .cline-rows .command-output {
-	border-left: 2px solid var(--border);
-	padding-left: 12px;
-	margin-left: 3px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	/* The folded details are their own rounded box, so an expanded command row
+	   reads as one card under the head rather than a hanging indent. */
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--code-bg);
+	padding: 10px 12px;
 }
 
 /* The folded details of a command row: a quiet label above the full command and
@@ -413,8 +426,8 @@
 
 .cline-rows .reasoning-body {
 	border-left: 2px solid var(--border);
-	padding: 2px 0 2px 12px;
-	margin-left: 3px;
+	padding: 2px 0 2px calc(var(--rail-text) - var(--rail-x) - 2px);
+	margin-left: calc(var(--rail-x) - var(--rail-text));
 	font-size: 12.5px;
 	color: var(--muted);
 	white-space: pre-wrap;
@@ -435,7 +448,7 @@
 	border: 0;
 	background: transparent;
 	padding: 2px 0;
-	font-size: 13.5px;
+	font-size: 14px;
 	color: var(--text);
 }
 
@@ -476,9 +489,11 @@
 .cline-rows .group-body {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
-	margin: 6px 0 2px 3px;
-	padding-left: 13px;
+	gap: 0;
+	/* The group's rule lines up with the parent row's rail, and the nested rows
+	   hang off it in their own gutter. */
+	margin: 6px 0 2px calc(var(--rail-x) - var(--rail-text));
+	padding-left: calc(var(--rail-text) - var(--rail-x) - 2px);
 	border-left: 1px solid var(--rail);
 }
 
@@ -665,6 +680,15 @@
 
 .cline-rows pre.code.row {
 	display: block;
+}
+
+/* The command box is the panel: the command and its output inside it are plain
+   monospace, with no second border of their own. */
+.cline-rows .command-output pre.code {
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	padding: 0;
 }
 
 .cline-rows .diff {

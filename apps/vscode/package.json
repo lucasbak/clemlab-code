@@ -2,7 +2,7 @@
 	"name": "clemlab-code",
 	"displayName": "Clemlab Code",
 	"description": "Clemlab Code: autonomous coding agent in your IDE, with remote control from macOS/iOS.",
-	"version": "4.1.57",
+	"version": "4.1.58",
 	"icon": "assets/icons/clemlab-code.png",
 	"engines": {
 		"vscode": "^1.101.0"
