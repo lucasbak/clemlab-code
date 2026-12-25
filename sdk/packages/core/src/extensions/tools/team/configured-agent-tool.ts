@@ -8,6 +8,11 @@ import {
 	zodToJsonSchema,
 } from "@cline/shared";
 import { z } from "zod";
+import {
+	type AgentStageSpec,
+	createDelegatedStageAgent,
+	runAgentPipeline,
+} from "./agent-pipeline";
 import type { ConfiguredAgentConfig } from "./configured-agent-config";
 import {
 	createDelegatedAgent,
@@ -142,6 +147,69 @@ function buildAgentRuntimeConfig(
 	};
 }
 
+/**
+ * A stage as a ConfiguredAgentConfig: the stage's own tools/skills/model win,
+ * the spec's values stand in for anything it leaves out. This is what the
+ * caller's createSubAgentTools receives, so a stage's tool allow-list is
+ * applied by the same filter a single-pass agent's is.
+ */
+export function stageAsConfiguredAgent(
+	spec: ConfiguredAgentConfig,
+	stage: AgentStageSpec,
+): ConfiguredAgentConfig {
+	return {
+		...spec,
+		tools: stage.tools ?? spec.tools,
+		skills: stage.skills ?? spec.skills,
+		providerId: stage.providerId ?? spec.providerId,
+		modelId: stage.modelId ?? spec.modelId,
+		maxIterations: stage.maxIterations ?? spec.maxIterations,
+	};
+}
+
+/**
+ * Run a configured agent that declares `stages`: one delegated subagent per
+ * stage, in order, each given the previous stage's answer. The tool result is
+ * the last stage's text with the pipeline's totals, matching a single-pass
+ * subagent's output shape so the parent sees one subagent run either way.
+ *
+ * The single-pass `onSubAgentStart`/`onSubAgentEnd` lifecycle callbacks are
+ * not fired per stage: they describe one subagent instance, and a pipeline is
+ * several. Stage activity reaches observers through `onSubAgentEvent`.
+ */
+async function runConfiguredAgentPipeline(
+	config: ConfiguredAgentConfig,
+	input: ConfiguredAgentInput,
+	context: AgentToolContext,
+	options: ConfiguredAgentToolConfig,
+): Promise<SpawnAgentOutput> {
+	const result = await runAgentPipeline(config, input.prompt, {
+		createStageAgent: (stageContext) =>
+			createDelegatedStageAgent(
+				{
+					configProvider: options.configProvider,
+					tools: async (ctx) => {
+						const stageConfig = stageAsConfiguredAgent(config, ctx.stage);
+						return options.createSubAgentTools
+							? await options.createSubAgentTools(stageConfig, input, context)
+							: [];
+					},
+					parentAgentId: context.agentId,
+					abortSignal: context.signal,
+					onEvent: options.onSubAgentEvent,
+					hookErrorMode: options.hookErrorMode,
+				},
+				stageContext,
+			),
+	});
+	return {
+		text: result.text,
+		iterations: result.iterations,
+		finishReason: result.finishReason,
+		usage: result.usage,
+	};
+}
+
 export function createConfiguredAgentTools(
 	options: ConfiguredAgentToolConfig,
 ): AgentTool[] {
@@ -153,6 +221,9 @@ export function createConfiguredAgentTools(
 				description: `Use the "${config.name}" subagent: ${config.description}`,
 				inputSchema: zodToJsonSchema(ConfiguredAgentInputSchema),
 				execute: async (input, context) => {
+					if (config.stages && config.stages.length > 0) {
+						return runConfiguredAgentPipeline(config, input, context, options);
+					}
 					const baseRuntimeConfig = options.configProvider.getRuntimeConfig();
 					const configProvider = createDelegatedAgentConfigProvider(
 						buildAgentRuntimeConfig(baseRuntimeConfig, config),

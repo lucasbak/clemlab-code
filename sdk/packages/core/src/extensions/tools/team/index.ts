@@ -1,4 +1,21 @@
 export {
+	type AgentPipelineDeps,
+	AgentPipelineError,
+	type AgentPipelineResult,
+	type AgentPipelineStageContext,
+	type AgentPipelineStageResult,
+	type AgentPipelineStageUsage,
+	type AgentSpec,
+	type AgentStageRunner,
+	type AgentStageSpec,
+	createDelegatedStageAgent,
+	type DelegatedStageAgentOptions,
+	PIPELINE_INPUT_PLACEHOLDER,
+	resolveStagePrompt,
+	resolveStageRuntimeConfig,
+	runAgentPipeline,
+} from "./agent-pipeline";
+export {
 	type ConfiguredAgentConfig,
 	type ConfiguredAgentLoadResult,
 	type ConfiguredAgentReadError,
@@ -12,6 +29,7 @@ export {
 	type ConfiguredAgentToolConfig,
 	type ConfiguredAgentToolDescriptor,
 	createConfiguredAgentTools,
+	stageAsConfiguredAgent,
 } from "./configured-agent-tool";
 export {
 	isDurableTeamEvent,

@@ -4,6 +4,18 @@ import { stripUtf8Bom } from "@cline/shared";
 import { resolveAgentConfigSearchPaths } from "@cline/shared/storage";
 import YAML from "yaml";
 import { z } from "zod";
+import type { AgentSpec, AgentStageSpec } from "./agent-pipeline";
+
+const ConfiguredAgentStageFrontmatterSchema = z.object({
+	name: z.string().trim().min(1),
+	prompt: z.string().trim().min(1),
+	tools: z.union([z.string(), z.array(z.string())]).optional(),
+	skills: z.union([z.string(), z.array(z.string())]).optional(),
+	providerId: z.string().trim().min(1).optional(),
+	modelId: z.string().trim().min(1).optional(),
+	maxIterations: z.number().int().positive().optional(),
+	continueOnError: z.boolean().optional(),
+});
 
 const ConfiguredAgentFrontmatterSchema = z.object({
 	name: z.string().trim().min(1),
@@ -13,18 +25,17 @@ const ConfiguredAgentFrontmatterSchema = z.object({
 	providerId: z.string().trim().min(1).optional(),
 	modelId: z.string().trim().min(1).optional(),
 	maxIterations: z.number().int().positive().optional(),
+	stages: z.array(ConfiguredAgentStageFrontmatterSchema).min(1).optional(),
 });
 
-export interface ConfiguredAgentConfig {
-	name: string;
+/**
+ * A configured agent is an AgentSpec read from a file: the same declarative
+ * shape, plus the file it came from. `stages` turns it into a pipeline.
+ */
+export interface ConfiguredAgentConfig extends AgentSpec {
 	description: string;
-	tools?: string[];
-	skills?: string[];
-	providerId?: string;
-	modelId?: string;
-	maxIterations?: number;
-	systemPrompt: string;
 	path?: string;
+	stages?: AgentStageSpec[];
 }
 
 export interface ConfiguredAgentReadError {
@@ -144,6 +155,16 @@ export function parseConfiguredAgentConfig(
 		modelId: parsed.modelId,
 		maxIterations: parsed.maxIterations,
 		systemPrompt,
+		stages: parsed.stages?.map((stage) => ({
+			name: stage.name,
+			prompt: stage.prompt,
+			tools: parseStringList(stage.tools),
+			skills: parseStringList(stage.skills),
+			providerId: stage.providerId,
+			modelId: stage.modelId,
+			maxIterations: stage.maxIterations,
+			continueOnError: stage.continueOnError,
+		})),
 		path: options.path,
 	};
 }
