@@ -153,7 +153,7 @@ export interface SubagentRunSummary {
 
 /** Full subagent run returned by `StateService.getSubagentRun` (drill-down). */
 export interface SubagentRunDetail extends SubagentRunSummary {
-	blocks?: Array<{ kind: "text" | "reasoning"; text: string }>
+	blocks?: Array<{ kind: "text" | "reasoning" | "stage"; text: string }>
 	toolCallDetails?: Array<{
 		id: string
 		name: string

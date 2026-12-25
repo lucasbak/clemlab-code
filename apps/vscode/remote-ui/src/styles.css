@@ -2498,6 +2498,26 @@ pre.code.row {
 	color: var(--muted);
 }
 
+/* Pipeline stage boundary in a subagent transcript ("Stage 2/3 · critique"). */
+.agent-stage {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 4px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.agent-stage::after {
+	content: "";
+	flex: 1;
+	height: 1px;
+	background: var(--border);
+}
+
 .agent-tools {
 	display: flex;
 	flex-direction: column;

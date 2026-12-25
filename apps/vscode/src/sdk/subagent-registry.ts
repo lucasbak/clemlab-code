@@ -18,7 +18,11 @@ import type { SubagentRunSummary } from "@shared/ExtensionMessage"
 export type SubagentRunStatus = "pending" | "running" | "completed" | "failed" | "cancelled"
 
 export interface SubagentRunBlock {
-	kind: "text" | "reasoning"
+	/**
+	 * `text` / `reasoning` are model output; `stage` is a pipeline boundary
+	 * ("Stage 2/3 · critique") marking which stage the blocks after it came from.
+	 */
+	kind: "text" | "reasoning" | "stage"
 	text: string
 }
 
@@ -101,6 +105,15 @@ export function agentNameFromToolName(toolName: string): string {
 	return (match ? match[1] : rest) || "subagent"
 }
 
+/** The delegating tool call a pipeline stage notice names, when it names one. */
+function stageToolCallId(event: AgentEvent): string | undefined {
+	if (event.type !== "notice" || typeof event.metadata?.stage !== "string") {
+		return undefined
+	}
+	const toolCallId = event.metadata.toolCallId
+	return typeof toolCallId === "string" ? toolCallId : undefined
+}
+
 function runBytes(run: SubagentRun): number {
 	let bytes = run.result?.length ?? 0
 	for (const block of run.blocks) {
@@ -142,6 +155,12 @@ export class SubagentRegistry {
 	private readonly runIdByAgent = new Map<string, string>()
 	/** Runs whose child agent has not been identified yet, in start order. */
 	private unboundRunIds: string[] = []
+	/**
+	 * Runs the parent's tool call has finished with (`completeRun`), or that
+	 * were cancelled. A pipeline runs several child agents under one tool call:
+	 * until that call returns, the run stays open for the next stage's agent.
+	 */
+	private readonly closedRunIds = new Set<string>()
 	private nextRunNumber = 1
 
 	/** Registers a delegation tool call that is about to run a subagent. */
@@ -225,6 +244,7 @@ export class SubagentRegistry {
 		const now = Date.now()
 		run.updatedAt = now
 		run.endedAt = run.endedAt ?? now
+		this.closedRunIds.add(run.id)
 		return run
 	}
 
@@ -237,6 +257,7 @@ export class SubagentRegistry {
 				run.updatedAt = now
 				run.endedAt = run.endedAt ?? now
 			}
+			this.closedRunIds.add(run.id)
 		}
 	}
 
@@ -246,7 +267,7 @@ export class SubagentRegistry {
 		if (!agentId) {
 			return
 		}
-		const run = this.resolveRunForAgent(agentId)
+		const run = this.resolveRunForAgent(agentId, stageToolCallId(event))
 		if (!run) {
 			return
 		}
@@ -315,8 +336,16 @@ export class SubagentRegistry {
 					run.endedAt = run.endedAt ?? now
 				}
 				break
-			case "iteration_end":
 			case "notice":
+				// A pipeline stage announces itself with a status notice. Keep it
+				// as a block so the transcript shows where each stage begins, and
+				// surface the label as the run's current activity.
+				if (typeof event.metadata?.stage === "string" && event.message) {
+					this.appendBlock(run, "stage", event.message)
+					run.latestToolCall = event.message
+				}
+				break
+			case "iteration_end":
 				break
 		}
 	}
@@ -368,13 +397,24 @@ export class SubagentRegistry {
 		this.runs.clear()
 		this.runIdByToolCall.clear()
 		this.runIdByAgent.clear()
+		this.closedRunIds.clear()
 		this.unboundRunIds = []
 	}
 
-	private resolveRunForAgent(agentId: string): SubagentRun | undefined {
+	private resolveRunForAgent(agentId: string, toolCallId?: string): SubagentRun | undefined {
 		const bound = this.runIdByAgent.get(agentId)
 		if (bound) {
 			return this.runs.get(bound)
+		}
+		// A stage names the tool call it runs under: attribute it exactly, even
+		// when other delegations are running in parallel.
+		if (toolCallId) {
+			const run = this.getRunByToolCall(toolCallId)
+			if (run && !this.closedRunIds.has(run.id)) {
+				this.runIdByAgent.set(agentId, run.id)
+				this.reopenRun(run)
+				return run
+			}
 		}
 		// FIFO fallback: the SDK does not tell the parent which subAgentId belongs
 		// to which tool call, and parallel delegations start in tool-call order.
@@ -387,7 +427,39 @@ export class SubagentRegistry {
 			this.runIdByAgent.set(agentId, candidateId)
 			return candidate
 		}
-		return undefined
+		// A staged agent (pipeline) runs one child agent per stage under a single
+		// tool call, so a second agent id appears while the run is still open:
+		// join the run whose tool call is still waiting for its result.
+		const open = this.latestOpenRun()
+		if (!open) {
+			return undefined
+		}
+		this.runIdByAgent.set(agentId, open.id)
+		this.reopenRun(open)
+		return open
+	}
+
+	/** Reopens a run a previous stage's `done` closed while its tool call is open. */
+	private reopenRun(run: SubagentRun): void {
+		if (run.status === "completed" || run.status === "failed") {
+			run.status = "running"
+			run.error = undefined
+			run.endedAt = undefined
+		}
+	}
+
+	/** The most recently active run whose parent tool call has not returned yet. */
+	private latestOpenRun(): SubagentRun | undefined {
+		let candidate: SubagentRun | undefined
+		for (const run of this.runs.values()) {
+			if (this.closedRunIds.has(run.id) || run.status === "cancelled") {
+				continue
+			}
+			if (!candidate || run.updatedAt >= candidate.updatedAt) {
+				candidate = run
+			}
+		}
+		return candidate
 	}
 
 	private recordToolStart(
@@ -455,6 +527,7 @@ export class SubagentRegistry {
 				break
 			}
 			this.runs.delete(oldestId)
+			this.closedRunIds.delete(oldestId)
 			this.unboundRunIds = this.unboundRunIds.filter((id) => id !== oldestId)
 			for (const [toolCallId, runId] of this.runIdByToolCall) {
 				if (runId === oldestId) {

@@ -113,12 +113,18 @@ function RunDetailView({ client, run }: { client: RemoteClient; run: SubagentRun
 			) : null}
 			{synthetic ? <div className="muted small">Per-subagent transcript is not available from this host.</div> : null}
 			{error ? <div className="error small">Could not load the run: {error}</div> : null}
-			{detail?.blocks?.map((block, index) => (
-				<div className={`agent-block ${block.kind}`} key={index}>
-					<div className="muted small">{block.kind === "reasoning" ? "Thinking" : "Text"}</div>
-					<div className="agent-block-text">{block.text}</div>
-				</div>
-			))}
+			{detail?.blocks?.map((block, index) =>
+				block.kind === "stage" ? (
+					<div className="agent-stage" key={index}>
+						{block.text}
+					</div>
+				) : (
+					<div className={`agent-block ${block.kind}`} key={index}>
+						<div className="muted small">{block.kind === "reasoning" ? "Thinking" : "Text"}</div>
+						<div className="agent-block-text">{block.text}</div>
+					</div>
+				),
+			)}
 			{detail?.toolCallDetails && detail.toolCallDetails.length > 0 ? (
 				<div className="agent-tools">
 					{detail.toolCallDetails.map((tool) => (

@@ -6,6 +6,26 @@ function childEvent(event: Record<string, unknown> & { type: AgentEvent["type"] 
 	return { agentId: "sub-1", conversationId: "conv-1", parentAgentId: "root", ...event } as AgentEvent
 }
 
+/** The status notice a pipeline stage announces itself with. */
+function stageNotice(agentId: string, message: string, toolCallId?: string): AgentEvent {
+	return {
+		agentId,
+		conversationId: "conv-1",
+		parentAgentId: "root",
+		type: "notice",
+		noticeType: "status",
+		displayRole: "status",
+		message,
+		metadata: {
+			stage: message.split(" · ")[1],
+			stageIndex: 0,
+			stageCount: 2,
+			agentName: "review",
+			...(toolCallId ? { toolCallId } : {}),
+		},
+	} as AgentEvent
+}
+
 describe("agentNameFromToolName", () => {
 	it("maps spawn_agent to subagent and configured agents to their name", () => {
 		expect(agentNameFromToolName("spawn_agent")).toBe("subagent")
@@ -85,6 +105,71 @@ describe("SubagentRegistry", () => {
 		expect(registry.getRun(first.id)?.status).toBe("failed")
 		expect(registry.getRun(first.id)?.error).toBe("boom")
 		expect(registry.getRun(second.id)?.status).toBe("running")
+	})
+
+	it("keeps one run open across the stages of a pipeline", () => {
+		const registry = new SubagentRegistry()
+		const run = registry.startRun({ toolCallId: "call-1", toolName: "subagent_review", prompt: "review it" })
+
+		// Stage 1 announces itself, does work, and finishes on its own agent id.
+		registry.recordAgentEvent(stageNotice("agent-stage-1", "Stage 1/2 · scan"))
+		registry.recordAgentEvent(
+			childEvent({ agentId: "agent-stage-1", type: "content_end", contentType: "text", text: "scan notes" }),
+		)
+		registry.recordAgentEvent(
+			childEvent({ agentId: "agent-stage-1", type: "done", reason: "completed", text: "scan notes", iterations: 2 }),
+		)
+		expect(registry.getRun(run.id)?.status).toBe("completed")
+
+		// Stage 2 runs under the same tool call: it rejoins the open run.
+		registry.recordAgentEvent(stageNotice("agent-stage-2", "Stage 2/2 · critique"))
+		registry.recordAgentEvent(
+			childEvent({ agentId: "agent-stage-2", type: "content_end", contentType: "text", text: "critique" }),
+		)
+
+		const open = registry.getRun(run.id)
+		expect(open?.status).toBe("running")
+		expect(open?.endedAt).toBeUndefined()
+		expect(open?.latestToolCall).toBe("Stage 2/2 · critique")
+		expect(open?.blocks.map((block) => block.kind)).toEqual(["stage", "text", "stage", "text"])
+
+		// The parent's tool call decides the final status.
+		registry.completeRun("call-1", { result: "critique" })
+		expect(registry.getRun(run.id)?.status).toBe("completed")
+		expect(registry.getRun(run.id)?.result).toBe("critique")
+	})
+
+	it("attributes stages by the tool call they name, even beside a parallel run", () => {
+		const registry = new SubagentRegistry()
+		const parallel = registry.startRun({ toolCallId: "call-parallel", toolName: "spawn_agent", prompt: "explore" })
+		const pipeline = registry.startRun({ toolCallId: "call-pipeline", toolName: "subagent_review", prompt: "review" })
+
+		// The parallel subagent binds first (FIFO) and keeps working.
+		registry.recordAgentEvent(childEvent({ agentId: "agent-parallel", type: "iteration_start", iteration: 1 }))
+		// Both pipeline stages name the call they run under.
+		registry.recordAgentEvent(stageNotice("agent-stage-1", "Stage 1/2 · scan", "call-pipeline"))
+		registry.recordAgentEvent(
+			childEvent({ agentId: "agent-stage-1", type: "done", reason: "completed", text: "scan notes", iterations: 1 }),
+		)
+		registry.recordAgentEvent(stageNotice("agent-stage-2", "Stage 2/2 · critique", "call-pipeline"))
+		registry.recordAgentEvent(
+			childEvent({ agentId: "agent-stage-2", type: "content_end", contentType: "text", text: "critique" }),
+		)
+
+		expect(registry.getRun(pipeline.id)?.blocks.map((block) => block.kind)).toEqual(["stage", "stage", "text"])
+		expect(registry.getRun(pipeline.id)?.status).toBe("running")
+		expect(registry.getRun(parallel.id)?.blocks).toEqual([])
+		expect(registry.getRun(parallel.id)?.iterations).toBe(1)
+	})
+
+	it("does not hand a new agent to a run the parent already completed", () => {
+		const registry = new SubagentRegistry()
+		const run = registry.startRun({ toolCallId: "call-1", toolName: "spawn_agent", prompt: "p" })
+		registry.completeRun("call-1", { result: "ok" })
+
+		registry.recordAgentEvent(childEvent({ agentId: "late-agent", type: "content_end", contentType: "text", text: "late" }))
+
+		expect(registry.getRun(run.id)?.blocks).toEqual([])
 	})
 
 	it("completes from the parent side and cancels running runs", () => {
