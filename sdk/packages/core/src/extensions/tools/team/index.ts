@@ -8,12 +8,14 @@ export {
 	type AgentSpec,
 	type AgentStageRunner,
 	type AgentStageSpec,
+	buildStageNoticeEvent,
 	createDelegatedStageAgent,
 	type DelegatedStageAgentOptions,
 	PIPELINE_INPUT_PLACEHOLDER,
 	resolveStagePrompt,
 	resolveStageRuntimeConfig,
 	runAgentPipeline,
+	type StageNoticeIdentity,
 } from "./agent-pipeline";
 export {
 	type ConfiguredAgentConfig,

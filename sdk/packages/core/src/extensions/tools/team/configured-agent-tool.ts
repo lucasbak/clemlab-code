@@ -9,6 +9,7 @@ import {
 } from "@cline/shared";
 import { z } from "zod";
 import {
+	type AgentPipelineStageContext,
 	type AgentStageSpec,
 	createDelegatedStageAgent,
 	runAgentPipeline,
@@ -183,6 +184,11 @@ async function runConfiguredAgentPipeline(
 	context: AgentToolContext,
 	options: ConfiguredAgentToolConfig,
 ): Promise<SpawnAgentOutput> {
+	const totals: PipelineProgressTotals = {
+		toolCalls: 0,
+		inputTokens: 0,
+		outputTokens: 0,
+	};
 	const result = await runAgentPipeline(config, input.prompt, {
 		createStageAgent: (stageContext) =>
 			createDelegatedStageAgent(
@@ -195,12 +201,23 @@ async function runConfiguredAgentPipeline(
 							: [];
 					},
 					parentAgentId: context.agentId,
+					toolCallId: context.toolCallId,
 					abortSignal: context.signal,
 					onEvent: options.onSubAgentEvent,
 					hookErrorMode: options.hookErrorMode,
 				},
 				stageContext,
 			),
+		// Live progress for the parent's subagent row: which stage is running,
+		// and the totals so far across the stages that already finished.
+		onStageStart: (stageContext) =>
+			reportPipelineProgress(context, totals, stageLabel(stageContext)),
+		onStageEnd: (_stageContext, stageResult) => {
+			totals.toolCalls += stageResult.toolCalls;
+			totals.inputTokens += stageResult.usage.inputTokens;
+			totals.outputTokens += stageResult.usage.outputTokens;
+			reportPipelineProgress(context, totals);
+		},
 	});
 	return {
 		text: result.text,
@@ -208,6 +225,35 @@ async function runConfiguredAgentPipeline(
 		finishReason: result.finishReason,
 		usage: result.usage,
 	};
+}
+
+/** `Stage 2/3 · critique` — the same label the stage's notice carries. */
+function stageLabel(context: AgentPipelineStageContext): string {
+	return `Stage ${context.stageIndex + 1}/${context.stageCount} · ${context.stage.name}`;
+}
+
+interface PipelineProgressTotals {
+	toolCalls: number;
+	inputTokens: number;
+	outputTokens: number;
+}
+
+/**
+ * Pushes the pipeline's running totals to the parent tool call, so the host's
+ * subagent row shows live stats and the current stage the way it does for a
+ * single-pass subagent.
+ */
+function reportPipelineProgress(
+	context: AgentToolContext,
+	totals: PipelineProgressTotals,
+	latestToolCall?: string,
+): void {
+	context.emitUpdate?.({
+		toolCalls: totals.toolCalls,
+		inputTokens: totals.inputTokens,
+		outputTokens: totals.outputTokens,
+		...(latestToolCall ? { latestToolCall } : {}),
+	});
 }
 
 export function createConfiguredAgentTools(

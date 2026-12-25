@@ -16,6 +16,7 @@
 
 import type {
 	AgentEvent,
+	AgentNoticeEvent,
 	AgentResult,
 	AgentTool,
 	HookErrorMode,
@@ -106,7 +107,49 @@ export function resolveStageRuntimeConfig(
 
 /** A stage's agent, reduced to the one thing sequencing needs from it. */
 export interface AgentStageRunner {
+	/**
+	 * The stage agent's id, when the runner has one. Observers use it to
+	 * attribute the agent's events to the run the tool call owns.
+	 */
+	agentId?: string;
 	run(prompt: string): Promise<AgentResult>;
+}
+
+export interface StageNoticeIdentity {
+	agentId: string;
+	conversationId?: string;
+	parentAgentId?: string;
+	/** The delegating tool call this stage runs under, when the host knows it. */
+	toolCallId?: string;
+}
+
+/**
+ * The status notice a stage announces itself with: `Stage 2/3 · critique`.
+ * Emitted on the stage agent's own id, so a host that tracks a delegation
+ * tool's children binds this agent to the run and shows which stage is
+ * running. `metadata` carries the raw stage fields for consumers that want
+ * to render them their own way.
+ */
+export function buildStageNoticeEvent(
+	context: AgentPipelineStageContext,
+	identity: StageNoticeIdentity,
+): AgentNoticeEvent {
+	return {
+		type: "notice",
+		noticeType: "status",
+		displayRole: "status",
+		message: `Stage ${context.stageIndex + 1}/${context.stageCount} · ${context.stage.name}`,
+		metadata: {
+			stage: context.stage.name,
+			stageIndex: context.stageIndex,
+			stageCount: context.stageCount,
+			agentName: context.spec.name,
+			...(identity.toolCallId ? { toolCallId: identity.toolCallId } : {}),
+		},
+		agentId: identity.agentId,
+		conversationId: identity.conversationId,
+		parentAgentId: identity.parentAgentId,
+	};
 }
 
 export interface AgentPipelineStageContext {
@@ -121,6 +164,16 @@ export interface AgentPipelineDeps {
 	createStageAgent: (
 		context: AgentPipelineStageContext,
 	) => AgentStageRunner | Promise<AgentStageRunner>;
+	/**
+	 * Progress observers. Called once per stage, in order, so a host can show
+	 * which stage is running and how far the pipeline has got. A throwing
+	 * observer would break the run, so implementations should not throw.
+	 */
+	onStageStart?: (context: AgentPipelineStageContext) => void;
+	onStageEnd?: (
+		context: AgentPipelineStageContext,
+		result: AgentPipelineStageResult,
+	) => void;
 }
 
 export interface AgentPipelineStageUsage {
@@ -134,6 +187,7 @@ export interface AgentPipelineStageResult {
 	prompt: string;
 	text: string;
 	iterations: number;
+	toolCalls: number;
 	finishReason: AgentResult["finishReason"];
 	usage: AgentPipelineStageUsage;
 	/** Set when the stage threw and `continueOnError` let the pipeline go on. */
@@ -156,7 +210,7 @@ export interface AgentPipelineResult {
 export class AgentPipelineError extends Error {
 	readonly stage: string;
 	readonly stages: AgentPipelineStageResult[];
-	readonly cause: unknown;
+	override readonly cause: unknown;
 
 	constructor(options: {
 		specName: string;
@@ -200,38 +254,45 @@ export async function runAgentPipeline(
 	for (let stageIndex = 0; stageIndex < stages.length; stageIndex++) {
 		const stage = stages[stageIndex];
 		const prompt = resolveStagePrompt(stage.prompt, carried);
-		const agent = await deps.createStageAgent({
+		const context: AgentPipelineStageContext = {
 			spec,
 			stage,
 			stageIndex,
 			stageCount: stages.length,
-		});
+		};
+		const agent = await deps.createStageAgent(context);
+		deps.onStageStart?.(context);
 
+		let stageResult: AgentPipelineStageResult;
 		try {
 			const result = await agent.run(prompt);
-			results.push({
+			stageResult = {
 				name: stage.name,
 				prompt,
 				text: result.text,
 				iterations: result.iterations,
+				toolCalls: result.toolCalls.length,
 				finishReason: result.finishReason,
 				usage: {
 					inputTokens: result.usage.inputTokens,
 					outputTokens: result.usage.outputTokens,
 				},
-			});
+			};
 			carried = result.text;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			results.push({
+			stageResult = {
 				name: stage.name,
 				prompt,
 				text: "",
 				iterations: 0,
+				toolCalls: 0,
 				finishReason: "error",
 				usage: { inputTokens: 0, outputTokens: 0 },
 				error: message,
-			});
+			};
+			results.push(stageResult);
+			deps.onStageEnd?.(context, stageResult);
 			if (!stage.continueOnError) {
 				throw new AgentPipelineError({
 					specName: spec.name,
@@ -241,7 +302,10 @@ export async function runAgentPipeline(
 				});
 			}
 			carried = `Stage "${stage.name}" failed: ${message}`;
+			continue;
 		}
+		results.push(stageResult);
+		deps.onStageEnd?.(context, stageResult);
 	}
 
 	const last = results[results.length - 1];
@@ -270,6 +334,8 @@ export interface DelegatedStageAgentOptions {
 				context: AgentPipelineStageContext,
 		  ) => AgentTool[] | Promise<AgentTool[]>);
 	parentAgentId?: string;
+	/** The delegating tool call, so observers can attribute each stage to its run. */
+	toolCallId?: string;
 	abortSignal?: AbortSignal;
 	onEvent?: (event: AgentEvent) => void;
 	hookErrorMode?: HookErrorMode;
@@ -303,7 +369,19 @@ export async function createDelegatedStageAgent(
 		onEvent: options.onEvent,
 		hookErrorMode: options.hookErrorMode,
 	});
+	const agentId = agent.getAgentId();
+	// Announce the stage before its first event, on the stage agent's own id, so
+	// the host binds this agent to the delegation tool's run and labels it.
+	options.onEvent?.(
+		buildStageNoticeEvent(context, {
+			agentId,
+			conversationId: agent.getConversationId(),
+			parentAgentId: options.parentAgentId,
+			toolCallId: options.toolCallId,
+		}),
+	);
 	return {
+		agentId,
 		run: (prompt: string) => agent.run(prompt),
 	};
 }

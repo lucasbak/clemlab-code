@@ -4,6 +4,8 @@ import {
 	AgentPipelineError,
 	type AgentSpec,
 	type AgentStageRunner,
+	type AgentStageSpec,
+	buildStageNoticeEvent,
 	PIPELINE_INPUT_PLACEHOLDER,
 	resolveStagePrompt,
 	resolveStageRuntimeConfig,
@@ -14,10 +16,14 @@ function fakeResult(
 	text: string,
 	inputTokens = 10,
 	outputTokens = 5,
+	toolCalls = 0,
 ): AgentResult {
 	return {
 		text,
 		iterations: 1,
+		toolCalls: Array.from({ length: toolCalls }, (_, index) => ({
+			id: `call-${index}`,
+		})),
 		finishReason: "completed",
 		usage: { inputTokens, outputTokens },
 	} as AgentResult;
@@ -194,11 +200,87 @@ describe("runAgentPipeline", () => {
 		expect(result.text).toBe("verdict output");
 	});
 
+	it("reports stage start and end with the tool calls each stage made", async () => {
+		const events: string[] = [];
+		const result = await runAgentPipeline(pipelineSpec, "the task", {
+			createStageAgent: (context) => ({
+				run: async () => fakeResult(`${context.stage.name} out`, 10, 5, 3),
+			}),
+			onStageStart: (context) =>
+				events.push(
+					`start ${context.stageIndex + 1}/${context.stageCount} ${context.stage.name}`,
+				),
+			onStageEnd: (context, stageResult) =>
+				events.push(`end ${context.stage.name} tools=${stageResult.toolCalls}`),
+		});
+
+		expect(events).toEqual([
+			"start 1/2 scan",
+			"end scan tools=3",
+			"start 2/2 critique",
+			"end critique tools=3",
+		]);
+		expect(result.stages.map((stage) => stage.toolCalls)).toEqual([3, 3]);
+	});
+
 	it("refuses a spec with no stages instead of reporting an empty success", async () => {
 		await expect(
 			runAgentPipeline({ name: "review", systemPrompt: "p" }, "the task", {
 				createStageAgent: () => fakeRunner("x"),
 			}),
 		).rejects.toThrow('Agent "review" has no stages to run.');
+	});
+});
+
+describe("buildStageNoticeEvent", () => {
+	const scan: AgentStageSpec = { name: "scan", prompt: "{{input}}" };
+	const critique: AgentStageSpec = { name: "critique", prompt: "{{input}}" };
+	const spec: AgentSpec = {
+		name: "review",
+		systemPrompt: "p",
+		stages: [scan, critique],
+	};
+
+	it("announces the stage on the stage agent's own id", () => {
+		const event = buildStageNoticeEvent(
+			{ spec, stage: critique, stageIndex: 1, stageCount: 2 },
+			{
+				agentId: "agent-stage-2",
+				conversationId: "conv-1",
+				parentAgentId: "agent-lead",
+			},
+		);
+
+		expect(event).toMatchObject({
+			type: "notice",
+			noticeType: "status",
+			displayRole: "status",
+			message: "Stage 2/2 · critique",
+			agentId: "agent-stage-2",
+			conversationId: "conv-1",
+			parentAgentId: "agent-lead",
+		});
+		expect(event.metadata).toEqual({
+			stage: "critique",
+			stageIndex: 1,
+			stageCount: 2,
+			agentName: "review",
+		});
+	});
+
+	it("names the delegating tool call when the host knows it", () => {
+		const event = buildStageNoticeEvent(
+			{ spec, stage: scan, stageIndex: 0, stageCount: 1 },
+			{
+				agentId: "agent-stage-1",
+				parentAgentId: "agent-lead",
+				toolCallId: "call-1",
+			},
+		);
+
+		expect(event.metadata).toMatchObject({
+			stage: "scan",
+			toolCallId: "call-1",
+		});
 	});
 });
