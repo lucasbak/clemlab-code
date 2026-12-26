@@ -10,8 +10,13 @@ export {
 	type AgentStageSpec,
 	buildStageNoticeEvent,
 	createDelegatedStageAgent,
+	createPipelineProgressObservers,
 	type DelegatedStageAgentOptions,
 	PIPELINE_INPUT_PLACEHOLDER,
+	type PipelineProgressObservers,
+	type PipelineProgressTotals,
+	pipelineStageLabel,
+	reportPipelineProgress,
 	resolveStagePrompt,
 	resolveStageRuntimeConfig,
 	runAgentPipeline,
@@ -46,7 +51,4 @@ export {
 	toTeamProgressLifecycleEvent,
 } from "./projections";
 export * from "./runtime";
-export type {
-	SubAgentEndContext,
-	SubAgentStartContext,
-} from "./spawn-agent-tool";
+export type { SpawnAgentStageInput } from "./spawn-agent-tool";

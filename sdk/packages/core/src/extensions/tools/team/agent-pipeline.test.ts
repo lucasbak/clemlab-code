@@ -6,7 +6,9 @@ import {
 	type AgentStageRunner,
 	type AgentStageSpec,
 	buildStageNoticeEvent,
+	createPipelineProgressObservers,
 	PIPELINE_INPUT_PLACEHOLDER,
+	pipelineStageLabel,
 	resolveStagePrompt,
 	resolveStageRuntimeConfig,
 	runAgentPipeline,
@@ -282,5 +284,86 @@ describe("buildStageNoticeEvent", () => {
 			stage: "scan",
 			toolCallId: "call-1",
 		});
+	});
+});
+
+describe("createPipelineProgressObservers", () => {
+	const scan: AgentStageSpec = { name: "scan", prompt: "{{input}}" };
+	const critique: AgentStageSpec = { name: "critique", prompt: "{{input}}" };
+	const spec: AgentSpec = {
+		name: "review",
+		systemPrompt: "p",
+		stages: [scan, critique],
+	};
+	const stageResult = (name: string, toolCalls: number) => ({
+		name,
+		prompt: "p",
+		text: `${name} text`,
+		iterations: 1,
+		toolCalls,
+		finishReason: "completed" as const,
+		usage: { inputTokens: 10, outputTokens: 4 },
+	});
+
+	it("reports the stage in flight, then the running totals", () => {
+		const updates: unknown[] = [];
+		const observers = createPipelineProgressObservers({
+			agentId: "lead",
+			iteration: 1,
+			emitUpdate: (update) => updates.push(update),
+		});
+
+		const first = { spec, stage: scan, stageIndex: 0, stageCount: 2 };
+		observers.onStageStart(first);
+		observers.onStageEnd(first, stageResult("scan", 3));
+		const second = { spec, stage: critique, stageIndex: 1, stageCount: 2 };
+		observers.onStageStart(second);
+
+		expect(updates).toEqual([
+			{
+				toolCalls: 0,
+				inputTokens: 0,
+				outputTokens: 0,
+				latestToolCall: "Stage 1/2 · scan",
+			},
+			{ toolCalls: 3, inputTokens: 10, outputTokens: 4 },
+			{
+				toolCalls: 3,
+				inputTokens: 10,
+				outputTokens: 4,
+				latestToolCall: "Stage 2/2 · critique",
+			},
+		]);
+	});
+
+	it("stays quiet when the host gives it nowhere to report", () => {
+		const observers = createPipelineProgressObservers({
+			agentId: "lead",
+			iteration: 1,
+		});
+		const stage = { spec, stage: scan, stageIndex: 0, stageCount: 2 };
+
+		expect(() => {
+			observers.onStageStart(stage);
+			observers.onStageEnd(stage, stageResult("scan", 1));
+		}).not.toThrow();
+	});
+});
+
+describe("pipelineStageLabel", () => {
+	it("numbers the stage the way the notice does", () => {
+		const spec: AgentSpec = {
+			name: "review",
+			systemPrompt: "p",
+			stages: [{ name: "verdict", prompt: "{{input}}" }],
+		};
+		expect(
+			pipelineStageLabel({
+				spec,
+				stage: spec.stages?.[0] ?? { name: "", prompt: "" },
+				stageIndex: 2,
+				stageCount: 4,
+			}),
+		).toBe("Stage 3/4 · verdict");
 	});
 });

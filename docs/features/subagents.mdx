@@ -46,6 +46,35 @@ Example prompts:
 
 Give each subagent one focused question. Asking for research only, and working in Plan mode, make subagents less likely to change files, but neither stops every change.
 
+## Staged Subagents
+
+Some jobs work better as a sequence than as one pass: find the problems, argue with the findings, then give a verdict. A staged subagent runs each step as its own subagent, in order. Every stage gets its own context window and receives the previous stage's answer as input. The main agent gets the last stage's answer.
+
+Ask for stages in your prompt:
+
+- "Use a staged subagent to review the auth changes: scan for problems, critique the findings, then give a verdict"
+
+You can also write the stages down in an agent file. A file in `.cline/agents/` in your workspace, or in `~/.cline/agents/`, becomes a pipeline when its frontmatter lists `stages`:
+
+```yaml
+---
+name: review
+description: Three-pass code review
+stages:
+  - name: scan
+    prompt: "Find every problem you can in this change."
+  - name: critique
+    prompt: "Argue with these findings: drop the weak ones and name what was missed."
+  - name: verdict
+    prompt: "Give the final verdict on this change."
+---
+You are a careful code reviewer. Cite file paths and line numbers.
+```
+
+The text below the frontmatter is the system prompt for every stage. `{{input}}` in a stage prompt is replaced by what that stage receives: the task for the first stage, and the previous stage's answer for the rest. A stage prompt without `{{input}}` gets the input added below it.
+
+A stage can set its own `tools`, `skills`, `providerId`, `modelId`, and `maxIterations`. A failing stage stops the pipeline, unless it sets `continueOnError: true`: then the next stage runs anyway and receives the error as its input.
+
 ## When to Use Subagents
 
 Subagents work best when you need broad context from multiple areas of a codebase at once:

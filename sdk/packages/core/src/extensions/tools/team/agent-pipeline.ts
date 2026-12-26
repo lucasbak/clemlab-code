@@ -19,6 +19,7 @@ import type {
 	AgentNoticeEvent,
 	AgentResult,
 	AgentTool,
+	AgentToolContext,
 	HookErrorMode,
 } from "@cline/shared";
 import {
@@ -112,6 +113,8 @@ export interface AgentStageRunner {
 	 * attribute the agent's events to the run the tool call owns.
 	 */
 	agentId?: string;
+	/** The stage agent's conversation id, when the runner has one. */
+	conversationId?: string;
 	run(prompt: string): Promise<AgentResult>;
 }
 
@@ -138,7 +141,7 @@ export function buildStageNoticeEvent(
 		type: "notice",
 		noticeType: "status",
 		displayRole: "status",
-		message: `Stage ${context.stageIndex + 1}/${context.stageCount} · ${context.stage.name}`,
+		message: pipelineStageLabel(context),
 		metadata: {
 			stage: context.stage.name,
 			stageIndex: context.stageIndex,
@@ -324,6 +327,68 @@ export async function runAgentPipeline(
 	};
 }
 
+/** `Stage 2/3 · critique` — the same label the stage's notice carries. */
+export function pipelineStageLabel(context: AgentPipelineStageContext): string {
+	return `Stage ${context.stageIndex + 1}/${context.stageCount} · ${context.stage.name}`;
+}
+
+export interface PipelineProgressTotals {
+	toolCalls: number;
+	inputTokens: number;
+	outputTokens: number;
+}
+
+/**
+ * Pushes the pipeline's running totals to the parent tool call, so the host's
+ * subagent row shows live stats and the current stage the way it does for a
+ * single-pass subagent.
+ */
+export function reportPipelineProgress(
+	context: AgentToolContext,
+	totals: PipelineProgressTotals,
+	latestToolCall?: string,
+): void {
+	context.emitUpdate?.({
+		toolCalls: totals.toolCalls,
+		inputTokens: totals.inputTokens,
+		outputTokens: totals.outputTokens,
+		...(latestToolCall ? { latestToolCall } : {}),
+	});
+}
+
+export interface PipelineProgressObservers {
+	onStageStart: (context: AgentPipelineStageContext) => void;
+	onStageEnd: (
+		context: AgentPipelineStageContext,
+		result: AgentPipelineStageResult,
+	) => void;
+}
+
+/**
+ * Stage observers that keep the parent's subagent row current: the totals
+ * across the stages that already finished, and the label of the stage now
+ * running. Spread straight into runAgentPipeline's deps.
+ */
+export function createPipelineProgressObservers(
+	context: AgentToolContext,
+): PipelineProgressObservers {
+	const totals: PipelineProgressTotals = {
+		toolCalls: 0,
+		inputTokens: 0,
+		outputTokens: 0,
+	};
+	return {
+		onStageStart: (stageContext) =>
+			reportPipelineProgress(context, totals, pipelineStageLabel(stageContext)),
+		onStageEnd: (_stageContext, stageResult) => {
+			totals.toolCalls += stageResult.toolCalls;
+			totals.inputTokens += stageResult.usage.inputTokens;
+			totals.outputTokens += stageResult.usage.outputTokens;
+			reportPipelineProgress(context, totals);
+		},
+	};
+}
+
 export interface DelegatedStageAgentOptions {
 	/** Parent session config: connection, hooks, telemetry, logger. */
 	configProvider: DelegatedAgentConfigProvider;
@@ -370,18 +435,20 @@ export async function createDelegatedStageAgent(
 		hookErrorMode: options.hookErrorMode,
 	});
 	const agentId = agent.getAgentId();
+	const conversationId = agent.getConversationId();
 	// Announce the stage before its first event, on the stage agent's own id, so
 	// the host binds this agent to the delegation tool's run and labels it.
 	options.onEvent?.(
 		buildStageNoticeEvent(context, {
 			agentId,
-			conversationId: agent.getConversationId(),
+			conversationId,
 			parentAgentId: options.parentAgentId,
 			toolCallId: options.toolCallId,
 		}),
 	);
 	return {
 		agentId,
+		conversationId,
 		run: (prompt: string) => agent.run(prompt),
 	};
 }

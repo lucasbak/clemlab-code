@@ -1,4 +1,4 @@
-import type { AgentConfig } from "@cline/shared";
+import type { AgentConfig, AgentEvent } from "@cline/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDelegatedAgentConfigProvider } from "./delegated-agent";
 import {
@@ -257,6 +257,230 @@ describe("createSpawnAgentTool", () => {
 				error: expect.any(Error),
 			}),
 		);
+	});
+
+	it("runs inline stages in order, each given the previous stage's answer", async () => {
+		const { createSpawnAgentTool } = await import("./spawn-agent-tool.js");
+		getAgentIdMock
+			.mockReturnValueOnce("stage-agent-1")
+			.mockReturnValueOnce("stage-agent-2");
+		getConversationIdMock
+			.mockReturnValueOnce("conv-stage-1")
+			.mockReturnValueOnce("conv-stage-2");
+		runMock
+			.mockResolvedValueOnce({
+				text: "scan findings",
+				iterations: 2,
+				finishReason: "completed",
+				toolCalls: [],
+				usage: { inputTokens: 10, outputTokens: 4 },
+			})
+			.mockResolvedValueOnce({
+				text: "verdict",
+				iterations: 1,
+				finishReason: "completed",
+				toolCalls: [],
+				usage: { inputTokens: 20, outputTokens: 5 },
+			});
+
+		const onSubAgentStart = vi.fn();
+		const onSubAgentEnd = vi.fn();
+		const events: AgentEvent[] = [];
+		const emitUpdate = vi.fn();
+		const tool = createSpawnAgentTool({
+			configProvider: createDelegatedAgentConfigProvider({
+				providerId: "anthropic",
+				modelId: "mock-model",
+			}),
+			defaultMaxIterations: 4,
+			subAgentTools: [],
+			onSubAgentStart,
+			onSubAgentEnd,
+			onSubAgentEvent: (event) => events.push(event),
+		});
+
+		const output = await tool.execute(
+			{
+				systemPrompt: "You review code",
+				task: "check auth",
+				stages: [
+					{ name: "scan", prompt: "Scan for problems in: {{input}}" },
+					{ name: "critique", prompt: "Critique this: {{input}}" },
+				],
+			},
+			{
+				agentId: "parent-pipeline",
+				conversationId: "conv-parent",
+				iteration: 1,
+				toolCallId: "call-pipeline",
+				emitUpdate,
+			},
+		);
+
+		expect(runMock.mock.calls).toEqual([
+			["Scan for problems in: check auth"],
+			["Critique this: scan findings"],
+		]);
+		expect(output).toEqual({
+			text: "verdict",
+			iterations: 3,
+			finishReason: "completed",
+			usage: { inputTokens: 30, outputTokens: 9 },
+		});
+
+		// One subagent instance per stage, each announced before it runs.
+		expect(onSubAgentStart.mock.calls).toEqual([
+			[
+				expect.objectContaining({
+					subAgentId: "stage-agent-1",
+					conversationId: "conv-stage-1",
+					parentAgentId: "parent-pipeline",
+				}),
+			],
+			[
+				expect.objectContaining({
+					subAgentId: "stage-agent-2",
+					conversationId: "conv-stage-2",
+					parentAgentId: "parent-pipeline",
+				}),
+			],
+		]);
+		expect(onSubAgentEnd.mock.calls).toEqual([
+			[
+				expect.objectContaining({
+					subAgentId: "stage-agent-1",
+					result: expect.objectContaining({ text: "scan findings" }),
+				}),
+			],
+			[
+				expect.objectContaining({
+					subAgentId: "stage-agent-2",
+					result: expect.objectContaining({ text: "verdict" }),
+				}),
+			],
+		]);
+
+		// Each stage announces itself on its own agent id, naming the tool call.
+		expect(events).toEqual([
+			expect.objectContaining({
+				type: "notice",
+				message: "Stage 1/2 · scan",
+				agentId: "stage-agent-1",
+				metadata: expect.objectContaining({
+					stage: "scan",
+					stageIndex: 0,
+					stageCount: 2,
+					toolCallId: "call-pipeline",
+				}),
+			}),
+			expect.objectContaining({
+				type: "notice",
+				message: "Stage 2/2 · critique",
+				agentId: "stage-agent-2",
+			}),
+		]);
+
+		// The parent row follows the stage in flight, then the running totals.
+		expect(emitUpdate.mock.calls).toEqual([
+			[
+				{
+					toolCalls: 0,
+					inputTokens: 0,
+					outputTokens: 0,
+					latestToolCall: "Stage 1/2 · scan",
+				},
+			],
+			[{ toolCalls: 0, inputTokens: 10, outputTokens: 4 }],
+			[
+				{
+					toolCalls: 0,
+					inputTokens: 10,
+					outputTokens: 4,
+					latestToolCall: "Stage 2/2 · critique",
+				},
+			],
+			[{ toolCalls: 0, inputTokens: 30, outputTokens: 9 }],
+		]);
+		expect(agentConstructorSpy).toHaveBeenCalledWith(
+			expect.objectContaining({
+				systemPrompt: "You review code",
+				maxIterations: 4,
+			}),
+		);
+	});
+
+	it("stops at the failing stage and reports it per stage", async () => {
+		const { createSpawnAgentTool } = await import("./spawn-agent-tool.js");
+		runMock.mockRejectedValueOnce(new Error("model unavailable"));
+		const onSubAgentEnd = vi.fn();
+		const onSubAgentStart = vi.fn();
+		const tool = createSpawnAgentTool({
+			configProvider: createDelegatedAgentConfigProvider({
+				providerId: "anthropic",
+				modelId: "mock-model",
+			}),
+			subAgentTools: [],
+			onSubAgentStart,
+			onSubAgentEnd,
+		});
+
+		await expect(
+			tool.execute(
+				{
+					systemPrompt: "You review code",
+					task: "check auth",
+					stages: [
+						{ name: "scan", prompt: "Scan: {{input}}" },
+						{ name: "critique", prompt: "Critique: {{input}}" },
+					],
+				},
+				{ agentId: "parent-fail", conversationId: "conv-parent", iteration: 1 },
+			),
+		).rejects.toThrow('failed at stage "scan"');
+
+		expect(runMock).toHaveBeenCalledTimes(1);
+		expect(onSubAgentStart).toHaveBeenCalledTimes(1);
+		expect(onSubAgentEnd).toHaveBeenCalledTimes(1);
+		expect(onSubAgentEnd).toHaveBeenCalledWith(
+			expect.objectContaining({
+				parentAgentId: "parent-fail",
+				error: expect.any(Error),
+			}),
+		);
+	});
+
+	it("treats an empty stages list as a single pass", async () => {
+		const { createSpawnAgentTool } = await import("./spawn-agent-tool.js");
+		runMock.mockResolvedValue({
+			text: "single pass",
+			iterations: 1,
+			finishReason: "completed",
+			toolCalls: [],
+			usage: { inputTokens: 1, outputTokens: 1 },
+		});
+		const onSubAgentStart = vi.fn();
+		const tool = createSpawnAgentTool({
+			configProvider: createDelegatedAgentConfigProvider({
+				providerId: "anthropic",
+				modelId: "mock-model",
+			}),
+			subAgentTools: [],
+			onSubAgentStart,
+		});
+
+		const output = await tool.execute(
+			{
+				systemPrompt: "System",
+				task: "Do task",
+				stages: [],
+			},
+			{ agentId: "parent-empty", conversationId: "conv-parent", iteration: 1 },
+		);
+
+		expect(runMock).toHaveBeenCalledTimes(1);
+		expect(runMock).toHaveBeenCalledWith("Do task");
+		expect(onSubAgentStart).toHaveBeenCalledTimes(1);
+		expect(output.text).toBe("single pass");
 	});
 
 	it("leaves maxIterations unset when neither input nor default is provided", async () => {
