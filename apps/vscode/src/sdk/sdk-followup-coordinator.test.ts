@@ -98,12 +98,12 @@ describe("SdkFollowupCoordinator", () => {
 		)
 	})
 
-	it("queues a follow-up when the turn phase is still streaming even if the session running flag is stale", async () => {
+	it("steers the turn in progress when the submit-time phase was streaming", async () => {
 		const activeSession = makeActiveSession({ isRunning: false })
 		const task = makeTask("session-123")
 		const { coordinator, options } = makeCoordinator({ activeSession, task })
 
-		await coordinator.askResponse("queued while streaming", undefined, undefined, "messageResponse", "streaming")
+		await coordinator.askResponse("steer while streaming", undefined, undefined, "messageResponse", "streaming")
 
 		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
 		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
@@ -111,10 +111,10 @@ describe("SdkFollowupCoordinator", () => {
 		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledWith(
 			activeSession.sdkHost,
 			"session-123",
-			"resolved: queued while streaming",
+			"resolved: steer while streaming",
 			undefined,
 			undefined,
-			"queue",
+			"steer",
 		)
 	})
 

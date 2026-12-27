@@ -4,6 +4,7 @@ import { AskResponseRequest } from "@shared/proto/cline/task"
 import type React from "react"
 import { useMemo } from "react"
 import BrowserSessionRow from "@/components/chat/BrowserSessionRow"
+import { isPendingAsk } from "@/components/chat/chat-view/shared/buttonConfig"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskServiceClient } from "@/services/grpc-client"
 import { ActionGroupRow } from "../../rows/ActionGroupRow"
@@ -52,7 +53,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	messageHandlers,
 	footerActive,
 }) => {
-	const { enableCheckpointsSetting, foregroundCommandRunning } = useExtensionState()
+	const { enableCheckpointsSetting, foregroundCommandRunning, turnState } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])
 
@@ -123,6 +124,10 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	}
 
 	const message = messageOrGroup as ClineMessage
+	// The ask the extension is blocked on: its row offers the controls (option
+	// buttons, Approve/Reject, Resume…). Computed here because this is the only
+	// place that has the whole transcript and the authoritative turn state.
+	const pending = isPendingAsk(message, turnState, isLastMessage, modifiedMessages.at(-1))
 
 	return (
 		<div className="cline-rows px-3.5" data-message-ts={message.ts}>
@@ -132,6 +137,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				isLast={isLastMessage}
 				message={message}
 				narration={narrationByTs.get(message.ts)}
+				pending={pending}
 				showViewChanges={isLastMessage && message.partial !== true && enableCheckpointsSetting}
 			/>
 		</div>

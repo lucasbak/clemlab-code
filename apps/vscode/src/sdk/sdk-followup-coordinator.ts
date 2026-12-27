@@ -81,8 +81,14 @@ export class SdkFollowupCoordinator {
 		const activeSession = this.options.sessions.getActiveSession()
 		const task = this.options.getTask()
 		const submittedDuringActiveTurn = turnPhaseAtSubmit === "streaming" || turnPhaseAtSubmit === "awaiting_approval"
+		// A message typed while the agent is answering STEERS that answer: the
+		// runtime hands it to the agent at its next step, so "actually, do X" can
+		// change the reply being written instead of waiting for the turn to end.
+		// While the turn is blocked on an approval there is no answer to steer, so
+		// the message queues behind it.
+		const delivery = turnPhaseAtSubmit === "streaming" ? "steer" : "queue"
 		if (activeSession && (activeSession.isRunning || submittedDuringActiveTurn)) {
-			await this.queueToActiveSession(activeSession, task?.taskId, prompt, images, files)
+			await this.queueToActiveSession(activeSession, task?.taskId, prompt, images, files, delivery)
 			return
 		}
 
@@ -101,7 +107,7 @@ export class SdkFollowupCoordinator {
 
 			const currentSession = this.options.sessions.getActiveSession()
 			if (currentSession && (currentSession.isRunning || submittedDuringActiveTurn)) {
-				await this.queueToActiveSession(currentSession, task?.taskId, prompt, images, files)
+				await this.queueToActiveSession(currentSession, task?.taskId, prompt, images, files, delivery)
 				return
 			}
 
@@ -126,16 +132,19 @@ export class SdkFollowupCoordinator {
 		})
 	}
 
-	/** Queue a follow-up onto a session whose turn is still running. */
+	/** Queue (or steer) a follow-up onto a session whose turn is still running. */
 	private async queueToActiveSession(
 		activeSession: NonNullable<ReturnType<SdkSessionLifecycle["getActiveSession"]>>,
 		displayedTaskId: string | undefined,
 		prompt?: string,
 		images?: string[],
 		files?: string[],
+		delivery: "queue" | "steer" = "queue",
 	): Promise<void> {
 		const { sessionId } = activeSession
-		Logger.log(`[SdkController] Session is running - queuing follow-up message for session: ${sessionId}`)
+		Logger.log(
+			`[SdkController] Session is running - ${delivery === "steer" ? "steering" : "queuing"} follow-up message for session: ${sessionId}`,
+		)
 
 		// The submitted turn phase is authoritative when the lifecycle flag is
 		// briefly stale. Keep passive rebuilds behind the active turn while mention
@@ -159,7 +168,7 @@ export class SdkFollowupCoordinator {
 			resolvedPrompt,
 			images,
 			files,
-			"queue",
+			delivery,
 		)
 	}
 

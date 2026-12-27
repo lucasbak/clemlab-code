@@ -1508,6 +1508,24 @@ export function formatRelativeTime(ts: number | undefined, now: number = Date.no
 }
 
 /**
+ * "45s", "4m 25s", "1h 02m" — the elapsed clock beside the running row's verb.
+ * Mirrors the local webview's `formatElapsed` (rows/AgentStatusLine.tsx) so both
+ * clients count the same way.
+ */
+export function formatElapsed(ms: number): string {
+	const totalSeconds = Math.max(0, Math.floor(ms / 1000))
+	if (totalSeconds < 60) {
+		return `${totalSeconds}s`
+	}
+	const minutes = Math.floor(totalSeconds / 60)
+	const seconds = totalSeconds % 60
+	if (minutes < 60) {
+		return `${minutes}m ${String(seconds).padStart(2, "0")}s`
+	}
+	return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`
+}
+
+/**
  * Wall-clock stamp under a user bubble ("8:53 AM"), like the desktop client.
  * Returns "" for a missing timestamp or an environment without Intl.
  */
@@ -1553,6 +1571,76 @@ export function attachmentCountLabel(count: number | undefined): string | undefi
  */
 export function hasNothingShared(state: ExtensionState | null | undefined): boolean {
 	return Array.isArray(state?.openTasks) && state.openTasks.length === 0
+}
+
+// ---------------------------------------------------------------------------
+// Transcript completeness
+// ---------------------------------------------------------------------------
+
+/**
+ * How long a shortfall has to persist before the banner tells the user about
+ * it. A snapshot's message count and the page fetched for it are taken at
+ * slightly different moments, so a gap that closes by itself must not flash a
+ * warning at the top of the conversation.
+ */
+export const TRANSCRIPT_SETTLE_MS = 3000
+
+/** Bookkeeping for the completeness guard (TaskPanel's sync loop). */
+export interface TranscriptCompletenessState {
+	/** `epoch:want:have` of the shortfall the full-refetch retry was spent on. */
+	retriedKey: string
+	/** `epoch:want:have` of the shortfall currently being timed. */
+	gapKey: string
+	/** When that shortfall was first seen (`Date.now()`). */
+	since: number
+}
+
+export function emptyCompleteness(): TranscriptCompletenessState {
+	return { retriedKey: "", gapKey: "", since: 0 }
+}
+
+export interface CompletenessDecision {
+	/** Retry the sync with a full refetch before telling the user anything. */
+	retry: boolean
+	/** Banner to show, or null when nothing should be shown. */
+	incomplete: { have: number; want: number } | null
+}
+
+/**
+ * Decides what the completeness guard does after a sync.
+ *
+ * `have` is the index one past the last row held (window start + rows held) and
+ * `want` is the host's message count, so the replica is whole when `have`
+ * reaches `want`. Holding MORE rows than the host counts is not a shortfall: a
+ * snapshot's count can lag the page that was just fetched, and reporting
+ * "showing 21640 of 21639 messages" raised a banner that flickered at every
+ * frame while nothing was missing. A real shortfall (`have < want`) is retried
+ * once with a full refetch, then reported only if the same gap is still there
+ * `TRANSCRIPT_SETTLE_MS` later.
+ */
+export function decideTranscriptCompleteness(
+	state: TranscriptCompletenessState,
+	input: { epoch: number; want: number; have: number; now: number },
+): CompletenessDecision {
+	const { epoch, want, have, now } = input
+	if (want <= 0 || have >= want) {
+		state.retriedKey = ""
+		state.gapKey = ""
+		state.since = 0
+		return { retry: false, incomplete: null }
+	}
+	const key = `${epoch}:${want}:${have}`
+	if (state.retriedKey !== key) {
+		state.retriedKey = key
+		state.gapKey = key
+		state.since = now
+		return { retry: true, incomplete: null }
+	}
+	if (state.gapKey !== key) {
+		state.gapKey = key
+		state.since = now
+	}
+	return { retry: false, incomplete: now - state.since >= TRANSCRIPT_SETTLE_MS ? { have, want } : null }
 }
 
 /**

@@ -1853,6 +1853,14 @@ pre.code.row {
 	filter: brightness(1.08);
 }
 
+.send-btn:disabled {
+	background: var(--border);
+	color: var(--muted);
+	opacity: 0.6;
+}
+
+/* Stop is the same round button as Send (the local composer swaps one for the
+   other in place); only the glyph changes. */
 .stop-btn {
 	display: inline-flex;
 	align-items: center;
@@ -1862,15 +1870,19 @@ pre.code.row {
 	padding: 0;
 	border-radius: 10px;
 	border: 0;
-	background: var(--accent-strong);
+	background: var(--accent);
 	color: #fff;
-	font-size: 10px;
+	font-size: 11px;
 	line-height: 1;
 }
 
 .stop-btn:hover:not(:disabled) {
-	background: var(--accent-strong);
-	filter: brightness(1.1);
+	background: var(--accent);
+	filter: brightness(1.08);
+}
+
+.stop-btn:disabled {
+	opacity: 0.6;
 }
 
 /* Meta text inside the composer footer: borderless, muted, dot-led — the
@@ -1978,61 +1990,62 @@ pre.code.row {
 	color: var(--text);
 }
 
-/* Open task tabs, mirroring the VS Code webview's tab bar. */
-.task-tabs {
+/* Open conversations, listed in the left nav. */
+.nav-conv {
 	display: flex;
-	align-items: center;
-	gap: 4px;
-	padding: 6px 20px;
-	border-bottom: 1px solid var(--border);
-	background: var(--bg);
-	overflow-x: auto;
-	flex: none;
+	flex-direction: column;
+	gap: 2px;
+	margin-bottom: 2px;
 }
 
-.task-tab {
+.nav-conv-row {
 	display: flex;
 	align-items: center;
 	gap: 2px;
 	min-width: 0;
-	max-width: 200px;
-	flex: none;
-	border-bottom: 2px solid transparent;
-	border-radius: 6px 6px 0 0;
-	color: var(--muted);
+	border-radius: 8px;
+	color: var(--text-soft);
 }
 
-.task-tab.focused {
-	border-bottom-color: var(--accent);
-	background: var(--bg-soft);
+.nav-conv-row:hover {
+	background: var(--panel-2);
+}
+
+.nav-conv-row.focused {
+	background: var(--panel-2);
 	color: var(--text);
+	font-weight: 550;
 }
 
-.task-tab-label {
+.nav-conv-label {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
+	flex: 1;
 	min-width: 0;
-	padding: 6px 4px 6px 8px;
+	padding: 8px 4px 8px 10px;
 	border: 0;
 	background: transparent;
 	color: inherit;
-	font-size: 12.5px;
+	font-size: 13px;
+	line-height: 1.35;
 	text-align: left;
 	cursor: pointer;
 }
 
-.task-tab.focused .task-tab-label {
+.nav-conv-row.focused .nav-conv-label {
 	cursor: default;
 }
 
-.task-tab-title {
+.nav-conv-title {
+	flex: 1;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.task-tab-dot {
+.nav-conv-dot {
 	width: 6px;
 	height: 6px;
 	border-radius: 50%;
@@ -2040,16 +2053,16 @@ pre.code.row {
 	background: var(--muted);
 }
 
-.task-tab-dot.running {
+.nav-conv-dot.running {
 	background: var(--ok);
 }
 
-.task-tab-dot.needs-input {
+.nav-conv-dot.needs-input {
 	background: var(--warn);
 }
 
-.task-tab-close,
-.task-tab-new {
+.nav-conv-close,
+.nav-conv-add {
 	flex: none;
 	border: 0;
 	border-radius: 6px;
@@ -2058,7 +2071,7 @@ pre.code.row {
 	cursor: pointer;
 }
 
-.task-tab-close {
+.nav-conv-close {
 	width: 22px;
 	height: 22px;
 	padding: 0;
@@ -2067,22 +2080,22 @@ pre.code.row {
 	opacity: 0.6;
 }
 
-.task-tab-close:hover:not(:disabled) {
+.nav-conv-close:hover:not(:disabled) {
 	opacity: 1;
 	background: var(--panel-2);
 	color: var(--text);
 }
 
-.task-tab-new {
-	width: 26px;
-	height: 26px;
-	margin-left: 2px;
+.nav-conv-add {
+	width: 20px;
+	height: 20px;
 	padding: 0;
-	font-size: 16px;
+	font-size: 15px;
+	font-weight: 400;
 	line-height: 1;
 }
 
-.task-tab-new:hover:not(:disabled) {
+.nav-conv-add:hover:not(:disabled) {
 	background: var(--panel-2);
 	color: var(--text);
 }
@@ -2143,6 +2156,30 @@ pre.code.row {
 	display: flex;
 	gap: 8px;
 	flex: none;
+}
+
+/* A stopped task is resumable by typing, so the paused state is a quiet bar
+   over a composer that stays usable — not an alert and not a full-width Resume
+   button that hides the way forward. Mirrors the webview's paused row. */
+.paused-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	background: var(--bg-soft);
+	padding: 6px 10px 6px 12px;
+}
+
+.paused-bar-label {
+	font-size: 13px;
+	color: var(--muted);
+}
+
+.paused-bar-hint {
+	font-weight: 600;
+	color: var(--text-soft);
 }
 
 /* Right rail */

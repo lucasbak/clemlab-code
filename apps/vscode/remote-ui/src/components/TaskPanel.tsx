@@ -3,7 +3,9 @@ import {
 	agentRuns,
 	autoApprovalChips,
 	type ClineMessage,
+	decideTranscriptCompleteness,
 	type ExtensionState,
+	emptyCompleteness,
 	findPendingAsk,
 	formatCompactCount,
 	hasNothingShared,
@@ -27,10 +29,10 @@ import { normalizeClineMessage, normalizeClineMessages } from "../lib/wire"
 import { AgentMap } from "./AgentMap"
 import { Composer } from "./Composer"
 import { EnvironmentPanel } from "./EnvironmentPanel"
+import { OpenTaskList } from "./OpenTaskList"
 import { QueuedPrompts } from "./QueuedPrompts"
 import type { RowActions } from "./rows/actions"
 import { TaskHistory } from "./TaskHistory"
-import { TaskTabs } from "./TaskTabs"
 import { Transcript } from "./Transcript"
 
 interface TaskPanelProps {
@@ -55,6 +57,11 @@ const TRANSCRIPT_WINDOW_ROWS = 400
 const TRANSCRIPT_OLDER_PAGE_ROWS = 200
 // Minimum spacing between transcript polls that are not driven by new rows.
 const SYNC_MIN_INTERVAL_MS = 1500
+// A dropped socket is not a task error. The app shows "Reconnecting…" and the
+// snapshot that follows re-drives the sync; surfacing the reason in the error
+// banner left "heartbeat timeout" on screen after the app had already
+// reconnected, because only an action or the Dismiss button clears that banner.
+const TRANSPORT_DROP = /not connected|connection closed|disconnected|heartbeat timeout/i
 // Reconciliation cadence while the tab is visible. Snapshots only tell us the
 // message COUNT, so an in-place finalization (partial → final, same count) or a
 // message edited while the tab was suspended would otherwise never be refetched.
@@ -115,9 +122,10 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		setWindowState(next)
 	}, [])
 	const transcriptSyncRef = useRef({ inFlight: false, rerun: false, forceFull: false })
-	// `${epoch}:${want}:${have}` of the last completeness retry, so a persistent
-	// mismatch surfaces as a banner instead of looping forever.
-	const completenessRef = useRef({ retriedKey: "" })
+	// Bookkeeping for the completeness guard: the shortfall last retried and when
+	// the current one was first seen, so a persistent mismatch surfaces as a
+	// banner instead of looping forever or flashing on a stale count.
+	const completenessRef = useRef(emptyCompleteness())
 	// The state stream pushes several snapshots per second while a turn runs, so
 	// the transcript is only refetched when there is something new: a new
 	// conversation (epoch), a different row count (grew, or shrank because the
@@ -151,7 +159,14 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		// The window starts at windowRef.startIndex, so the rows held end at
 		// startIndex + length — which is the transcript length only once the
 		// transcript has not grown past the window.
-		if (target.messageCount !== windowRef.current.startIndex + transcriptRef.current.length) {
+		const have = windowRef.current.startIndex + transcriptRef.current.length
+		// Only "behind" counts. Holding MORE rows than the host counts happens
+		// whenever a snapshot's count lags the page that was just fetched, and
+		// refetching on that churned the transcript (and, with the old equality
+		// check, flashed "showing N+1 of N messages" at every frame of a turn).
+		// A replaced transcript — the only case that shrinks — moves the epoch,
+		// which the checks above already handle.
+		if (have < target.messageCount) {
 			return true
 		}
 		const tail = transcriptRef.current.slice(-3)
@@ -248,29 +263,30 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					// Completeness guard: a delta can miss messages when the seq stamps are
 					// not contiguous yet, and a replaced transcript can leave us with rows
 					// the host no longer has. Retry once with a full refetch, then tell the
-					// user instead of silently showing a partial conversation.
+					// user if the gap is still there instead of silently showing a partial
+					// conversation.
 					const want = target.messageCount
 					// Rows held end at startIndex + length; that is the whole transcript only
 					// when the window reaches back to the first row.
 					const have = windowRef.current.startIndex + transcriptRef.current.length
-					if (want > 0 && have !== want) {
-						const key = `${epoch}:${want}:${have}`
-						if (completenessRef.current.retriedKey !== key) {
-							completenessRef.current.retriedKey = key
-							sync.forceFull = true
-							sync.rerun = true
-							continue
-						}
-						setIncomplete({ have, want })
-					} else {
-						setIncomplete(null)
+					const decision = decideTranscriptCompleteness(completenessRef.current, {
+						epoch,
+						want,
+						have,
+						now: Date.now(),
+					})
+					if (decision.retry) {
+						sync.forceFull = true
+						sync.rerun = true
+						continue
 					}
+					setIncomplete(decision.incomplete)
 				} while (sync.rerun)
 			} catch (err) {
 				// A dropped socket is not a transcript error: the app reconnects and the
 				// snapshot that follows re-drives the sync.
 				const message = err instanceof Error ? err.message : String(err)
-				if (!/not connected|connection closed|disconnected/i.test(message)) {
+				if (!TRANSPORT_DROP.test(message)) {
 					setError(message)
 				}
 			} finally {
@@ -313,7 +329,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 			})
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err)
-			if (!/not connected|connection closed|disconnected/i.test(message)) {
+			if (!TRANSPORT_DROP.test(message)) {
 				setError(message)
 			}
 			publishWindow({ ...windowRef.current, loadingOlder: false })
@@ -326,10 +342,12 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		// A new client means the transport reconnected (iOS suspended the tab, the
 		// host restarted, …). Whatever we hold may be stale — including messages
 		// that were finalized in place, which do not change the message count — so
-		// the first snapshot after a reconnect forces a full refetch.
+		// the first snapshot after a reconnect forces a full refetch. The error
+		// banner is dropped too: whatever went wrong belonged to the dead socket.
 		transcriptEpochRef.current = null
 		syncedSnapshotEpochRef.current = null
-		completenessRef.current.retriedKey = ""
+		completenessRef.current = emptyCompleteness()
+		setError(null)
 		const cancelState = client.stream(
 			"cline.StateService",
 			"subscribeToState",
@@ -357,7 +375,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						conversationIdRef.current = conversationId
 						transcriptEpochRef.current = null
 						syncedSnapshotEpochRef.current = null
-						completenessRef.current.retriedKey = ""
+						completenessRef.current = emptyCompleteness()
 						setPartials((current) => (Object.keys(current).length === 0 ? current : {}))
 					}
 					if (!hasSharedFocusedConversation(parsed)) {
@@ -367,7 +385,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						transcriptTargetRef.current = null
 						transcriptEpochRef.current = null
 						syncedSnapshotEpochRef.current = null
-						completenessRef.current.retriedKey = ""
+						completenessRef.current = emptyCompleteness()
 						if (transcriptRef.current.length > 0) {
 							applyTranscript([])
 						}
@@ -400,7 +418,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					}
 					setState({ ...parsed, clineMessages: undefined })
 				},
-				onError: (err) => setError(err.message),
+				onError: (err) => {
+					// A transport drop is reported by the app as "Reconnecting…", not as a
+					// task error; the next client re-subscribes these streams.
+					if (!TRANSPORT_DROP.test(err.message)) {
+						setError(err.message)
+					}
+				},
 			},
 		)
 		const cancelPartial = client.stream(
@@ -415,7 +439,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					const partial = normalizeClineMessage(message)
 					setPartials((current) => ({ ...current, [partial.ts]: partial }))
 				},
-				onError: (err) => setError(err.message),
+				onError: (err) => {
+					// A transport drop is reported by the app as "Reconnecting…", not as a
+					// task error; the next client re-subscribes these streams.
+					if (!TRANSPORT_DROP.test(err.message)) {
+						setError(err.message)
+					}
+				},
 			},
 		)
 		return () => {
@@ -453,7 +483,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		try {
 			await action()
 		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err))
+			// An action that fails because the socket dropped (Stop pressed while
+			// the app was suspended, …) is reported by the app's "Reconnecting…"
+			// state, not by this banner — a heartbeat drop is not a task error.
+			const message = err instanceof Error ? err.message : String(err)
+			if (!TRANSPORT_DROP.test(message)) {
+				setError(message)
+			}
 		} finally {
 			setBusy(false)
 		}
@@ -727,11 +763,34 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 							<span className="nav-icon">⌕</span> Search
 						</button>
 					)}
+				</div>
+				<div className="nav-scroll">
+					{openTabs.length > 0 || draftTab !== null ? (
+						<>
+							<div className="recents-head">
+								<span>Open</span>
+								<button
+									aria-label="New task"
+									className="nav-conv-add"
+									disabled={busy}
+									onClick={startNewTab}
+									title="New task"
+									type="button">
+									+
+								</button>
+							</div>
+							<OpenTaskList
+								busy={busy}
+								draftTabOpen={draftTab !== null}
+								onClose={closeTab}
+								onFocus={focusTab}
+								tabs={openTabs}
+							/>
+						</>
+					) : null}
 					<div className="recents-head">
 						<span>Recents</span>
 					</div>
-				</div>
-				<div className="nav-scroll">
 					<TaskHistory
 						currentTaskId={activeTask?.id}
 						items={history}
@@ -813,15 +872,6 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					</div>
 				</header>
 
-				<TaskTabs
-					busy={busy}
-					draftTabOpen={draftTab !== null}
-					onClose={closeTab}
-					onFocus={focusTab}
-					onNewTab={startNewTab}
-					tabs={openTabs}
-				/>
-
 				{error ? (
 					<div className="banner error">
 						<span>{error}</span>
@@ -849,7 +899,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						<div className="draft-tab" role="status">
 							<span className="draft-tab-title">No shared conversation is focused</span>
 							<span className="draft-tab-hint">
-								Pick one of the shared conversations above, or send a prompt to start a new one.
+								Pick one of the shared conversations in the sidebar, or send a prompt to start a new one.
 							</span>
 						</div>
 					) : (

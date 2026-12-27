@@ -67,6 +67,22 @@ function isMigrationPlaceholderToolResult(block: GenericContentBlock): boolean {
 	return block.type === "tool_result" && block.content === MIGRATION_MISSING_TOOL_RESULT_TEXT
 }
 
+export interface SanitizeInitialMessagesOptions {
+	/**
+	 * When true, only spans that actually need repair (an assistant `tool_use`
+	 * without a matching `tool_result`, or a carried-over migration placeholder)
+	 * are rewritten; healthy spans are left byte-identical.
+	 *
+	 * SDK-persisted transcripts must be sanitized this way. The SDK's compaction
+	 * sidecar fingerprints its source prefix by hashing the transcript, so
+	 * reshaping healthy spans (merging parallel tool results into one message,
+	 * reordering blocks, backfilling `name`) invalidates saved compaction state
+	 * on every resume — the runtime then throws the summary away and re-compacts
+	 * the entire transcript on the first turn after the conversation is opened.
+	 */
+	preserveShape?: boolean
+}
+
 /**
  * Ensures pre-SDK conversation messages satisfy strict tool-use pairing rules.
  *
@@ -74,10 +90,19 @@ function isMigrationPlaceholderToolResult(block: GenericContentBlock): boolean {
  * tool_result blocks at the start of the following user message. Legacy
  * conversations (especially interrupted turns) can miss these blocks, causing
  * "Tool result is missing for tool call ..." errors on resume.
+ *
+ * `preserveShape` narrows the sanitizer to actual repairs (see the option docs).
  */
-export function sanitizeInitialMessagesForSessionStart(messages: SdkInitialMessages): SdkInitialMessages
-export function sanitizeInitialMessagesForSessionStart(messages: unknown[]): unknown[]
-export function sanitizeInitialMessagesForSessionStart(messages: unknown[]): unknown[] {
+export function sanitizeInitialMessagesForSessionStart(
+	messages: SdkInitialMessages,
+	options?: SanitizeInitialMessagesOptions,
+): SdkInitialMessages
+export function sanitizeInitialMessagesForSessionStart(messages: unknown[], options?: SanitizeInitialMessagesOptions): unknown[]
+export function sanitizeInitialMessagesForSessionStart(
+	messages: unknown[],
+	options: SanitizeInitialMessagesOptions = {},
+): unknown[] {
+	const { preserveShape = false } = options
 	if (messages.length === 0) {
 		return messages
 	}
@@ -162,7 +187,18 @@ export function sanitizeInitialMessagesForSessionStart(messages: unknown[]): unk
 		// response message strictly tool_result-only for maximum provider compatibility.
 		// Move any existing non-tool-result content into a follow-up user message.
 		const hasMigrationPlaceholder = orderedToolResults.some(isMigrationPlaceholderToolResult)
-		if (missingToolResultIds.length > 0 || hasMigrationPlaceholder || userSpan > 1) {
+		const needsRepair = missingToolResultIds.length > 0 || hasMigrationPlaceholder
+
+		if (preserveShape && !needsRepair) {
+			// Healthy span: leave it byte-identical. The SDK's compaction sidecar
+			// fingerprints its source prefix by hashing the transcript, so merging
+			// parallel tool results, reordering blocks or backfilling names here
+			// would invalidate saved compaction state on every resume and force a
+			// full re-compaction of the whole transcript.
+			continue
+		}
+
+		if (needsRepair || userSpan > 1) {
 			// Replace the span of user messages with a single consolidated message
 			sanitized.splice(i + 1, userSpan, {
 				...next,

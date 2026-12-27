@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test"
 import {
 	attachmentCountLabel,
 	type ClineMessage,
+	decideTranscriptCompleteness,
 	describeCommand,
 	type ExtensionState,
+	emptyCompleteness,
 	findPendingAsk,
 	formatClockTime,
 	formatCompactCount,
+	formatElapsed,
 	formatRelativeTime,
 	hasNothingShared,
 	hasSharedFocusedConversation,
@@ -20,6 +23,7 @@ import {
 	type QueuedPrompt,
 	queuedSummary,
 	summarizeNarration,
+	TRANSCRIPT_SETTLE_MS,
 } from "../conversation"
 
 const say = (ts: number, kind: string, text?: string, extra: Partial<ClineMessage> = {}): ClineMessage => ({
@@ -334,6 +338,57 @@ describe("parsePlanModeResponse", () => {
 
 	test("keeps legacy plain-text responses readable", () => {
 		expect(parsePlanModeResponse("Plan text")).toEqual({ response: "Plan text", options: [] })
+	})
+})
+
+describe("decideTranscriptCompleteness", () => {
+	test("reports nothing while the rows held cover the host count", () => {
+		const state = emptyCompleteness()
+		// Holding MORE rows than the host counts is not a shortfall: the snapshot's
+		// count can lag the page just fetched, and the old equality check raised
+		// "showing 21640 of 21639 messages" on every frame.
+		expect(decideTranscriptCompleteness(state, { epoch: 1, want: 21_639, have: 21_640, now: 0 })).toEqual({
+			retry: false,
+			incomplete: null,
+		})
+	})
+
+	test("retries once with a full refetch before reporting a gap", () => {
+		const state = emptyCompleteness()
+		expect(decideTranscriptCompleteness(state, { epoch: 1, want: 10, have: 8, now: 1_000 })).toEqual({
+			retry: true,
+			incomplete: null,
+		})
+		// Same gap right after the retry: still silent until it settles.
+		expect(decideTranscriptCompleteness(state, { epoch: 1, want: 10, have: 8, now: 2_000 })).toEqual({
+			retry: false,
+			incomplete: null,
+		})
+		expect(decideTranscriptCompleteness(state, { epoch: 1, want: 10, have: 8, now: 1_000 + TRANSCRIPT_SETTLE_MS })).toEqual({
+			retry: false,
+			incomplete: { have: 8, want: 10 },
+		})
+	})
+
+	test("clears the banner and the retry once the transcript is whole", () => {
+		const state = emptyCompleteness()
+		decideTranscriptCompleteness(state, { epoch: 1, want: 10, have: 8, now: 0 })
+		decideTranscriptCompleteness(state, { epoch: 1, want: 10, have: 8, now: 5_000 })
+		expect(decideTranscriptCompleteness(state, { epoch: 1, want: 10, have: 10, now: 6_000 })).toEqual({
+			retry: false,
+			incomplete: null,
+		})
+		// A later, different gap gets its own retry.
+		expect(decideTranscriptCompleteness(state, { epoch: 1, want: 12, have: 10, now: 7_000 }).retry).toBe(true)
+	})
+})
+
+describe("formatElapsed", () => {
+	test("formats seconds, minutes and hours", () => {
+		expect(formatElapsed(0)).toBe("0s")
+		expect(formatElapsed(45_400)).toBe("45s")
+		expect(formatElapsed(265_000)).toBe("4m 25s")
+		expect(formatElapsed(3_720_000)).toBe("1h 02m")
 	})
 })
 

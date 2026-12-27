@@ -10,10 +10,15 @@ export class SdkSessionHistoryLoader {
 			// the task context, so read the current conversation.
 			const sdkMessages = await readCurrentMessages(sessionHost, taskId)
 			if (sdkMessages.length > 0) {
-				const sanitizedMessages = sanitizeInitialMessagesForSessionStart(sdkMessages)
+				// SDK-persisted transcripts are already well-formed; only repair
+				// genuinely broken spans so the compaction sidecar's source-prefix
+				// hash still matches (see SanitizeInitialMessagesOptions).
+				const sanitizedMessages = sanitizeInitialMessagesForSessionStart(sdkMessages, {
+					preserveShape: true,
+				})
 				if (sanitizedMessages !== sdkMessages) {
 					Logger.log(
-						`[SdkController] Sanitized legacy pairing in SDK-persisted history for task: ${taskId} (${sdkMessages.length} → ${sanitizedMessages.length} messages)`,
+						`[SdkController] Repaired tool-use pairing in SDK-persisted history for task: ${taskId} (${sdkMessages.length} → ${sanitizedMessages.length} messages)`,
 					)
 				}
 				Logger.log(`[SdkController] Loaded ${sanitizedMessages.length} SDK-persisted messages for task: ${taskId}`)

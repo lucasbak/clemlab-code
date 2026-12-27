@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { type ApiReqTotals, type ClineMessage, formatCost, formatTokens, narrationMap } from "../lib/conversation"
+import { type ApiReqTotals, type ClineMessage, formatCost, formatElapsed, formatTokens, narrationMap } from "../lib/conversation"
 import { type ActionGroupSummary, groupTranscript } from "../lib/grouping"
 import { MessageRow } from "./rows"
 import type { RowActions } from "./rows/actions"
@@ -103,14 +103,24 @@ function RunningRow({ messages }: { messages: ClineMessage[] }) {
 	} else if (kind === "api_req_started") {
 		label = "Waiting for the model"
 	}
-	// The elapsed clock ticks once a second; the tail's `ts` is when the current
-	// step started, so a long command counts up from when it began.
+	// The elapsed clock ticks once a second and counts from when the current step
+	// began. `ts` is a message IDENTITY (a host-seeded counter), never a wall
+	// clock: counting from it showed "43840s" for a command that had just
+	// started. A row that is still streaming carries the host's wall clock
+	// (`createdAt`), so a reload mid-command keeps the real elapsed time; any
+	// other row starts its clock when it appears here. Both reset when the step
+	// changes.
+	const startedRef = useRef<{ ts: number | undefined; at: number }>({ ts: undefined, at: Date.now() })
+	if (tail?.ts !== startedRef.current.ts) {
+		const liveStart = tail?.partial === true ? tail.createdAt : undefined
+		startedRef.current = { ts: tail?.ts, at: liveStart ?? Date.now() }
+	}
 	const [now, setNow] = useState(() => Date.now())
 	useEffect(() => {
 		const timer = setInterval(() => setNow(Date.now()), 1000)
 		return () => clearInterval(timer)
 	}, [])
-	const seconds = tail ? Math.max(0, Math.round((now - tail.ts) / 1000)) : 0
+	const seconds = tail ? Math.max(0, Math.round((now - startedRef.current.at) / 1000)) : 0
 	return (
 		<div className="running-row" role="status">
 			<span aria-hidden="true" className="running-dots">
@@ -119,7 +129,7 @@ function RunningRow({ messages }: { messages: ClineMessage[] }) {
 				<i />
 			</span>
 			<span className="running-label">{label}…</span>
-			{seconds >= 1 ? <span className="running-time">{seconds}s</span> : null}
+			{seconds >= 1 ? <span className="running-time">{formatElapsed(seconds * 1000)}</span> : null}
 		</div>
 	)
 }
