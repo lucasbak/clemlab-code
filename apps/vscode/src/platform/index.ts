@@ -8,6 +8,7 @@ import type { OpenTaskTab } from "@/shared/ExtensionMessage"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
 import { openExternal } from "@/utils/env"
+import { TranscriptMirror } from "./mirror"
 import { CODE_SCOPE, type CodeSessionRegistration } from "./protocol"
 import { CodeSessionClient, PlatformRefused } from "./sessions"
 import { SignInRefused, signIn } from "./signin"
@@ -54,6 +55,9 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 	let syncTimer: ReturnType<typeof setTimeout> | undefined
 	/** What was last accepted by the platform, per conversation: unchanged sessions are not re-posted. */
 	const synced = new Map<string, string>()
+	/** The transcript mirror (P1b): sends on the tunnel, resumes when it comes back. */
+	const mirror = new TranscriptMirror({ send: (frame) => tunnel?.sendFrame(frame) ?? false })
+	mirror.onRefused = (chatRef, reason) => Logger.warn(`[Platform] transcript of ${chatRef} refused: ${reason}`)
 
 	/** User-facing notices go through the host bridge, so they read the same in every host. */
 	function notify(text: string): void {
@@ -101,6 +105,11 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 				const saved = await client.register(body)
 				synced.set(tab.id, key)
 				Logger.info(`[Platform] session ${saved.chat_ref} registered (${saved.id})`)
+				if (saved.mirror_seq > 0) {
+					// the platform already holds part of this transcript (a restarted
+					// editor): continue the numbering from what it has
+					mirror.seed(saved.chat_ref, saved.mirror_seq, controller.conversationState?.(tab.id)?.messages ?? [])
+				}
 			} catch (error) {
 				Logger.error(`[Platform] could not register session ${tab.id}: ${message(error)}`)
 				if (error instanceof PlatformRefused && error.status >= 400 && error.status < 500) {
@@ -110,6 +119,8 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 				}
 			}
 		}
+		// a batch refused before its session was registered is sent again now
+		mirror.resume()
 	}
 
 	function scheduleSync(): void {
@@ -130,12 +141,14 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 		if (tunnel) {
 			tunnel.onStatus = undefined
 			tunnel.onRefused = undefined
+			tunnel.onFrame = undefined
 			tunnel.stop()
 			tunnel = undefined
 		}
 		client = undefined
 		status = "offline"
 		synced.clear()
+		mirror.reset()
 	}
 
 	/** Starts the tunnel with the stored URL and token; false when either is missing. */
@@ -164,8 +177,10 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 			Logger.info(`[Platform] tunnel ${next}`)
 			if (next === "online") {
 				scheduleSync()
+				mirror.resume()
 			}
 		}
+		tunnel.onFrame = (frame) => mirror.handleAnswer(frame)
 		tunnel.onRefused = (code, reason) => {
 			lastError = `refused by the platform (${code}${reason ? `: ${reason}` : ""})`
 			Logger.warn(`[Platform] tunnel ${lastError}`)
@@ -284,6 +299,29 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 	// state stream the webview and remote devices already receive carries the
 	// open tabs, so registering follows it instead of polling.
 	disposables.push({ dispose: addStateUpdateListener(() => scheduleSync()) })
+
+	// The transcript mirror (P1b) follows the same session events the remote
+	// notifier does: every open conversation, focused or background, reports
+	// its own messages as they settle. A conversation that is no longer open
+	// keeps nothing: its position is seeded again from the session on the next
+	// registration.
+	disposables.push({
+		dispose:
+			controller.onSessionEvent?.((messages, event) => {
+				const chatRef = event.payload.sessionId
+				if (!chatRef) {
+					return
+				}
+				const open = (controller.listOpenTasks?.() ?? []).some((tab) => tab.id === chatRef)
+				if (!open) {
+					mirror.forget(chatRef)
+					return
+				}
+				// observed whether or not the tunnel is online: an offline batch
+				// stays pending and is sent when the tunnel comes back
+				mirror.observe(chatRef, messages)
+			}) ?? (() => {}),
+	})
 
 	disposables.push({
 		dispose: () => {

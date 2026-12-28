@@ -67,9 +67,28 @@ export type TunnelClientMessage =
 	| { type: "hello"; machine_id: string; label: string; platform?: string; version?: string }
 	| { type: "ping"; n: number }
 	| { type: "pong"; n?: number }
+	| { type: "mirror"; chat_ref: string; messages: MirroredMessage[] }
 
 /** Frames the platform sends on the tunnel. */
 export type TunnelServerMessage =
 	| { type: "welcome"; heartbeat_s: number; machine_id: string }
 	| { type: "pong"; n?: number }
-	| { type: "error"; error: string }
+	| { type: "mirrored"; chat_ref: string; up_to_seq: number; stored: number }
+	| { type: "error"; error: string; detail?: string }
+
+/** The roles a mirrored transcript row can carry. */
+export type MirrorRole = "user" | "assistant" | "tool" | "system"
+
+/** One message of the transcript mirror (P1b): the sequence number is the extension's, in transcript order. */
+export interface MirroredMessage {
+	seq: number
+	role: MirrorRole
+	content: string
+	truncated?: boolean
+}
+
+/** A mirrored message is cut at 64 KiB of text; the platform's own check is the same number. */
+export const MIRROR_MAX_CHARS = 65536
+
+/** Messages per `mirror` frame: a batch stays well under the platform's frame limit. */
+export const MIRROR_BATCH = 10

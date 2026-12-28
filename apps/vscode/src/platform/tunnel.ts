@@ -56,6 +56,8 @@ export class CodeTunnel {
 	onStatus?: (status: TunnelStatus) => void
 	/** Fired when the platform closes with a 4xxx code: the credential will not work. */
 	onRefused?: (code: number, reason: string) => void
+	/** Fired for every frame the tunnel does not handle itself (`mirrored`, `error`): the transcript mirror's answers. */
+	onFrame?: (frame: Record<string, unknown>) => void
 
 	constructor(
 		private readonly baseUrl: string,
@@ -78,6 +80,15 @@ export class CodeTunnel {
 
 	getStatus(): TunnelStatus {
 		return this.status
+	}
+
+	/** Sends a frame on the open socket; false when the tunnel is not online (the caller retries when it is). */
+	sendFrame(frame: object): boolean {
+		if (this.status !== "online" || !this.socket) {
+			return false
+		}
+		this.send(this.socket, frame as TunnelClientMessage)
+		return true
 	}
 
 	/** Dials and keeps dialing until `stop()`. Idempotent. */
@@ -149,6 +160,8 @@ export class CodeTunnel {
 				this.startHeartbeat(socket, message.heartbeat_s)
 			} else if (message.type === "pong") {
 				this.clearPongTimer()
+			} else {
+				this.onFrame?.(message as unknown as Record<string, unknown>)
 			}
 		})
 
