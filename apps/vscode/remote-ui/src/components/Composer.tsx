@@ -61,7 +61,7 @@ export function Composer({
 			window.matchMedia("(pointer: coarse)").matches,
 		[],
 	)
-	const showsText = !plan || plan.kind === "text"
+	const showsText = !plan || plan.kind === "text" || plan.kind === "resume"
 	const isUploading = uploading > 0
 	const canSend = !busy && !isUploading && (text.trim().length > 0 || attachments.length > 0)
 
@@ -110,10 +110,12 @@ export function Composer({
 	const placeholder = plan
 		? plan.kind === "text"
 			? "Type your reply…"
-			: "Add an optional note, or use the buttons above…"
+			: plan.kind === "resume"
+				? "Type a message to continue the task…"
+				: "Add an optional note, or use the buttons above…"
 		: hasActiveTask
 			? running
-				? "Queue a follow-up message…"
+				? "Send a message to guide the answer in progress…"
 				: "Send another message to continue this task…"
 			: "Describe the task you want Clemlab Code to do…"
 
@@ -159,12 +161,29 @@ export function Composer({
 				setDragging(false)
 				void addFiles(files)
 			}}>
-			{plan && plan.kind !== "text" ? (
+			{plan && plan.kind === "resume" ? (
+				// A stopped task is resumable by typing: the composer stays, and sending
+				// a message continues the conversation with it (the local webview's
+				// paused row). The Resume button continues with no new instructions.
+				<div className="paused-bar" role="status">
+					<span className="paused-bar-label">
+						<span className="paused-bar-hint">Paused</span> — type below to continue
+					</span>
+					<button
+						className="foot-btn proceed"
+						disabled={busy}
+						onClick={() => answer("yesButtonClicked")}
+						title="Continue the interrupted turn"
+						type="button">
+						Resume
+					</button>
+				</div>
+			) : plan && plan.kind !== "text" ? (
 				<div className="ask-bar">
-					<span className="ask-bar-label">{plan.kind === "resume" ? "Task paused" : "Waiting for your approval"}</span>
+					<span className="ask-bar-label">Waiting for your approval</span>
 					<div className="ask-bar-actions">
 						<button className="danger" disabled={busy} onClick={() => answer("noButtonClicked")} type="button">
-							{plan.kind === "resume" ? "Cancel" : (plan.noLabel ?? "No")}
+							{plan.noLabel ?? "No"}
 						</button>
 						<button className="primary" disabled={busy} onClick={() => answer("yesButtonClicked")} type="button">
 							{plan.yesLabel ?? "Yes"}
@@ -284,11 +303,21 @@ export function Composer({
 							</button>
 						) : null}
 						{running ? (
-							<button className="stop-btn" disabled={busy} onClick={onStop} title="Stop the task" type="button">
+							<button
+								aria-label="Stop the task"
+								className="stop-btn"
+								disabled={busy}
+								onClick={onStop}
+								title="Stop the task"
+								type="button">
 								■
 							</button>
 						) : null}
-						{showsText ? (
+						{showsText && (!running || canSend) ? (
+							// One slot, like the local composer: while the agent works the round
+							// button is Stop, and Send only joins it when there is something to
+							// send — a touch keyboard has no Enter-to-send, so a follow-up typed
+							// mid-turn needs a button of its own.
 							<button
 								aria-label={plan ? "Reply" : "Send"}
 								className="send-btn"

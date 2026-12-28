@@ -1414,6 +1414,18 @@ function finalizeDanglingCompaction(
 }
 
 /**
+ * Mints the ts for a new compaction divider, first finalizing any divider a
+ * previous compaction left open. A "completed"/"skipped" notice can only take
+ * the newest open ts, so a second "started" notice without one would strand the
+ * first row as a spinner that never resolves — exactly what a compaction that
+ * re-triggers before its predecessor reported back leaves on screen.
+ */
+function beginCompaction(state: MessageTranslatorState, messages: ClineMessage[]): number {
+	finalizeDanglingCompaction(state, messages, "cancelled")
+	return state.beginCompaction()
+}
+
+/**
  * Renders a turn failure: an api_req_started carrying the error, so the
  * request row shows it via ErrorRow instead of a spinner, then
  * ask:"api_req_failed" as the last message, so the webview offers recovery
@@ -2040,7 +2052,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 				if (compaction) {
 					const ts =
 						compaction.status === "started"
-							? state.beginCompaction()
+							? beginCompaction(state, messages)
 							: (state.takeOpenCompactionTs() ?? state.nextTs())
 					messages.push(buildCompactionMessage(compaction, ts))
 					break

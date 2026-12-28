@@ -2323,6 +2323,43 @@ describe("translateSessionEvent — agent_event notice", () => {
 		expect(divider?.ts).toBe(started[0].ts)
 		expect(JSON.parse(divider?.text ?? "{}")).toMatchObject({ status: "cancelled" })
 	})
+
+	it("closes a still-open compaction divider when the next compaction starts", () => {
+		// A compaction that starts again before its predecessor reported a
+		// terminal state used to leave the first divider spinning forever: the
+		// "completed" notice can only take the newest open ts.
+		const state = new MessageTranslatorState()
+		const first = translateSessionEvent(
+			noticeEvent("auto-compacting", { kind: "auto_compaction", phase: "started" }),
+			state,
+		).messages
+
+		const second = translateSessionEvent(
+			noticeEvent("auto-compacting", { kind: "auto_compaction", phase: "started" }),
+			state,
+		).messages
+
+		// The orphaned divider is closed as cancelled, then the new one opens.
+		expect(second).toHaveLength(2)
+		expect(second[0].ts).toBe(first[0].ts)
+		expect(JSON.parse(second[0].text ?? "{}")).toMatchObject({ status: "cancelled" })
+		expect(second[1].say).toBe("compaction")
+		expect(second[1].ts).not.toBe(first[0].ts)
+		expect(JSON.parse(second[1].text ?? "{}")).toMatchObject({ status: "started", mode: "auto" })
+
+		const completed = translateSessionEvent(
+			noticeEvent("auto-compacted", {
+				kind: "auto_compaction",
+				phase: "completed",
+				tokensBefore: 100,
+				tokensAfter: 10,
+			}),
+			state,
+		).messages
+		expect(completed).toHaveLength(1)
+		expect(completed[0].ts).toBe(second[1].ts)
+		expect(JSON.parse(completed[0].text ?? "{}")).toMatchObject({ status: "completed" })
+	})
 })
 
 // ---------------------------------------------------------------------------

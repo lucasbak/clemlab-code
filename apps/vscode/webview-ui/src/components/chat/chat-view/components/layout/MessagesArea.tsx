@@ -190,10 +190,14 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		],
 	)
 
-	// Keep footer as a simple spacer. Thinking loading is rendered as an in-list row.
+	// The list footer is the transcript's bottom gutter: the composer sits directly
+	// under the scroll area, and the last row's own `--row-gap` padding alone left it
+	// almost touching the input box. Sized to the remote UI's transcript bottom
+	// padding (rows.css `--row-gap` + this) so both clients breathe the same way.
+	// Thinking loading is rendered as an in-list row.
 	const virtuosoComponents = useMemo(
 		() => ({
-			Footer: () => <div className="min-h-1" />,
+			Footer: () => <div className="min-h-5" />,
 		}),
 		[],
 	)

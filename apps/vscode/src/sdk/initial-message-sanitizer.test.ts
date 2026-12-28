@@ -246,4 +246,95 @@ describe("sanitizeInitialMessagesForSessionStart", () => {
 			content: "file contents",
 		})
 	})
+
+	describe("preserveShape", () => {
+		// SDK-persisted transcripts persist each parallel tool result as its own
+		// user message. Reshaping those healthy spans changes the transcript the
+		// compaction sidecar hashed, so the runtime drops its summary and
+		// re-compacts the whole conversation on every resume.
+		const parallelToolResults = [
+			{ role: "user", content: [{ type: "text", text: "list /usr" }] },
+			{
+				role: "assistant",
+				content: [
+					{ type: "text", text: "I'll list several directories." },
+					{ type: "tool_use", id: "toolu_A", name: "execute_command", input: { command: "ls /usr/bin" } },
+					{ type: "tool_use", id: "toolu_B", name: "execute_command", input: { command: "ls /usr/lib" } },
+				],
+			},
+			{ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_A", content: "bin contents" }] },
+			{ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_B", content: "lib contents" }] },
+			{ role: "assistant", content: [{ type: "text", text: "Here are the results." }] },
+		]
+
+		it("leaves a healthy multi-message tool_result span byte-identical", () => {
+			const result = sanitizeInitialMessagesForSessionStart(parallelToolResults, { preserveShape: true })
+			expect(result).toBe(parallelToolResults)
+		})
+
+		it("still consolidates healthy spans without preserveShape", () => {
+			const result = sanitizeInitialMessagesForSessionStart(parallelToolResults)
+			expect(result).toHaveLength(4)
+		})
+
+		it("does not reorder healthy blocks or backfill names", () => {
+			const input = [
+				{
+					role: "assistant",
+					content: [
+						{ type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } },
+						{ type: "tool_use", id: "toolu_2", name: "read_file", input: { path: "b.ts" } },
+					],
+				},
+				{
+					role: "user",
+					content: [
+						{ type: "tool_result", tool_use_id: "toolu_2", content: "b" },
+						{ type: "text", text: "keep me" },
+						{ type: "tool_result", tool_use_id: "toolu_1", content: "a" },
+					],
+				},
+			]
+
+			const result = sanitizeInitialMessagesForSessionStart(input, { preserveShape: true })
+			expect(result).toBe(input)
+		})
+
+		it("still repairs a span with a missing tool_result", () => {
+			const input = [
+				{
+					role: "assistant",
+					content: [
+						{ type: "tool_use", id: "toolu_A", name: "execute_command", input: { command: "ls" } },
+						{ type: "tool_use", id: "toolu_B", name: "execute_command", input: { command: "pwd" } },
+					],
+				},
+				{ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_A", content: "bin" }] },
+			]
+
+			const result = sanitizeInitialMessagesForSessionStart(input, { preserveShape: true })
+			expect(result).not.toBe(input)
+			const content = (result[1] as { content: Array<Record<string, unknown>> }).content
+			expect(content).toHaveLength(2)
+			expect(content[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_A", content: "bin" })
+			expect(content[1]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_B", name: "execute_command" })
+		})
+
+		it("still inserts a synthetic tool_result message when none follows", () => {
+			const input = [
+				{
+					role: "assistant",
+					content: [{ type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } }],
+				},
+				{ role: "assistant", content: [{ type: "text", text: "extra" }] },
+			]
+
+			const result = sanitizeInitialMessagesForSessionStart(input, { preserveShape: true })
+			expect(result).toHaveLength(3)
+			expect(result[1]).toMatchObject({
+				role: "user",
+				content: [{ type: "tool_result", tool_use_id: "toolu_1", name: "read_file" }],
+			})
+		})
+	})
 })

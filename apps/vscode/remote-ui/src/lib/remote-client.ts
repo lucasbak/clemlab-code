@@ -59,7 +59,8 @@ export class RemoteClient {
 	private streams = new Map<string, StreamHandlers>()
 	private pingTimer?: ReturnType<typeof setInterval>
 	private closedByUs = false
-	private lastPongAt = 0
+	/** When the oldest unanswered `ping` was sent; 0 when none is outstanding. */
+	private pingSentAt = 0
 	private readonly pingIntervalMs: number
 	private readonly pongTimeoutMs: number
 
@@ -112,7 +113,7 @@ export class RemoteClient {
 					return
 				}
 				if (message.type === "welcome") {
-					this.lastPongAt = Date.now()
+					this.pingSentAt = 0
 					this.startPing(socket)
 					finish(() =>
 						resolve({
@@ -126,7 +127,7 @@ export class RemoteClient {
 					return
 				}
 				if (message.type === "pong") {
-					this.lastPongAt = Date.now()
+					this.pingSentAt = 0
 					return
 				}
 				if (message.type === "error") {
@@ -280,17 +281,27 @@ export class RemoteClient {
 
 	private startPing(socket: SocketLike): void {
 		this.stopPing()
+		this.pingSentAt = 0
 		this.pingTimer = setInterval(() => {
 			if (socket.readyState !== SOCKET_OPEN) {
 				return
 			}
-			if (Date.now() - this.lastPongAt > this.pongTimeoutMs) {
-				// The bridge answers every `ping` with `pong`; silence means the socket
-				// is half-open (iOS backgrounded the tab, network changed, ...). Report
-				// it as a close so the app reconnects instead of waiting forever.
-				this.dropSocket(socket, { code: HEARTBEAT_TIMEOUT_CODE, reason: "heartbeat timeout" })
+			const now = Date.now()
+			if (this.pingSentAt > 0) {
+				// A ping is already in flight: only silence past the timeout means the
+				// socket is half-open (iOS backgrounded the tab, network changed, ...).
+				// Report it as a close so the app reconnects instead of waiting forever.
+				if (now - this.pingSentAt > this.pongTimeoutMs) {
+					this.dropSocket(socket, { code: HEARTBEAT_TIMEOUT_CODE, reason: "heartbeat timeout" })
+				}
 				return
 			}
+			// Ping first and judge on the ANSWER: a tab that was suspended (iOS
+			// freezes timers) wakes with its last pong older than any timeout, and
+			// dropping the socket on that alone tore down a healthy connection every
+			// time the phone came back. Now the wake-up sends a ping and only a ping
+			// that stays unanswered for `pongTimeoutMs` is a dead socket.
+			this.pingSentAt = now
 			socket.send(JSON.stringify({ type: "ping" }))
 		}, this.pingIntervalMs)
 	}

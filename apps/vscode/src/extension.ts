@@ -14,6 +14,7 @@ import { sendSettingsButtonClickedEvent } from "./core/controller/ui/subscribeTo
 import { sendWorktreesButtonClickedEvent } from "./core/controller/ui/subscribeToWorktreesButtonClicked"
 import { WebviewProvider } from "./core/webview"
 import { createClineAPI } from "./exports"
+import { registerPlatformCode } from "./platform"
 import { registerRemoteControl, shutdownRemoteControl } from "./remote"
 import "./utils/path" // necessary to have access to String.prototype.toPosix
 import path from "node:path"
@@ -158,6 +159,11 @@ export async function activate(context: vscode.ExtensionContext) {
 	// Clemlab Code: opt-in remote control bridge. Off by default — nothing listens
 	// until the user runs "Clemlab Code: Remote: Arm Remote Control".
 	context.subscriptions.push(...registerRemoteControl(context, webview.controller))
+
+	// Clemlab Code on the platform: the outbound tunnel (this machine live on the
+	// platform) and the registry of the conversations the extension hosts. Off
+	// until a platform URL and token are configured.
+	context.subscriptions.push(...registerPlatformCode(context, webview.controller))
 
 	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(DIFF_VIEW_URI_SCHEME, diffContentProvider))
 

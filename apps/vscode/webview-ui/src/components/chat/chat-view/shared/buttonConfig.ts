@@ -431,3 +431,31 @@ export function isOptionsAskActive(
 	}
 	return isLast && lastModifiedMessage?.ask === message.ask
 }
+
+/**
+ * Whether `message` is the ask the extension is blocked on, so its row can
+ * offer its controls (option buttons, Approve/Reject, Resume…). The remote UI
+ * asks the same question of its transcript (findPendingAsk in
+ * remote-ui/src/lib/conversation.ts): the row the host's TurnState anchors
+ * while it waits for the user, otherwise a non-partial ask at the tail.
+ *
+ * Without this every question rendered its option buttons disabled — the
+ * options could only be tapped from the paired remote UI.
+ */
+export function isPendingAsk(
+	message: ClineMessage,
+	turnState: TurnState | undefined,
+	isLast: boolean,
+	lastModifiedMessage: ClineMessage | undefined,
+): boolean {
+	if (message.type !== "ask") {
+		return false
+	}
+	if (
+		turnState &&
+		(turnState.phase === "awaiting_approval" || turnState.phase === "awaiting_followup" || turnState.phase === "error")
+	) {
+		return turnState.anchorTs !== undefined && turnState.anchorTs === message.ts
+	}
+	return isLast && message.partial !== true && lastModifiedMessage?.ts === message.ts
+}
