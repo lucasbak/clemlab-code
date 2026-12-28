@@ -1,6 +1,6 @@
 import crypto from "node:crypto"
 
-/** The token key in the editor's secret storage; the ADR-0035 sign-in flow will write the same entry. */
+/** The token key in the editor's secret storage; the ADR-0035 sign-in writes it and Disconnect clears it. */
 export const TOKEN_SECRET = "clemlab.platform.token"
 const MACHINE_ID_KEY = "clemlab.platform.machineId"
 

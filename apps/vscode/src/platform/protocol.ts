@@ -16,6 +16,13 @@
 export const CODE_SESSIONS_PATH = "/code/v1/sessions"
 export const CODE_TUNNEL_PATH = "/code/v1/tunnel"
 
+/** The platform sign-in (ADR-0035): the dashboard's consent page and its code exchange. */
+export const OAUTH_AUTHORIZE_PATH = "/oauth/authorize"
+export const OAUTH_TOKEN_PATH = "/oauth/token"
+
+/** The scope the session routes and the tunnel require on the personal access token. */
+export const CODE_SCOPE = "code:use"
+
 /** The client id the platform's registry knows the extension by (ADR-0027 D7, ADR-0035). */
 export const CODE_CLIENT_ID = "clemlab-code"
 

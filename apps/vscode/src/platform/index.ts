@@ -7,8 +7,10 @@ import { ExtensionRegistryInfo } from "@/registry"
 import type { OpenTaskTab } from "@/shared/ExtensionMessage"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
-import type { CodeSessionRegistration } from "./protocol"
+import { openExternal } from "@/utils/env"
+import { CODE_SCOPE, type CodeSessionRegistration } from "./protocol"
 import { CodeSessionClient, PlatformRefused } from "./sessions"
+import { SignInRefused, signIn } from "./signin"
 import { nodeSocket } from "./socket"
 import { PlatformStore } from "./store"
 import { CodeTunnel, type TunnelStatus } from "./tunnel"
@@ -37,10 +39,10 @@ function message(error: unknown): string {
  * conversations the extension hosts.
  *
  * Off until the platform URL is configured (`clemlab-code.platform.url`) and a
- * personal access token is stored (`clemlab.platform.token`, set by "Clemlab
- * Code: Platform: Connect" — the sign-in flow of ADR-0035 will write the same
- * secret). The agent loop and its tools stay on this machine; the platform holds
- * the registry and, from P1b, a mirror of the transcript.
+ * personal access token is stored (`clemlab.platform.token`, written by the
+ * ADR-0035 sign-in behind "Clemlab Code: Platform: Connect"). The agent loop and
+ * its tools stay on this machine; the platform holds the registry and, from P1b,
+ * a mirror of the transcript.
  */
 export function registerPlatformCode(context: vscode.ExtensionContext, controller: Controller): vscode.Disposable[] {
 	const disposables: vscode.Disposable[] = []
@@ -167,29 +169,47 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 		tunnel.onRefused = (code, reason) => {
 			lastError = `refused by the platform (${code}${reason ? `: ${reason}` : ""})`
 			Logger.warn(`[Platform] tunnel ${lastError}`)
+			if (code === 4401) {
+				// the platform does not know this token any more: drop it so that
+				// the next Connect signs in again instead of dialing with it
+				void store.clearToken()
+				notify('The platform refused the stored token. Run "Clemlab Code: Platform: Connect" to sign in again.')
+			} else {
+				notify(
+					`The platform refused this machine (${code}${reason ? `: ${reason}` : ""}). Run "Clemlab Code: Platform: Connect" to sign in again.`,
+				)
+			}
 		}
 		tunnel.start()
 		return true
 	}
 
-	async function promptForToken(): Promise<boolean> {
-		// The host bridge's showInputBox cannot mask what the user types (the proto
-		// carries no password flag) and a personal access token must not be echoed on
-		// screen, so this one prompt uses the editor API directly. The ADR-0035
-		// sign-in flow replaces it, and the bridge gains a password field if not.
-		// biome-ignore lint/plugin: masked input is not available through the host bridge yet
-		const answer = await vscode.window.showInputBox({
-			title: "Clemlab Code: Platform token",
-			prompt: "Personal access token with the code:use scope (dashboard → Access → Create token)",
-			password: true,
-			ignoreFocusOut: true,
-			validateInput: (value) => (value.trim() ? undefined : "A token is required."),
-		})
-		if (!answer) {
+	/**
+	 * The ADR-0035 sign-in: the browser opens the platform's own page, the code
+	 * comes back to a loopback listener, and the exchange yields the personal
+	 * access token this feature stores. The gateway key in the same answer is for
+	 * the model calls, which are not this feature's: it is not kept here.
+	 */
+	async function signInAndStore(baseUrl: string): Promise<boolean> {
+		try {
+			const signed = await signIn(baseUrl, {
+				openUrl: (url) => openExternal(url),
+				clientVersion: ExtensionRegistryInfo.version,
+			})
+			await store.setToken(signed.token)
+			Logger.info(
+				`[Platform] signed in${signed.principal?.name ? ` as ${signed.principal.name}` : ""}; scopes: ${signed.scopes.join(", ") || "(none)"}`,
+			)
+			if (!signed.scopes.includes(CODE_SCOPE)) {
+				notify(`The platform did not grant the ${CODE_SCOPE} scope to this sign-in: the tunnel will be refused.`)
+			}
+			return true
+		} catch (error) {
+			lastError = `sign-in ${message(error)}`
+			const cancelled = error instanceof SignInRefused && error.reason === "access_denied"
+			notify(`Clemlab Code sign-in did not complete: ${cancelled ? "it was cancelled in the browser" : message(error)}`)
 			return false
 		}
-		await store.setToken(answer.trim())
-		return true
 	}
 
 	async function promptForUrl(): Promise<boolean> {
@@ -220,13 +240,17 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 			if (!readBaseUrl() && !(await promptForUrl())) {
 				return
 			}
-			if (!(await store.token()) && !(await promptForToken())) {
-				return
+			const baseUrl = readBaseUrl()
+			if (!(await store.token())) {
+				notify(`Opening the browser to sign in to ${baseUrl}.`)
+				if (!(await signInAndStore(baseUrl))) {
+					return
+				}
 			}
 			const started = await connect()
 			notify(
 				started
-					? `Clemlab Code is connecting to ${readBaseUrl()}.`
+					? `Clemlab Code is connecting to ${baseUrl}.`
 					: "Clemlab Code needs a platform URL and a token to connect.",
 			)
 		}),
