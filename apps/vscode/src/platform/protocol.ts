@@ -1,0 +1,68 @@
+/**
+ * Wire contract of the platform's Clemlab Code sessions (P1a).
+ *
+ * The extension dials out to the platform: `POST /code/v1/sessions` registers a
+ * conversation the extension hosts, `GET /code/v1/sessions` lists the caller's
+ * own, and `WS /code/v1/tunnel` is the machine's single connection. Every call
+ * carries the personal access token from the platform sign-in (ADR-0035) as
+ * `Authorization: Bearer …`; the platform checks the `code:use` scope and that
+ * `clemlab-code` is an approved, enabled IDE client.
+ *
+ * The loop and its tools stay on the workstation (executor `local`): the
+ * platform holds the registry and, from P1b, the transcript mirror.
+ */
+
+/** Paths on the platform origin. */
+export const CODE_SESSIONS_PATH = "/code/v1/sessions"
+export const CODE_TUNNEL_PATH = "/code/v1/tunnel"
+
+/** The client id the platform's registry knows the extension by (ADR-0027 D7, ADR-0035). */
+export const CODE_CLIENT_ID = "clemlab-code"
+
+export type CodeSessionStatus = "open" | "closed"
+export type CodeExecutor = "local" | "hosted"
+
+/** Body of `POST /code/v1/sessions`: the conversation as the extension sees it now. */
+export interface CodeSessionRegistration {
+	/** The task id the conversation is addressed by (its chat reference on the platform). */
+	chat_ref: string
+	machine_id: string
+	machine_label: string
+	workspace: string
+	title: string
+	status: CodeSessionStatus
+	executor?: CodeExecutor
+	message_count?: number
+}
+
+/** A session as the platform answers it. */
+export interface CodeSession {
+	id: string
+	conversation_id: string
+	chat_ref: string
+	machine_id: string
+	machine_label: string
+	workspace: string
+	title: string
+	status: CodeSessionStatus
+	executor: CodeExecutor
+	message_count: number
+	mirror_seq: number
+	mirrored_at: string | null
+	last_seen_at: string
+	created_at: string
+	/** True when the machine holding the session has a tunnel open right now. */
+	live: boolean
+}
+
+/** Frames the extension sends on the tunnel. */
+export type TunnelClientMessage =
+	| { type: "hello"; machine_id: string; label: string; platform?: string; version?: string }
+	| { type: "ping"; n: number }
+	| { type: "pong"; n?: number }
+
+/** Frames the platform sends on the tunnel. */
+export type TunnelServerMessage =
+	| { type: "welcome"; heartbeat_s: number; machine_id: string }
+	| { type: "pong"; n?: number }
+	| { type: "error"; error: string }

@@ -156,6 +156,23 @@
 				"category": "Clemlab Code"
 			},
 			{
+				"command": "clemlab-code.platform.connect",
+				"title": "Platform: Connect",
+				"category": "Clemlab Code",
+				"icon": "$(cloud-upload)"
+			},
+			{
+				"command": "clemlab-code.platform.disconnect",
+				"title": "Platform: Disconnect",
+				"category": "Clemlab Code",
+				"icon": "$(debug-disconnect)"
+			},
+			{
+				"command": "clemlab-code.platform.status",
+				"title": "Platform: Show Status",
+				"category": "Clemlab Code"
+			},
+			{
 				"command": "clemlab-code.plusButtonClicked",
 				"title": "New Task",
 				"icon": "$(add)"
@@ -413,6 +430,11 @@
 					"type": "boolean",
 					"default": true,
 					"description": "Send a Web Push notification to paired devices when the agent needs approval or an answer."
+				},
+				"clemlab-code.platform.url": {
+					"type": "string",
+					"default": "",
+					"description": "Origin of the Clemlab platform this editor connects to, e.g. https://builder22.clemlab.internal. Leave empty to keep the editor offline: nothing is dialed and no session is registered."
 				}
 			}
 		}
