@@ -50,6 +50,7 @@ import { HostProvider } from "@/hosts/host-provider"
 import { VscodeTerminalManager } from "@/hosts/vscode/terminal/VscodeTerminalManager"
 import { ExtensionRegistryInfo } from "@/registry"
 import { ensureRemoteControlArmed, releaseRemoteControlArm } from "@/remote/exposure"
+import { isRemoteViewId } from "@/remote/view"
 import { OcaAuthService } from "@/services/auth/oca/OcaAuthService"
 import { UrlContentFetcher } from "@/services/browser/UrlContentFetcher"
 import { ClineError } from "@/services/error/ClineError"
@@ -203,6 +204,10 @@ interface StartRetry {
 
 /** How many shared conversations are remembered across reloads. */
 const MAX_REMEMBERED_SHARED_TASKS = 50
+// Conversations reopened after a window reload. A window closed with a dozen
+// tabs should not open a session (and read its transcript) for every one of them
+// on every activation, so the newest few come back and the rest stay in history.
+const MAX_RESTORED_OPEN_TASKS = 3
 
 export class Controller {
 	// Per-session conversation state, keyed by session id. The task view shows
@@ -215,6 +220,14 @@ export class Controller {
 	// runRemoteOriginatedTask). A task started while it is > 0 is shared with
 	// remote devices from the start.
 	private remoteOriginatedTasks = 0
+	// True once this window has reopened the conversations it inherited from the
+	// previous one (see restoreOpenTabs).
+	private openTabsRestored = false
+	// True while that reopen is in flight: state pushes must not remember the
+	// half-restored tab list over the record they are reading.
+	private restoringOpenTabs = false
+	// This window's workspace identity, for the tabs it remembers (see openTabsWorkspaceKey).
+	private openTabsWorkspace?: string
 	private readonly messageMinter: MessageIdMinter
 	private readonly idleTranslator: MessageTranslatorState
 	private readonly idleTurnState: TurnStateTracker
@@ -224,7 +237,9 @@ export class Controller {
 	 * view with its own conversation, bound for the duration of each of its calls
 	 * by `runInView`.
 	 */
-	private readonly viewContext = new AsyncLocalStorage<{ viewId: string }>()
+	// `undefined` is the default view: the store is cleared explicitly when work
+	// that outlives a panel's request runs on the host's behalf (runInDefaultView).
+	private readonly viewContext = new AsyncLocalStorage<{ viewId: string } | undefined>()
 	private readonly viewTaskIds = new Map<string, string>()
 	// Configured agent files (`subagent_<name>` tools) read for the current
 	// workspace root, so a subagent run can be labelled with its pinned model.
@@ -304,8 +319,9 @@ export class Controller {
 		if (!task) {
 			// A conversation whose session is still live keeps its runtime: it is a
 			// background tab that keeps streaming while the view shows the new-task
-			// screen. Only a task with nothing running behind it is disposed.
-			if (previous && !this.sessions.getSession?.(previous.taskId)) {
+			// screen. So does one an editor tab still shows. Only a task with
+			// nothing behind it is disposed.
+			if (previous && !this.sessions.getSession?.(previous.taskId) && !this.isShownInAnyView(previous.taskId)) {
 				this.disposeRuntime(previous)
 			}
 			if (conversationChanged) {
@@ -326,10 +342,16 @@ export class Controller {
 			// phase as the newest so the client adopts it.
 			this.turnStateTracker.touch()
 		}
-		if (previous && previous !== task && !this.sessions.getSession?.(previous.taskId)) {
+		if (
+			previous &&
+			previous !== task &&
+			!this.sessions.getSession?.(previous.taskId) &&
+			!this.isShownInAnyView(previous.taskId)
+		) {
 			// The view moved on from a task whose session is gone (history open,
 			// rebuild, edited message, checkpoint restore): drop its runtime. A
-			// still-live session keeps its runtime so the tab streams in the background.
+			// still-live session keeps its runtime so the tab streams in the
+			// background, and so does a conversation an editor tab is showing.
 			this.disposeRuntime(previous)
 		}
 	}
@@ -351,6 +373,28 @@ export class Controller {
 	 */
 	runInView<T>(viewId: string | undefined, fn: () => T): T {
 		return viewId ? this.viewContext.run({ viewId }, fn) : fn()
+	}
+
+	/**
+	 * Runs `fn` in the default view — the host's focused task — whatever view the
+	 * caller is bound to.
+	 *
+	 * `runInView` binds the view for the duration of a request, and Node's async
+	 * context carries that binding into every timer and promise the request
+	 * creates: the debounced state flush, and the session callbacks a panel's
+	 * send registers. Those outlive the request and must not keep acting as the
+	 * panel — a flush built under a panel's view would hand the panel's
+	 * conversation to the sidebar as its own, and a session's turn callbacks
+	 * would resolve `this.task` against whatever that panel happens to show by
+	 * then. Work that outlives the request runs here instead, exactly as it does
+	 * for a session the sidebar started.
+	 */
+	runInDefaultView<T>(fn: () => T): T {
+		// `viewContext` is absent on prototype-based test doubles, which have no views.
+		if (!this.viewContext) {
+			return fn()
+		}
+		return this.viewContext.run(undefined, fn)
 	}
 
 	/** The id of the view the current call belongs to, or undefined for the default view. */
@@ -382,9 +426,10 @@ export class Controller {
 				this.viewTaskIds.delete(viewId)
 				if (previousTaskId !== this.focusedTask?.taskId) {
 					// The panel's tab is closed; its runtime goes with it unless the
-					// host (or another view) still shows that conversation.
+					// host (or another view) still shows that conversation, or a
+					// session is still running behind it.
 					const runtime = this.runtimeFor(previousTaskId)
-					if (runtime) {
+					if (runtime && !this.isShownInAnyView(previousTaskId) && !this.sessions.getSession?.(previousTaskId)) {
 						this.disposeRuntime(runtime.task)
 					}
 				}
@@ -397,7 +442,75 @@ export class Controller {
 		if (conversationChanged) {
 			this.messageMinter.bumpEpoch()
 			this.runtimeFor(task.taskId)?.turnState.touch()
+			if (previousTaskId) {
+				// The conversation the tab moved on from: drop its runtime unless
+				// the host, another tab, or a live session still needs it. A
+				// conversation opened from history has no session behind it, so
+				// without this its transcript would stay in memory for good.
+				const previous = this.runtimeFor(previousTaskId)
+				if (previous && !this.isShownInAnyView(previousTaskId) && !this.sessions.getSession?.(previousTaskId)) {
+					this.disposeRuntime(previous.task)
+				}
+			}
 		}
+	}
+
+	/**
+	 * Whether a conversation is on screen in some view: the host's task view (the
+	 * sidebar, what paired remote devices mirror) or an editor tab. A runtime is
+	 * only dropped when no view shows its conversation any more and no session is
+	 * running behind it.
+	 */
+	isShownInAnyView(taskId: string | undefined): boolean {
+		if (!taskId) {
+			return false
+		}
+		if (this.focusedTask?.taskId === taskId) {
+			return true
+		}
+		for (const boundTaskId of this.viewTaskIds?.values() ?? []) {
+			if (boundTaskId === taskId) {
+				return true
+			}
+		}
+		return false
+	}
+
+	/**
+	 * Lets go of a view that is going away (its editor tab closed): the
+	 * conversation stops streaming into it, and its runtime is dropped unless the
+	 * host, another view, or a live session still needs it.
+	 */
+	releaseView(viewId: string): void {
+		this.setViewTask(viewId, undefined)
+	}
+
+	/**
+	 * Points the host's task view — the sidebar, and every paired remote device
+	 * that has not chosen a conversation of its own — at a conversation that is
+	 * already open in an editor tab, without re-reading its transcript from
+	 * history. The conversation the view leaves keeps its runtime: the tab that
+	 * shows it is still on screen.
+	 *
+	 * The session focus and the settings overlay move with it, exactly as they
+	 * do for a tab the user picked in the sidebar (see focusTask): the sidebar's
+	 * model, mode and composer read the conversation they act on, so a
+	 * conversation focused here would otherwise be sent with the model of the
+	 * one the view left.
+	 */
+	async followConversation(taskId: string): Promise<void> {
+		const runtime = this.runtimeFor(taskId)
+		if (!runtime || this.focusedTask?.taskId === taskId) {
+			return
+		}
+		this.sessions.focusSession?.(taskId)
+		this.task = runtime.task
+		try {
+			await this.stateManager.focusTask?.(taskId)
+		} catch (error) {
+			Logger.debug(`[SdkController] followConversation: could not focus task settings: ${error}`)
+		}
+		await this.postStateToWebview()
 	}
 
 	/** The runtime that owns `sessionId`'s transcript — focused or background. */
@@ -716,12 +829,18 @@ export class Controller {
 			// The SDK's built-in reader resolves relative paths against the extension
 			// host's process.cwd() (usually "/"); resolve them against the workspace instead.
 			readFileExecutor: createWorkspaceFileReadExecutor(() => this.getWorkspaceRoot()),
+			// The callbacks below are invoked by the session host — possibly long
+			// after the request that started the session returned, and from that
+			// request's async context. A session a panel started must not keep
+			// resolving the host through that panel's view (see runInDefaultView).
 			onSessionEvent: (event) => {
-				this.sessionEvents.handleSessionEvent(event).catch((err) => {
-					Logger.error("[SdkController] Failed to handle session event:", err)
+				this.runInDefaultView(() => {
+					this.sessionEvents.handleSessionEvent(event).catch((err) => {
+						Logger.error("[SdkController] Failed to handle session event:", err)
+					})
 				})
 			},
-			onDidBecomeIdle: () => this.handleSessionBecameIdle(),
+			onDidBecomeIdle: () => this.runInDefaultView(() => this.handleSessionBecameIdle()),
 			// The session a call acts on is the one the calling view shows: the host's
 			// focused session for the default view (sidebar, remote devices), the
 			// panel's own conversation for an editor-tab view.
@@ -751,70 +870,73 @@ export class Controller {
 			// runs at send time, long after construction completes.
 			consumeModeSwitchNotice: (sessionId) => this.mode.consumeModeSwitchNotice(sessionId),
 			onSendComplete: async () => {
-				// Normal flows close their diff sessions inline; anything left here is orphaned.
-				void this.diffEdits.discardAllPreviews("turn complete")
+				await this.runInDefaultView(async () => {
+					// Normal flows close their diff sessions inline; anything left here is orphaned.
+					void this.diffEdits.discardAllPreviews("turn complete")
 
-				this.postStateToWebview().catch((err) => {
-					Logger.error("[SdkController] Failed to post state after turn:", err)
+					this.postStateToWebview().catch((err) => {
+						Logger.error("[SdkController] Failed to post state after turn:", err)
+					})
 				})
 			},
-			onSendError: async (error, sessionId) => {
-				// A turn failed — the UI shows error recovery (Retry / Sign In / Add Credits).
-				void this.diffEdits.discardAllPreviews("turn error")
-				// The failing session's own runtime: a background tab's error must not
-				// overwrite the focused tab's turn phase or transcript.
-				const runtime = this.runtimeFor(sessionId)
-				const messages = runtime?.messages ?? this.messages
-				;(runtime?.turnState ?? this.turnStateTracker).set("error")
-				const errorMessage = error instanceof Error ? error.message : String(error)
-				const providerId = this.getSessionProviderId(sessionId) ?? this.getActiveProviderId()
-				const isClineAuthError =
-					isClineManagedProvider(providerId) &&
-					(errorMessage.includes(CLINE_ACCOUNT_AUTH_ERROR_MESSAGE) ||
-						errorMessage.toLowerCase().includes("missing api key") ||
-						errorMessage.toLowerCase().includes("unauthorized"))
+			onSendError: async (error, sessionId) =>
+				this.runInDefaultView(async () => {
+					// A turn failed — the UI shows error recovery (Retry / Sign In / Add Credits).
+					void this.diffEdits.discardAllPreviews("turn error")
+					// The failing session's own runtime: a background tab's error must not
+					// overwrite the focused tab's turn phase or transcript.
+					const runtime = this.runtimeFor(sessionId)
+					const messages = runtime?.messages ?? this.messages
+					;(runtime?.turnState ?? this.turnStateTracker).set("error")
+					const errorMessage = error instanceof Error ? error.message : String(error)
+					const providerId = this.getSessionProviderId(sessionId) ?? this.getActiveProviderId()
+					const isClineAuthError =
+						isClineManagedProvider(providerId) &&
+						(errorMessage.includes(CLINE_ACCOUNT_AUTH_ERROR_MESSAGE) ||
+							errorMessage.toLowerCase().includes("missing api key") ||
+							errorMessage.toLowerCase().includes("unauthorized"))
 
-				if (isClineAuthError) {
-					this.captureProviderFailure({
-						sessionId,
-						error,
-						providerId,
-						errorType: PROVIDER_FAILURE_ERROR_TYPE.AUTH,
-						failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
-					})
-					this.emitClineAuthError()
-				} else if (isClineManagedProvider(providerId) && this.isClineBalanceError(errorMessage)) {
-					this.captureProviderFailure({
-						sessionId,
-						error,
-						providerId,
-						errorType: PROVIDER_FAILURE_ERROR_TYPE.BALANCE,
-						failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
-					})
-					this.emitClineBalanceError(errorMessage)
-				} else {
-					this.captureProviderFailure({
-						sessionId,
-						error,
-						providerId,
-						errorType: PROVIDER_FAILURE_ERROR_TYPE.SEND_ERROR,
-						failurePhase: PROVIDER_FAILURE_PHASE.STREAMING,
-					})
-					messages.emitSessionEvents(
-						[
-							{
-								ts: nextTranscriptTs(messages),
-								type: "say",
-								say: "error",
-								text: `Agent error: ${errorMessage}`,
-								partial: false,
-							},
-						],
-						{ type: "status", payload: { sessionId, status: "error" } },
-					)
-				}
-				this.postStateToWebview().catch(() => {})
-			},
+					if (isClineAuthError) {
+						this.captureProviderFailure({
+							sessionId,
+							error,
+							providerId,
+							errorType: PROVIDER_FAILURE_ERROR_TYPE.AUTH,
+							failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
+						})
+						this.emitClineAuthError()
+					} else if (isClineManagedProvider(providerId) && this.isClineBalanceError(errorMessage)) {
+						this.captureProviderFailure({
+							sessionId,
+							error,
+							providerId,
+							errorType: PROVIDER_FAILURE_ERROR_TYPE.BALANCE,
+							failurePhase: PROVIDER_FAILURE_PHASE.PREFLIGHT,
+						})
+						this.emitClineBalanceError(errorMessage)
+					} else {
+						this.captureProviderFailure({
+							sessionId,
+							error,
+							providerId,
+							errorType: PROVIDER_FAILURE_ERROR_TYPE.SEND_ERROR,
+							failurePhase: PROVIDER_FAILURE_PHASE.STREAMING,
+						})
+						messages.emitSessionEvents(
+							[
+								{
+									ts: nextTranscriptTs(messages),
+									type: "say",
+									say: "error",
+									text: `Agent error: ${errorMessage}`,
+									partial: false,
+								},
+							],
+							{ type: "status", payload: { sessionId, status: "error" } },
+						)
+					}
+					this.postStateToWebview().catch(() => {})
+				}),
 		})
 		this.sessionRebuilds = new SdkSessionRebuildScheduler({ sessions: this.sessions })
 		this.taskHistory = new SdkTaskHistory({
@@ -2597,10 +2719,17 @@ export class Controller {
 	 * opened, focused one included. A session whose approval or ask_question is
 	 * waiting needs input; a running one is streaming; the rest are idle but
 	 * still open and still resumable.
+	 *
+	 * The conversation the task view shows counts as an open conversation even
+	 * when it has no live session yet — opened from history, or restored after a
+	 * window reload (see restoreOpenTabs). Without it the task view would show a
+	 * conversation that has no tab, no remote-control switch to flip (the chip
+	 * needs the focused tab), and no way to share it with paired devices until
+	 * the user sent a prompt to start a session.
 	 */
 	listOpenTasks(): OpenTaskTab[] {
 		// `listSessions` is absent on single-session test doubles; report no tabs there.
-		return (this.sessions.listSessions?.() ?? []).map((session) => {
+		const tabs: OpenTaskTab[] = (this.sessions.listSessions?.() ?? []).map((session) => {
 			const runtime = this.runtimeFor(session.sessionId)
 			const task = runtime?.task ?? (this.focusedTask?.taskId === session.sessionId ? this.focusedTask : undefined)
 			const status: OpenTaskTab["status"] = runtime?.interactions.hasPendingInteraction()
@@ -2616,6 +2745,17 @@ export class Controller {
 				remote: runtime?.remoteControlEnabled === true,
 			}
 		})
+		const shown = this.taskForView()
+		if (shown && !tabs.some((tab) => tab.id === shown.taskId)) {
+			tabs.push({
+				id: shown.taskId,
+				title: this.taskTitleFor(shown),
+				status: "idle",
+				focused: true,
+				remote: this.runtimeFor(shown.taskId)?.remoteControlEnabled === true,
+			})
+		}
+		return tabs
 	}
 
 	/**
@@ -2708,11 +2848,21 @@ export class Controller {
 			// session is gone (the setter keeps a still-live session's runtime).
 			this.task = undefined
 		}
+		// An editor tab showing this conversation goes back to its welcome screen:
+		// the conversation is closed, not just hidden.
+		for (const [viewId, boundTaskId] of [...(this.viewTaskIds ?? [])]) {
+			if (boundTaskId === taskId) {
+				this.viewTaskIds.delete(viewId)
+			}
+		}
 		await this.sessions.endSession(taskId, "closeTask")
 		// Nothing streams into a closed tab: drop its runtime now the session ended.
 		if (runtime && this.runtimeFor(taskId) === runtime) {
 			this.disposeRuntime(runtime.task)
 		}
+		// A paired device looking at this conversation moves to one it may still
+		// see rather than to a blank screen.
+		this.rebindRemoteViews()
 		if (wasFocused) {
 			const next = this.sessions.listSessions()[0]
 			if (next) {
@@ -2735,6 +2885,244 @@ export class Controller {
 		)
 		const firstLine = prompt?.text?.trim().split("\n")[0].trim()
 		return firstLine ? firstLine.slice(0, 120) : task.taskId
+	}
+
+	// ---- Open tabs across a window reload ----
+
+	/**
+	 * The window's workspace identity, so the remembered tabs belong to the window
+	 * that saved them. Returns "" when there is nothing to compare against — an
+	 * empty window, or a host that has not answered yet during activation — which
+	 * reads as "unknown", never as "a different window" (see restoreOpenTabs).
+	 * Cached once it resolves to something, so an empty window re-probes (only
+	 * when the tabs change) instead of pinning "" for the window's whole life.
+	 */
+	private async openTabsWorkspaceKey(): Promise<string> {
+		if (this.openTabsWorkspace) {
+			return this.openTabsWorkspace
+		}
+		try {
+			const roots = await getWindowWorkspaceRoots()
+			const key = roots.join("|")
+			if (key) {
+				this.openTabsWorkspace = key
+			}
+			return key
+		} catch (error) {
+			Logger.debug(`[SdkController] Could not resolve the workspace for the remembered tabs: ${error}`)
+			return ""
+		}
+	}
+
+	/**
+	 * The conversations open in the sidebar's task view, in open order: the live
+	 * sessions, plus the conversation the view shows when it has no live session
+	 * (opened from history, or restored after a window reload). Host-scoped — an
+	 * editor-tab panel's own conversation is not one of the window's tabs.
+	 */
+	private openConversationIds(): string[] {
+		const ids = (this.sessions.listSessions?.() ?? []).map((session) => session.sessionId)
+		const focused = this.focusedTask?.taskId
+		if (focused && !ids.includes(focused)) {
+			ids.push(focused)
+		}
+		return ids
+	}
+
+	/**
+	 * Remembers the conversations that are open and the one the task view shows,
+	 * so a window reload can put the task view back the way the user left it.
+	 * Called on every state push: it writes only when the tabs or the focus moved.
+	 */
+	private async rememberOpenTabs(): Promise<void> {
+		// The window's tabs are not the truth until the previous window's have been
+		// reopened: at startup there are no sessions yet, and writing that would
+		// erase the record restoreOpenTabs is about to read (and would drop the
+		// tabs of a restore still in flight).
+		if (!this.openTabsRestored || this.restoringOpenTabs) {
+			return
+		}
+		// A restored conversation has no live session yet; counting only sessions
+		// here would drop it from the record on the first state push, and the next
+		// reload would come back to an empty window.
+		const ids = this.openConversationIds()
+		const focused = this.focusedTask?.taskId
+		const onDraft = !focused
+		const saved = this.stateManager.getGlobalStateKey("openTaskViewState")
+		if (
+			saved &&
+			saved.focused === focused &&
+			saved.onDraft === onDraft &&
+			saved.ids.length === ids.length &&
+			saved.ids.every((id, index) => id === ids[index])
+		) {
+			return
+		}
+		const workspace = await this.openTabsWorkspaceKey()
+		// The tabs may have moved on while the workspace was being resolved.
+		const latest = this.openConversationIds()
+		const latestFocused = this.focusedTask?.taskId
+		this.stateManager.setGlobalState("openTaskViewState", {
+			workspace,
+			ids: latest,
+			focused: latestFocused,
+			onDraft: !latestFocused,
+		})
+	}
+
+	/**
+	 * Reopens the conversations that were open when the window last closed and
+	 * refocuses the one the task view was showing.
+	 *
+	 * A window reload starts a fresh extension host with no sessions, which used
+	 * to leave the task view on the new-task screen: the conversation, its
+	 * transcript and its remote-control switch were all gone until the user found
+	 * it in history again. Reopening installs each conversation's runtime, which
+	 * restores its remote-control switch as well (see ensureRuntime), so a
+	 * conversation shared with remote devices is shared again without the user
+	 * touching anything.
+	 *
+	 * Runs once per window. A conversation that no longer exists in history is
+	 * skipped; only the newest few tabs are reopened (plus any that are shared
+	 * with remote devices, which a paired phone expects to still reach), so
+	 * activation does not read the transcript of every tab a long-lived window had.
+	 */
+	async restoreOpenTabs(): Promise<void> {
+		if (this.openTabsRestored) {
+			return
+		}
+		this.openTabsRestored = true
+		// Until the restore is done, a state push must not remember the empty
+		// startup tabs over the record it is reading: the webview resolves while
+		// the transcripts are still loading.
+		this.restoringOpenTabs = true
+		try {
+			await this.restoreRememberedTabs()
+		} finally {
+			this.restoringOpenTabs = false
+		}
+		await this.postStateToWebview()
+	}
+
+	/** The body of restoreOpenTabs: reads the record and reopens what it names. */
+	private async restoreRememberedTabs(): Promise<void> {
+		const saved = this.stateManager.getGlobalStateKey("openTaskViewState")
+		if (!saved || !Array.isArray(saved.ids) || saved.ids.length === 0) {
+			return
+		}
+		const workspace = await this.openTabsWorkspaceKey()
+		if (saved.workspace && workspace && saved.workspace !== workspace) {
+			// Another window's tabs (a second window on another project saved last):
+			// this window starts clean rather than opening someone else's work. Only
+			// two *known*, different workspaces can say that — an empty window, or a
+			// host that has not answered yet, resolves to "" and must not cost the
+			// window its tabs.
+			return
+		}
+		const ids = saved.ids
+		const focused = saved.focused
+		const newest = ids.slice(-MAX_RESTORED_OPEN_TASKS)
+		const remembered = ids.filter((id) => newest.includes(id) || this.isTaskSharedWithRemote(id))
+		Logger.info(
+			`[SdkController] Reopening ${remembered.length} conversation(s) from the previous window${focused ? `, focused ${focused}` : ""}`,
+		)
+		try {
+			await this.waitForInitialRemoteConfig()
+		} catch (error) {
+			Logger.debug(`[SdkController] Restoring conversations before remote config was ready: ${error}`)
+		}
+		for (const id of remembered) {
+			if (this.hasLiveSession(id)) {
+				continue
+			}
+			try {
+				await this.showTaskWithId(id)
+				// The switch this conversation had before the reload is on again
+				// (ensureRuntime reads remoteSharedTaskIds), so the bridge has to be
+				// listening for it: a restored conversation has no session start to
+				// trigger this the way a new one does (see onTaskInstalled).
+				this.rearmRestoredRemoteControl(this.runtimeFor(id))
+			} catch (error) {
+				Logger.debug(`[SdkController] Could not restore conversation ${id}: ${error}`)
+			}
+		}
+		if (focused && remembered.includes(focused) && this.focusedTask?.taskId !== focused) {
+			try {
+				await this.focusTask(focused)
+			} catch (error) {
+				Logger.debug(`[SdkController] Could not restore focus to ${focused}: ${error}`)
+			}
+		}
+		if (!focused && saved.onDraft) {
+			// The window was left on the new-task screen: keep it there with the tabs
+			// open behind it, instead of focusing the last restored one.
+			await this.clearTask()
+		}
+	}
+
+	// ---- Per-device remote views ----
+
+	/**
+	 * Binds a paired device's view to the conversation it should show, when the
+	 * device has not chosen one itself.
+	 *
+	 * A device starts on the conversation the host has focused — the one the
+	 * sidebar shows — when that conversation is shared, else on the newest
+	 * shared conversation, so a device that just connected sees a conversation
+	 * instead of a blank screen. Once the device picks a conversation of its own
+	 * (`focusTask`, `newTask`, `showTaskWithId`) the binding belongs to the
+	 * device and the host's focus never moves with it.
+	 */
+	ensureRemoteView(viewId: string | undefined): void {
+		if (!isRemoteViewId(viewId) || !this.viewTaskIds || this.viewTaskIds.has(viewId)) {
+			return
+		}
+		const candidate = this.defaultRemoteTaskId()
+		if (candidate) {
+			this.viewTaskIds.set(viewId, candidate)
+		}
+	}
+
+	/** The conversation a device with no choice of its own should see. */
+	private defaultRemoteTaskId(): string | undefined {
+		const focused = this.focusedTask?.taskId
+		if (focused && this.isRemoteControlEnabled(focused)) {
+			return focused
+		}
+		const sessions = this.sessions.listSessions?.() ?? []
+		for (let index = sessions.length - 1; index >= 0; index--) {
+			if (this.isRemoteControlEnabled(sessions[index].sessionId)) {
+				return sessions[index].sessionId
+			}
+		}
+		return undefined
+	}
+
+	/**
+	 * Re-binds every device view whose conversation is gone or no longer shared
+	 * to a conversation the device may still see. A device looking at the
+	 * conversation that was just closed (or un-shared) lands on the host's
+	 * focused conversation when that one is shared, else on the newest shared
+	 * one, instead of on a blank screen.
+	 */
+	private rebindRemoteViews(): void {
+		if (!this.viewTaskIds) {
+			return
+		}
+		const fallback = this.defaultRemoteTaskId()
+		for (const viewId of [...this.viewTaskIds.keys()]) {
+			if (!isRemoteViewId(viewId)) {
+				continue
+			}
+			const bound = this.viewTaskIds.get(viewId)
+			if (bound && this.runtimeFor(bound) && this.isRemoteControlEnabled(bound)) {
+				continue
+			}
+			this.viewTaskIds.delete(viewId)
+			if (fallback) {
+				this.viewTaskIds.set(viewId, fallback)
+			}
+		}
 	}
 
 	// ---- Per-conversation remote control ----
@@ -2798,6 +3186,8 @@ export class Controller {
 		runtime.remoteControlEnabled = enabled
 		this.rememberRemoteShared(runtime.sessionId, enabled)
 		if (!enabled) {
+			// A device showing this conversation moves to one it may still see.
+			this.rebindRemoteViews()
 			await this.releaseRemoteControlIfUnused()
 		}
 		await this.postStateToWebview()
@@ -3170,13 +3560,22 @@ export class Controller {
 		if (this.isDisposed) {
 			return Promise.resolve()
 		}
-		return this.statePostDebouncer.post()
+		// Scheduled from a panel's request — or from the session it started — the
+		// debounce timer would inherit that view's context, and the snapshot it
+		// builds would be the panel's conversation handed to the sidebar and
+		// paired devices as their own. The default view's snapshot is built here;
+		// each panel's own is built per view by the state stream (see
+		// subscribeToState).
+		return this.runInDefaultView(() => this.statePostDebouncer.post())
 	}
 
 	/** Build the current ExtensionState and push it to the webview immediately. */
 	private async flushStateToWebview(): Promise<void> {
 		// Import dynamically to avoid circular deps
 		const { sendStateUpdate } = await import("@core/controller/state/subscribeToState")
+		// Every tab and focus change reaches the webview through here, so this is
+		// where the open conversations are remembered for the next window reload.
+		await this.rememberOpenTabs()
 		const state = await this.getStateToPostToWebview()
 		await sendStateUpdate(state)
 	}

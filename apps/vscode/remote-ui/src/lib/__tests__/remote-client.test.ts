@@ -120,3 +120,85 @@ describe("RemoteClient heartbeat", () => {
 		expect(closeInfo).toEqual({ code: HEARTBEAT_TIMEOUT_CODE, reason: "heartbeat timeout" })
 	})
 })
+
+describe("RemoteClient requests", () => {
+	afterEach(() => {
+		jest.useRealTimers()
+	})
+
+	function connectClient(timing?: { requestTimeoutMs?: number }) {
+		let socket!: FakeSocket
+		class FakeCtor {
+			constructor() {
+				socket = new FakeSocket()
+				return socket
+			}
+		}
+		const client = new RemoteClient("https://host", "token", FakeCtor as any, timing)
+		const welcome = client.connect()
+		socket.handshake()
+		return { client, socket, welcome }
+	}
+
+	function requestFrame(socket: FakeSocket): any {
+		return socket.sent.map((frame) => JSON.parse(frame)).find((frame) => frame.type === "grpc_request")?.grpc_request
+	}
+
+	it("never reuses a request id after a reconnect", async () => {
+		// The host keys its request registry by request id alone, and a socket's
+		// close cancels every id that socket used. A client that restarted its own
+		// counter let the previous socket's late close cancel the NEW socket's
+		// state subscription: the app kept a healthy-looking socket and rendered
+		// stale state for good.
+		const first = connectClient()
+		await first.welcome
+		const firstRequest = first.client.request("cline.StateService", "getTaskMessages", {})
+		first.socket.emit("close", { code: 1006, reason: "" })
+		await expect(firstRequest).rejects.toThrow("Connection closed")
+		const firstId = requestFrame(first.socket).request_id
+
+		const second = connectClient()
+		await second.welcome
+		const secondRequest = second.client.request("cline.StateService", "getTaskMessages", {})
+		second.socket.emit("close", { code: 1006, reason: "" })
+		await expect(secondRequest).rejects.toThrow("Connection closed")
+		const secondId = requestFrame(second.socket).request_id
+
+		expect(secondId).not.toBe(firstId)
+	})
+
+	it("rejects a request the host never answers", async () => {
+		// An unanswered request used to leave its promise unsettled forever, which
+		// held the transcript sync's single-flight lock and froze the transcript.
+		jest.useFakeTimers()
+		const { client, socket, welcome } = connectClient({ requestTimeoutMs: 5_000 })
+		await welcome
+		const request = client.request("cline.StateService", "getTaskMessages", {})
+		jest.advanceTimersByTime(5_000)
+		await expect(request).rejects.toThrow(/timed out/)
+
+		// A late answer for that id is dropped rather than resolving a settled
+		// promise (or, worse, a later request that happened to reuse the id).
+		const id = requestFrame(socket).request_id
+		socket.emit("message", {
+			data: JSON.stringify({ type: "grpc_response", grpc_response: { request_id: id, message: { ok: true } } }),
+		})
+	})
+
+	it("keeps the answer to a request that does arrive in time", async () => {
+		jest.useFakeTimers()
+		const { client, socket, welcome } = connectClient({ requestTimeoutMs: 5_000 })
+		await welcome
+		const request = client.request("cline.StateService", "getTaskMessages", {})
+		const id = requestFrame(socket).request_id
+		socket.emit("message", {
+			data: JSON.stringify({
+				type: "grpc_response",
+				grpc_response: { request_id: id, message: { messages: [], messageCount: 3 } },
+			}),
+		})
+		await expect(request).resolves.toEqual({ messages: [], messageCount: 3 })
+		// The timeout was cleared: advancing past it does nothing.
+		jest.advanceTimersByTime(10_000)
+	})
+})

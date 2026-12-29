@@ -57,7 +57,7 @@ export const RemoteControlChip = () => {
 			? `Remote control is on for this conversation${armed ? ` — bridge armed on port ${port}, ${deviceSummary}` : ""} (${sharedSummary}). Click to turn it off.`
 			: focusedTab
 				? `Share this conversation with paired remote devices${sharedCount > 0 ? ` (${sharedSummary})` : ""}`
-				: "Start a task to share it with remote devices"
+				: "Open a conversation to share it with paired remote devices"
 
 	return (
 		<span className="inline-flex items-center gap-0.5">

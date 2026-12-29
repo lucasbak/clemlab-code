@@ -19,11 +19,13 @@ import {
 	planForAsk,
 	prependOlderMessages,
 	projectName,
+	prunePartials,
 } from "../lib/conversation"
 import { transcriptDiffTotals } from "../lib/grouping"
 import { PlanActMode } from "../lib/protocol"
 import { ensureSubscription, registerServiceWorker, reportSubscription, setAppBadge } from "../lib/push"
 import type { RemoteClient, WelcomeInfo } from "../lib/remote-client"
+import { clearSelectedConversation, loadSelectedConversation, saveSelectedConversation } from "../lib/storage"
 import { splitAttachments, type UploadedFile, uploadFile } from "../lib/uploads"
 import { normalizeClineMessage, normalizeClineMessages } from "../lib/wire"
 import { AgentMap } from "./AgentMap"
@@ -67,6 +69,22 @@ const TRANSPORT_DROP = /not connected|connection closed|disconnected|heartbeat t
 // message edited while the tab was suspended would otherwise never be refetched.
 // A delta that finds nothing is a cheap empty response.
 const RECONCILE_INTERVAL_MS = 5000
+// A sync that has held the single-flight lock this long is treated as wedged and
+// taken over. Requests now time out (RemoteClient.requestTimeoutMs), so this is
+// the second line of defence: while the lock was held, every snapshot and every
+// reconcile only set `rerun` and returned, so a stuck sync froze the transcript
+// for the life of the page.
+const SYNC_LOCK_TIMEOUT_MS = 30_000
+// A stream that errors is re-subscribed after this delay. The client only
+// re-subscribes on reconnect, and a healthy socket never reconnects — so a host
+// that drops a subscription (its registry entry cancelled by a dying socket, a
+// handler that threw) left the app rendering stale state for good.
+const RESUBSCRIBE_DELAY_MS = 2000
+// No snapshot for this long while the tab is visible means the state stream is
+// not delivering; the next time the tab comes back we re-subscribe instead of
+// waiting for a reconnect that may never happen. Only checked on visibility
+// change, never on a timer: a quiet conversation legitimately sends nothing.
+const STATE_STALE_MS = 60_000
 
 function numberOr(...values: unknown[]): number {
 	for (const value of values) {
@@ -121,7 +139,29 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		windowRef.current = next
 		setWindowState(next)
 	}, [])
-	const transcriptSyncRef = useRef({ inFlight: false, rerun: false, forceFull: false })
+	const transcriptSyncRef = useRef({ inFlight: false, rerun: false, forceFull: false, generation: 0, since: 0 })
+	// Bumped to tear the state/partial streams down and subscribe again.
+	const [streamGeneration, setStreamGeneration] = useState(0)
+	const resubscribeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+	const lastStateFrameAtRef = useRef(0)
+	const resubscribeStreams = useCallback(() => {
+		if (resubscribeTimerRef.current) {
+			return
+		}
+		resubscribeTimerRef.current = setTimeout(() => {
+			resubscribeTimerRef.current = null
+			lastStateFrameAtRef.current = Date.now()
+			setStreamGeneration((value) => value + 1)
+		}, RESUBSCRIBE_DELAY_MS)
+	}, [])
+	useEffect(() => {
+		return () => {
+			if (resubscribeTimerRef.current) {
+				clearTimeout(resubscribeTimerRef.current)
+				resubscribeTimerRef.current = null
+			}
+		}
+	}, [])
 	// Bookkeeping for the completeness guard: the shortfall last retried and when
 	// the current one was first seen, so a persistent mismatch surfaces as a
 	// banner instead of looping forever or flashing on a stale count.
@@ -141,6 +181,11 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const applyTranscript = useCallback((messages: ClineMessage[]) => {
 		transcriptRef.current = messages
 		setTranscript(messages)
+		// Every partial ever received stayed in `partials` for the whole session:
+		// the host moves on to the next row but the map kept the superseded ones,
+		// so a long streamed answer left hundreds of dead copies in memory and
+		// `mergeMessages` walked all of them on every chunk.
+		setPartials((current) => prunePartials(messages, current))
 	}, [])
 
 	const shouldSyncTranscript = useCallback(() => {
@@ -180,15 +225,26 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		async (forceFull = false) => {
 			const sync = transcriptSyncRef.current
 			if (sync.inFlight) {
-				sync.rerun = true
-				sync.forceFull = sync.forceFull || forceFull
-				return
+				// Held too long: take the lock over rather than wait forever. The
+				// generation bump makes the older loop drop what it was holding
+				// instead of writing a stale page over the newer one.
+				if (Date.now() - sync.since < SYNC_LOCK_TIMEOUT_MS) {
+					sync.rerun = true
+					sync.forceFull = sync.forceFull || forceFull
+					return
+				}
+				sync.inFlight = false
 			}
+			const generation = ++sync.generation
 			sync.inFlight = true
+			sync.since = Date.now()
 			sync.forceFull = forceFull
 			try {
 				do {
 					sync.rerun = false
+					if (sync.generation !== generation) {
+						break
+					}
 					const target = transcriptTargetRef.current
 					if (!target) {
 						break
@@ -248,6 +304,11 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						}
 						offset += page.length
 					}
+					if (sync.generation !== generation) {
+						// A newer sync took the lock over while this page was in
+						// flight: its result is at least as fresh as ours.
+						break
+					}
 					if (epochChanged) {
 						applyTranscript(fetched)
 					} else if (fetched.length > 0) {
@@ -290,7 +351,10 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					setError(message)
 				}
 			} finally {
-				sync.inFlight = false
+				if (sync.generation === generation) {
+					sync.inFlight = false
+					sync.since = 0
+				}
 			}
 		},
 		[applyTranscript, client, publishWindow],
@@ -347,6 +411,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 		transcriptEpochRef.current = null
 		syncedSnapshotEpochRef.current = null
 		completenessRef.current = emptyCompleteness()
+		lastStateFrameAtRef.current = Date.now()
 		setError(null)
 		const cancelState = client.stream(
 			"cline.StateService",
@@ -358,6 +423,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 					if (typeof json !== "string") {
 						return
 					}
+					lastStateFrameAtRef.current = Date.now()
 					let parsed: ExtensionState
 					try {
 						parsed = JSON.parse(json) as ExtensionState
@@ -420,9 +486,12 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				},
 				onError: (err) => {
 					// A transport drop is reported by the app as "Reconnecting…", not as a
-					// task error; the next client re-subscribes these streams.
+					// task error; the next client re-subscribes these streams. Anything
+					// else killed this subscription while the socket stayed healthy, so
+					// subscribe again or the app would render stale state forever.
 					if (!TRANSPORT_DROP.test(err.message)) {
 						setError(err.message)
+						resubscribeStreams()
 					}
 				},
 			},
@@ -441,9 +510,12 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 				},
 				onError: (err) => {
 					// A transport drop is reported by the app as "Reconnecting…", not as a
-					// task error; the next client re-subscribes these streams.
+					// task error; the next client re-subscribes these streams. Anything
+					// else killed this subscription while the socket stayed healthy, so
+					// subscribe again or the app would render stale state forever.
 					if (!TRANSPORT_DROP.test(err.message)) {
 						setError(err.message)
+						resubscribeStreams()
 					}
 				},
 			},
@@ -452,7 +524,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 			cancelState()
 			cancelPartial()
 		}
-	}, [applyTranscript, client, shouldSyncTranscript, syncTranscript])
+	}, [applyTranscript, client, shouldSyncTranscript, syncTranscript, streamGeneration, resubscribeStreams])
 
 	// iOS suspends the tab without closing the socket; resync when it comes back.
 	// While the tab is visible a slow reconcile keeps the replica converging even
@@ -460,8 +532,16 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	// nothing stays missing until the next reconnect.
 	useEffect(() => {
 		const onVisibility = () => {
-			if (document.visibilityState === "visible") {
-				void syncTranscript()
+			if (document.visibilityState !== "visible") {
+				return
+			}
+			void syncTranscript()
+			// A suspended tab can come back to a subscription the host dropped
+			// without ever closing the socket. If no snapshot arrived for a while,
+			// subscribe again rather than keep rendering the state we fell asleep on.
+			if (lastStateFrameAtRef.current > 0 && Date.now() - lastStateFrameAtRef.current > STATE_STALE_MS) {
+				lastStateFrameAtRef.current = Date.now()
+				setStreamGeneration((value) => value + 1)
 			}
 		}
 		const reconcile = () => {
@@ -700,10 +780,50 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 	const focusTab = useCallback(
 		(id: string) => {
 			setDraftTab(null)
+			saveSelectedConversation(id)
 			void run(() => client.request("cline.TaskService", "focusTask", { value: id }))
 		},
 		[client, run],
 	)
+	// Each device has its own view on the host, so the conversation it is looking
+	// at is its own choice — remembered here and re-selected after a reconnect or
+	// a page reload, instead of drifting to whatever the host focused.
+	const restoredForRef = useRef<RemoteClient | null>(null)
+	// The conversation this device asked the host to show, until the host confirms
+	// it: the frame that arrives first still shows the host's default, and must not
+	// overwrite the remembered choice before the restore lands.
+	const pendingRestoreRef = useRef<string | null>(null)
+	useEffect(() => {
+		const tabs = state?.openTasks ?? []
+		if (tabs.length === 0) {
+			return
+		}
+		const remembered = loadSelectedConversation()
+		if (remembered && !tabs.some((tab) => tab.id === remembered)) {
+			// The conversation was closed or un-shared on the host: forget it so the
+			// host's default (its focused shared conversation) stands.
+			clearSelectedConversation()
+		}
+		if (restoredForRef.current === client) {
+			return
+		}
+		restoredForRef.current = client
+		if (!remembered || tabs.some((tab) => tab.id === remembered && tab.focused)) {
+			return
+		}
+		pendingRestoreRef.current = remembered
+		void run(() => client.request("cline.TaskService", "focusTask", { value: remembered })).finally(() => {
+			pendingRestoreRef.current = null
+		})
+	}, [client, run, state?.openTasks])
+	// Remember the conversation this device is showing, so the next connection
+	// comes back to it.
+	useEffect(() => {
+		const focused = state?.openTasks?.find((tab) => tab.focused)?.id
+		if (focused && !pendingRestoreRef.current) {
+			saveSelectedConversation(focused)
+		}
+	}, [state?.openTasks])
 	const closeTab = useCallback(
 		(id: string) => {
 			void run(() => client.request("cline.TaskService", "closeTask", { value: id }))
@@ -897,9 +1017,9 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 						</div>
 					) : !focusedShared ? (
 						<div className="draft-tab" role="status">
-							<span className="draft-tab-title">No shared conversation is focused</span>
+							<span className="draft-tab-title">No conversation is open here</span>
 							<span className="draft-tab-hint">
-								Pick one of the shared conversations in the sidebar, or send a prompt to start a new one.
+								Pick a shared conversation from the list on the left, or send a prompt to start a new one.
 							</span>
 						</div>
 					) : (

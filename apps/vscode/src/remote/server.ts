@@ -32,6 +32,7 @@ import { remoteConversationScope } from "./scope"
 import { sanitizeStateFrame } from "./state-frame"
 import { readStaticUiFile } from "./static-ui"
 import { storeUpload } from "./uploads"
+import { remoteViewId } from "./view"
 
 const HELLO_TIMEOUT_MS = 10_000
 const HEARTBEAT_INTERVAL_MS = 30_000
@@ -844,13 +845,24 @@ export class RemoteBridge {
 		// The remote-control switch is per conversation: a paired device may only
 		// drive a conversation that is shared with remote devices (see scope.ts).
 		const controller = this.deps.getController()
+		// Each device is its own view (see src/remote/view.ts): it looks at one
+		// shared conversation of its own choosing, and its state, transcript and
+		// controls all resolve against that conversation instead of the host's
+		// focused tab. The default binding is the host's focused conversation when
+		// that one is shared, else the newest shared conversation.
+		const viewId = state.deviceId ? remoteViewId(state.deviceId) : undefined
+		controller.ensureRemoteView?.(viewId)
 		const scope = remoteConversationScope(request.service, request.method, request.message)
-		const shared =
+		// The scope resolves inside the device's view: a `focused` request acts on
+		// the conversation the device is looking at, which is not necessarily the
+		// one the host has focused.
+		const shared = controller.runInView(viewId, () =>
 			scope.kind === "focused"
 				? controller.isRemoteControlEnabled?.() === true
 				: scope.kind === "task"
 					? controller.isRemoteControlEnabled?.(scope.taskId) === true
-					: true
+					: true,
+		)
 		if (!shared) {
 			await this.deps.audit.write("rpc_denied", {
 				deviceId: state.deviceId,
@@ -899,12 +911,16 @@ export class RemoteBridge {
 
 		try {
 			const post = this.postMessageFor(ws)
+			// The device's own view (see src/remote/view.ts): every handler the
+			// request reaches — state, transcript, focus, mode, ask answers — acts on
+			// the conversation this device is looking at.
+			const scoped: GrpcRequest = viewId ? { ...request, view_id: viewId } : request
 			// A task a paired device starts is shared with remote devices from the
 			// start: the user asked for it from the remote UI.
 			const run =
 				scope.kind === "create"
-					? controller.runRemoteOriginatedTask(() => this.deps.dispatch.handleGrpcRequest(controller, post, request))
-					: this.deps.dispatch.handleGrpcRequest(controller, post, request)
+					? controller.runRemoteOriginatedTask(() => this.deps.dispatch.handleGrpcRequest(controller, post, scoped))
+					: this.deps.dispatch.handleGrpcRequest(controller, post, scoped)
 			void run.catch(respondWithError).finally(() => {
 				if (!request.is_streaming) {
 					state.requestIds.delete(request.request_id)
@@ -935,13 +951,15 @@ export class RemoteBridge {
 	private subscribeSharedPartials(ws: WebSocket, state: SocketState, request: GrpcRequest): void {
 		const controller = this.deps.getController()
 		const requestId = request.request_id
+		// The conversation this device is looking at is the one its view shows.
+		const viewId = state.deviceId ? remoteViewId(state.deviceId) : undefined
 		const unsubscribe = controller.onSessionEvent((messages, event) => {
 			// The SDK session id is the conversation (task) id.
 			const sessionId = event.payload.sessionId
 			if (!controller.isRemoteControlEnabled(sessionId)) {
 				return
 			}
-			if (controller.task?.taskId !== sessionId) {
+			if (controller.runInView(viewId, () => controller.task?.taskId) !== sessionId) {
 				return
 			}
 			for (const message of messages) {

@@ -11,8 +11,6 @@ interface InputSectionProps {
 	placeholderText: string
 	shouldDisableFilesAndImages: boolean
 	selectFilesAndImages: () => Promise<void>
-	/** True while the composer is drafting a task for a tab that does not exist yet. */
-	newTaskDraft?: boolean
 }
 
 /**
@@ -25,7 +23,6 @@ export const InputSection: React.FC<InputSectionProps> = ({
 	placeholderText,
 	shouldDisableFilesAndImages,
 	selectFilesAndImages,
-	newTaskDraft = false,
 }) => {
 	const {
 		activeQuote,
@@ -74,7 +71,6 @@ export const InputSection: React.FC<InputSectionProps> = ({
 			<ChatTextArea
 				activeQuote={activeQuote}
 				inputValue={inputValue}
-				newTaskDraft={newTaskDraft}
 				onCancel={
 					taskRunning
 						? () => {

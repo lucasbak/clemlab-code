@@ -29,19 +29,7 @@ function isCompactionCommand(text: string): boolean {
  * Custom hook for managing message handlers
  * Handles sending messages, button clicks, and task management
  */
-export function useMessageHandlers(
-	messages: ClineMessage[],
-	chatState: ChatState,
-	options: {
-		/**
-		 * True while the user is drafting a task for a new tab: the send starts a
-		 * task in a new tab (leaving the focused session running) even though the
-		 * focused transcript still has messages.
-		 */
-		newTabDraft?: boolean
-	} = {},
-): MessageHandlers {
-	const newTabDraft = options.newTabDraft === true
+export function useMessageHandlers(messages: ClineMessage[], chatState: ChatState): MessageHandlers {
 	const { backgroundCommandRunning, turnState } = useExtensionState()
 	const {
 		setInputValue,
@@ -124,7 +112,7 @@ export function useMessageHandlers(
 			// Intercept the built-in compaction commands when an active task exists.
 			// With no active task there is nothing to compact, so fall through to
 			// normal new-task handling.
-			if (messages.length > 0 && !newTabDraft && isCompactionCommand(messageToSend)) {
+			if (messages.length > 0 && isCompactionCommand(messageToSend)) {
 				// While Retry / Start New Task are offered the command is neither
 				// compacted nor sent to the model as text; the draft stays put.
 				if (errorRecoveryAvailable) {
@@ -274,14 +262,11 @@ export function useMessageHandlers(
 					return
 				}
 
-				if (messages.length === 0 || newTabDraft) {
+				if (messages.length === 0) {
 					const request = NewTaskRequest.create({
 						text: messageToSend,
 						images,
 						files,
-						// A drafted tab starts its task in a new tab so the focused tab
-						// keeps running in the background.
-						...(newTabDraft ? { newTab: true } : {}),
 					})
 					clearSentMessageState()
 					trackPromptSubmitted(false)
@@ -432,7 +417,6 @@ export function useMessageHandlers(
 			messages,
 			clineAsk,
 			turnState,
-			newTabDraft,
 			activeQuote,
 			recoverySeq,
 			errorRecoveryAvailable,

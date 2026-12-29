@@ -91,11 +91,6 @@ interface ChatTextAreaProps {
 	onCancel?: () => void
 	onSelectFilesAndImages: () => void
 	shouldDisableFilesAndImages: boolean
-	/**
-	 * True while the composer is drafting a task for a tab that does not exist
-	 * yet (`+` in the tab bar). The focused conversation's messages belong to
-	 * another tab, so the draft must behave like the empty welcome composer. */
-	newTaskDraft?: boolean
 	onHeightChange?: (height: number) => void
 	onFocusChange?: (isFocused: boolean) => void
 }
@@ -223,7 +218,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			onCancel,
 			onSelectFilesAndImages,
 			shouldDisableFilesAndImages,
-			newTaskDraft = false,
 			onHeightChange,
 			onFocusChange,
 		},

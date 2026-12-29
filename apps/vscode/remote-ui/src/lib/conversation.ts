@@ -223,6 +223,56 @@ export function mergeMessages(base: ClineMessage[], partials: Record<number, Cli
 	return [...rows, ...unseen]
 }
 
+/**
+ * Drops the partials that `mergeMessages` would ignore anyway: rows the
+ * transcript already carries finalized at the same or a newer seq, and streamed
+ * rows older than the newest stamped row the transcript holds.
+ *
+ * The host keeps a single partial in flight, but the client accumulates every
+ * partial it was ever sent. Without this the map grew for the whole session —
+ * every intermediate copy of every streamed answer stayed in memory, and each
+ * chunk re-walked all of them.
+ *
+ * Returns the same object when nothing was dropped so callers can skip a
+ * re-render.
+ */
+export function prunePartials(base: ClineMessage[], partials: Record<number, ClineMessage>): Record<number, ClineMessage> {
+	const keys = Object.keys(partials)
+	if (keys.length === 0) {
+		return partials
+	}
+	const finalizedSeqByTs = new Map<number, number>()
+	let newestSeq = 0
+	for (const row of base) {
+		newestSeq = Math.max(newestSeq, row.seq ?? 0)
+		if (!row.partial) {
+			finalizedSeqByTs.set(row.ts, row.seq ?? 0)
+		}
+	}
+	let changed = false
+	const kept: Record<number, ClineMessage> = {}
+	for (const key of keys) {
+		const partial = partials[Number(key)]
+		if (!partial) {
+			changed = true
+			continue
+		}
+		const seq = partial.seq ?? 0
+		const finalizedSeq = finalizedSeqByTs.get(partial.ts)
+		if (finalizedSeq !== undefined) {
+			if (seq <= finalizedSeq) {
+				changed = true
+				continue
+			}
+		} else if (newestSeq > 0 && seq <= newestSeq) {
+			changed = true
+			continue
+		}
+		kept[Number(key)] = partial
+	}
+	return changed ? kept : partials
+}
+
 /** Highest replica `seq` stamp in the transcript (0 when nothing is stamped). */
 export function maxMessageSeq(messages: ClineMessage[]): number {
 	let max = 0

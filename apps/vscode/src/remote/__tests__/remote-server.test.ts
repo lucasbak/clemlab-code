@@ -202,6 +202,10 @@ interface BridgeController {
 	isRemoteControlEnabled: (taskId?: string) => boolean
 	runRemoteOriginatedTask: <T>(fn: () => Promise<T>) => Promise<T>
 	onSessionEvent: (listener: (messages: any[], event: { payload: { sessionId: string } }) => void) => () => void
+	/** Runs `fn` with a view bound (the bridge passes the device's own view). */
+	runInView: <T>(viewId: string | undefined, fn: () => T) => T
+	/** Binds a device view to a conversation the first time the device is seen. */
+	ensureRemoteView: (viewId: string | undefined) => void
 	/** The task view's task: the conversation a paired device is looking at. */
 	task?: { taskId: string }
 }
@@ -240,6 +244,10 @@ async function setup(options: SetupOptions = {}) {
 				sessionListeners.delete(listener)
 			}
 		},
+		// A single-conversation fake: the view binding has nothing to switch
+		// between, so the callback just runs.
+		runInView: <T>(_viewId: string | undefined, fn: () => T): T => fn(),
+		ensureRemoteView: () => {},
 	}
 	const deps = {
 		getController: () => controller as any,
@@ -592,6 +600,65 @@ describe("RemoteBridge", () => {
 			expect(okTab.grpc_response.message).toEqual({ ok: true })
 			expect(asked).toEqual(["tab-private", "tab-shared"])
 			expect(ctx.calls.map((call) => call.method)).toEqual(["focusTask"])
+			client.close()
+		} finally {
+			await ctx.cleanup()
+		}
+	})
+
+	it("runs each device's RPCs in that device's own view", async () => {
+		const ctx = await setup()
+		try {
+			// The device's conversation is whichever one its view shows, so the
+			// scope check and the handler both have to run with that view bound.
+			const viewsSeen: (string | undefined)[] = []
+			ctx.controller.runInView = <T>(viewId: string | undefined, fn: () => T): T => {
+				viewsSeen.push(viewId)
+				return fn()
+			}
+			const ensured: (string | undefined)[] = []
+			ctx.controller.ensureRemoteView = (viewId: string | undefined) => {
+				ensured.push(viewId)
+			}
+			const token = await ctx.pairDevice()
+			const client = new TestClient(ctx.port)
+			await client.open()
+			client.send({ type: "hello", token })
+			const welcome = await client.next()
+
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.TaskService",
+					method: "cancelTask",
+					message: {},
+					request_id: "r1",
+					is_streaming: false,
+				},
+			})
+			const ok = await client.next()
+			expect(ok.grpc_response.message).toEqual({ ok: true })
+
+			// The device is one stable view, named after the device, and the
+			// handler received the request with that view stamped on it.
+			const expected = `remote:${welcome.deviceId}`
+			expect(ensured).toEqual([expected])
+			expect(viewsSeen).toEqual([expected])
+			expect(ctx.calls[0].view_id).toBe(expected)
+			// A device never chooses its own view: whatever it sends is overridden.
+			client.send({
+				type: "grpc_request",
+				grpc_request: {
+					service: "cline.TaskService",
+					method: "cancelTask",
+					message: {},
+					request_id: "r2",
+					is_streaming: false,
+					view_id: "the-host-sidebar",
+				},
+			})
+			await client.next()
+			expect(ctx.calls[1].view_id).toBe(expected)
 			client.close()
 		} finally {
 			await ctx.cleanup()

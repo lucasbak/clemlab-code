@@ -100,6 +100,12 @@ const GLOBAL_STATE_FIELDS = {
 	remoteBridgeArmed: { default: false as boolean },
 	// Conversations whose remote-control switch was on; restored after a window reload
 	remoteSharedTaskIds: { default: [] as string[] },
+	// The task view as the window left it (open conversations, the one shown, and
+	// whether it was on the new-task screen), tagged with the window's workspace so
+	// one window never reopens another window's conversations
+	openTaskViewState: {
+		default: undefined as { workspace: string; ids: string[]; focused?: string; onDraft: boolean } | undefined,
+	},
 } satisfies FieldDefinitions
 
 // Fields that map directly to ApiHandlerOptions in @shared/api.ts

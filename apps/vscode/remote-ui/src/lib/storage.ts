@@ -46,3 +46,26 @@ export function saveSession(session: StoredSession): void {
 export function clearSession(): void {
 	storage()?.removeItem(STORAGE_KEY)
 }
+
+/**
+ * The conversation this device was last looking at.
+ *
+ * Each paired device has its own view on the host (see src/remote/view.ts), so
+ * a device keeps its own conversation: this is what it re-selects after a
+ * reconnect or a page reload, instead of falling back to whatever the host
+ * happens to have focused.
+ */
+const SELECTED_KEY = "clemlab.remote.conversation"
+
+export function loadSelectedConversation(): string | null {
+	const value = storage()?.getItem(SELECTED_KEY)
+	return value && value.length > 0 ? value : null
+}
+
+export function saveSelectedConversation(taskId: string): void {
+	storage()?.setItem(SELECTED_KEY, taskId)
+}
+
+export function clearSelectedConversation(): void {
+	storage()?.removeItem(SELECTED_KEY)
+}

@@ -3,12 +3,13 @@ import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
 import { getApiMetrics, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import { useMount } from "react-use"
+import { PLATFORM_CONFIG } from "@/config/platform.config"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
-import { FileServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
 import { Navbar } from "../menu/Navbar"
 // Import utilities and hooks from the new structure
 import {
@@ -34,7 +35,6 @@ import {
 	withPendingUserMessage,
 } from "./chat-view/utils/pendingResponse"
 import { getTaskDiffStats } from "./task-header/diffStats"
-import { TaskTabs } from "./task-tabs/TaskTabs"
 
 interface ChatViewProps {
 	isHidden: boolean
@@ -217,36 +217,24 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// handleFocusChange is already provided by chatState
 
-	// Task tabs. The bar shows every live session; the focused tab's session is
-	// the one the transcript and composer act on. A new tab is drafted locally:
-	// until its first send lands the focused tab's transcript is hidden, and the
-	// send creates the task with `newTab` so the focused session keeps running.
-	const focusedTabId = useMemo(() => openTasks?.find((tab) => tab.focused)?.id, [openTasks])
-	const [draftTab, setDraftTab] = useState<{ afterFocusedTabId?: string } | null>(null)
-	const draftTabOpen = draftTab !== null
+	// The conversation this window shows is its own VS Code editor tab: the tab
+	// carries the conversation's title, and remembers which conversation it holds
+	// so VS Code can reopen it after a window reload (see the panel serializer).
+	const focusedTab = useMemo(() => openTasks?.find((tab) => tab.focused), [openTasks])
+	const focusedTabId = focusedTab?.id
+	const focusedTabTitle = focusedTab?.title
 	useEffect(() => {
-		// The first send focuses a different session, or the user switched tabs:
-		// either way the draft is over.
-		if (draftTab && focusedTabId !== draftTab.afterFocusedTabId) {
-			setDraftTab(null)
+		// Until the first state snapshot arrives the webview knows nothing about
+		// what it shows, so it must not rename (or forget) its editor tab.
+		if (!openTasks) {
+			return
 		}
-	}, [draftTab, focusedTabId])
-	const focusTask = useCallback((taskId: string) => {
-		TaskServiceClient.focusTask(StringRequest.create({ value: taskId })).catch((error) =>
-			console.error("Failed to focus task:", error),
-		)
-	}, [])
-	const closeTask = useCallback((taskId: string) => {
-		TaskServiceClient.closeTask(StringRequest.create({ value: taskId })).catch((error) =>
-			console.error("Failed to close task:", error),
-		)
-	}, [])
-	const startNewTab = useCallback(() => {
-		setDraftTab({ afterFocusedTabId: focusedTabId })
-	}, [focusedTabId])
+		PLATFORM_CONFIG.postMessage({ type: "tab_info", taskId: focusedTabId, title: focusedTabTitle })
+		PLATFORM_CONFIG.setWebviewState({ taskId: focusedTabId, title: focusedTabTitle })
+	}, [openTasks, focusedTabId, focusedTabTitle])
 
 	// Use message handlers hook
-	const messageHandlers = useMessageHandlers(messages, chatState, { newTabDraft: draftTabOpen })
+	const messageHandlers = useMessageHandlers(messages, chatState)
 
 	const { selectedModelInfo } = useNormalizedApiConfiguration(mode)
 
@@ -402,22 +390,15 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	}, [queuedPromptCount, taskTs, scrollToBottomSmooth, scrollToBottomAuto, disableAutoScrollRef])
 
 	const placeholderText = useMemo(() => {
-		const text = task && !draftTabOpen ? "Type a message..." : "Type your task here..."
+		const text = task ? "Type a message..." : "Type your task here..."
 		return text
-	}, [task, draftTabOpen])
+	}, [task])
 
 	return (
 		<ChatLayout isHidden={isHidden}>
 			<div className="flex flex-col flex-1 overflow-hidden">
 				{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
-				<TaskTabs
-					draftTabOpen={draftTabOpen}
-					onClose={closeTask}
-					onFocus={focusTask}
-					onNewTab={startNewTab}
-					tabs={openTasks ?? []}
-				/>
-				{task && !draftTabOpen ? (
+				{task ? (
 					<TaskSection
 						apiMetrics={apiMetrics}
 						diffStats={diffStats}
@@ -441,7 +422,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						version={version}
 					/>
 				)}
-				{task && !draftTabOpen && (
+				{task && (
 					<MessagesArea
 						chatState={chatState}
 						groupedMessages={groupedMessages}
@@ -453,7 +434,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 				)}
 			</div>
 			<footer className="bg-(--vscode-sidebar-background) flex flex-col" style={{ gridRow: "2" }}>
-				{task && !draftTabOpen && (
+				{task && (
 					<ActionButtons
 						chatState={chatState}
 						messageHandlers={messageHandlers}
@@ -462,11 +443,10 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						task={task}
 					/>
 				)}
-				{!draftTabOpen && <QueuedPrompts items={queuedPrompts} />}
+				{<QueuedPrompts items={queuedPrompts} />}
 				<InputSection
 					chatState={chatState}
 					messageHandlers={messageHandlers}
-					newTaskDraft={draftTabOpen}
 					placeholderText={placeholderText}
 					scrollBehavior={scrollBehavior}
 					selectFilesAndImages={selectFilesAndImages}

@@ -10,6 +10,12 @@ export interface PlatformConfig {
 	togglePlanActKeys: string
 	supportsTerminalMentions: boolean
 	supportsThirdPartyNotices: boolean
+	/**
+	 * Persists a webview's own state across a window reload. Only a VS Code
+	 * webview panel has state that comes back: VS Code hands it to the extension's
+	 * panel serializer (see VscodeWebviewProvider.registerConversationTabRestore).
+	 */
+	setWebviewState: (state: unknown) => void
 }
 
 export enum PlatformType {
@@ -113,6 +119,9 @@ export const PLATFORM_CONFIG: PlatformConfig = {
 	togglePlanActKeys: selectedConfig.togglePlanActKeys,
 	supportsTerminalMentions: selectedConfig.supportsTerminalMentions,
 	supportsThirdPartyNotices: selectedConfig.supportsThirdPartyNotices,
+	setWebviewState: (state: unknown) => {
+		vsCodeApi?.setState?.(state)
+	},
 }
 
 type MessageEncoding = "none" | "json"

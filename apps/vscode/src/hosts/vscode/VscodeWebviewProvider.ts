@@ -1,3 +1,4 @@
+import path from "node:path"
 import { sendShowWebviewEvent } from "@core/controller/ui/subscribeToShowWebview"
 import { WebviewProvider } from "@core/webview"
 import * as vscode from "vscode"
@@ -8,6 +9,7 @@ import { telemetryService } from "@/services/telemetry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { HostCommands, WebviewMessage } from "@/shared/WebviewMessage"
+import { ConversationTabs, conversationTabTitle } from "./conversation-tabs"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
@@ -18,12 +20,22 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	// Used in package.json as the view's id. This value cannot be changed due to how vscode caches
 	// views based on their id, and updating the id would break existing instances of the extension.
 	public static readonly SIDEBAR_ID = ExtensionRegistryInfo.views.Sidebar
+	/** The webview view type of a conversation's editor tab (see package.json `views`/serializer). */
+	public static readonly EDITOR_PANEL_VIEW_TYPE = ExtensionRegistryInfo.views.EditorPanel
 
 	private webview?: vscode.WebviewView
 	private disposables: vscode.Disposable[] = []
 	private hasResolvedView = false
-	/** Editor-tab panels, each of them its own view (see SdkController.runInView). */
-	private readonly panels = new Set<vscode.WebviewPanel>()
+	/**
+	 * The window's conversation tabs: one VS Code editor tab per open
+	 * conversation. VS Code owns the tab bar; this is the host's bookkeeping.
+	 */
+	private readonly conversationTabs = new ConversationTabs({
+		createPanel: (taskId) => this.createConversationPanel(taskId),
+		// The conversation the user is looking at is the one the host's task view
+		// (the sidebar, and what paired remote devices mirror) shows.
+		onActivate: (taskId) => this.controller.followConversation(taskId),
+	})
 	/** While set, the HTML helpers resolve resources against this webview instead of the sidebar's. */
 	private resourceTarget?: vscode.Webview
 
@@ -182,7 +194,18 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 		switch (message.type) {
 			case "grpc_request": {
 				if (message.grpc_request) {
-					await handleGrpcRequest(this.controller, postMessageToWebview, message.grpc_request)
+					// The sidebar is the default view: the host's focused conversation —
+					// what host-side code (commands, the remote bridge) and every paired
+					// remote device read. The webview mints a view id for every window so
+					// an editor-tab panel can own its conversation, so the sidebar's own
+					// id is dropped here; keeping it would leave the default view with no
+					// conversation at all, which is what blanked paired remote devices
+					// (see src/remote/view.ts).
+					const request = source ? message.grpc_request : { ...message.grpc_request, view_id: undefined }
+					if (source) {
+						await this.bindConversationTab(source, request.view_id)
+					}
+					await handleGrpcRequest(this.controller, postMessageToWebview, request)
 				}
 				break
 			}
@@ -193,7 +216,18 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 				break
 			}
 			case "host_command": {
-				await this.handleHostCommand(message.command)
+				await this.handleHostCommand(message.command, message.taskId)
+				break
+			}
+			case "tab_info": {
+				// A conversation tab's webview names the conversation it is showing and
+				// what it is called, so the editor tab carries the conversation's title
+				// (and the host knows which conversation each tab holds).
+				const panel = source ? this.conversationTabs.panelForWebview(source) : undefined
+				if (panel) {
+					this.conversationTabs.bind(panel, message.taskId)
+					this.conversationTabs.setTitle(panel, message.title)
+				}
 				break
 			}
 			default: {
@@ -203,17 +237,42 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	}
 
 	/**
+	 * A conversation tab's webview spoke for the first time: the view id it minted
+	 * is now known, so the view can be bound to the conversation the tab was
+	 * opened for. It cannot be bound any earlier — the id is the webview's own,
+	 * and until it arrives the host has nothing to bind.
+	 */
+	private async bindConversationTab(webview: vscode.Webview, viewId: string | undefined): Promise<void> {
+		const panel = this.conversationTabs.panelForWebview(webview)
+		if (!panel || !viewId) {
+			return
+		}
+		const taskId = this.conversationTabs.takePendingTask(panel, viewId)
+		if (!taskId) {
+			return
+		}
+		try {
+			await this.controller.runInView(viewId, () => this.controller.focusTask(taskId))
+		} catch (error) {
+			Logger.error(`[VscodeWebviewProvider] Could not open conversation ${taskId} in its tab:`, error)
+		}
+	}
+
+	/**
 	 * Runs a host-side command requested by the webview. Only commands declared in
 	 * `HostCommands` are accepted, so a compromised webview cannot execute arbitrary
 	 * VS Code commands.
 	 */
-	private async handleHostCommand(command: string | undefined): Promise<void> {
+	private async handleHostCommand(command: string | undefined, taskId?: string): Promise<void> {
 		const allowed = new Set<string>(Object.values(HostCommands))
 		if (!command || !allowed.has(command)) {
 			Logger.error("Rejected unknown host command from webview:", String(command))
 			return
 		}
-		await vscode.commands.executeCommand(command)
+		// `taskId` is the conversation the command acts on, when the webview named
+		// one (see HostCommands.OpenConversationInEditorTab); a command that takes
+		// no argument ignores it.
+		await vscode.commands.executeCommand(command, taskId)
 	}
 
 	/**
@@ -227,15 +286,71 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	}
 
 	/**
-	 * Opens the Clemlab Code UI in an editor tab. The panel is its own view: it
-	 * shows and drives its own conversation, and the sidebar keeps its own.
+	 * Opens a new conversation tab: a conversation of its own, starting on the
+	 * welcome screen with the local conversations to pick from.
 	 */
 	public async openInEditorTab(): Promise<vscode.WebviewPanel> {
-		const panel = vscode.window.createWebviewPanel("clemlab-code.editorPanel", "Clemlab Code", vscode.ViewColumn.Beside, {
+		return this.conversationTabs.open(undefined)
+	}
+
+	/**
+	 * Opens a conversation in its own editor tab — the tab it already has is
+	 * revealed instead of opening a second one. Its title is the conversation's.
+	 */
+	public async openConversationInEditorTab(taskId: string): Promise<vscode.WebviewPanel> {
+		return this.conversationTabs.open(taskId)
+	}
+
+	/**
+	 * Lets VS Code reopen the conversation tabs a window was closed with: it calls
+	 * this with the panel it recreated and the state the webview saved
+	 * (`vscode.setState({ taskId })`, see the webview's tab info).
+	 */
+	public registerConversationTabRestore(disposables: vscode.Disposable[]): void {
+		disposables.push(
+			vscode.window.registerWebviewPanelSerializer(VscodeWebviewProvider.EDITOR_PANEL_VIEW_TYPE, {
+				deserializeWebviewPanel: async (panel: vscode.WebviewPanel, state: unknown) => {
+					const saved = state as { taskId?: unknown; title?: unknown } | undefined
+					const taskId = typeof saved?.taskId === "string" ? saved.taskId : undefined
+					this.configureConversationPanel(panel, taskId)
+					this.conversationTabs.adopt(panel, taskId)
+					// The tab comes back with the name it had, before its webview speaks.
+					this.conversationTabs.setTitle(panel, typeof saved?.title === "string" ? saved.title : undefined)
+				},
+			}),
+		)
+	}
+
+	/** Creates the panel for a conversation tab. */
+	private createConversationPanel(taskId: string | undefined): vscode.WebviewPanel {
+		const panel = vscode.window.createWebviewPanel(
+			VscodeWebviewProvider.EDITOR_PANEL_VIEW_TYPE,
+			conversationTabTitle(undefined),
+			{ viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+			{
+				enableScripts: true,
+				localResourceRoots: [vscode.Uri.file(HostProvider.get().extensionFsPath)],
+				retainContextWhenHidden: true,
+			},
+		)
+		this.configureConversationPanel(panel, taskId)
+		telemetryService.capturePanelOpened("editor_tab")
+		return panel
+	}
+
+	/**
+	 * Wires a panel up as a view of its own: its HTML, the messages it sends, and
+	 * the release of its view when the tab closes. Shared by a tab this window
+	 * created and one VS Code restored.
+	 */
+	private configureConversationPanel(panel: vscode.WebviewPanel, taskId: string | undefined): void {
+		panel.webview.options = {
 			enableScripts: true,
 			localResourceRoots: [vscode.Uri.file(HostProvider.get().extensionFsPath)],
-			retainContextWhenHidden: true,
-		})
+		}
+		const iconPath = vscode.Uri.file(path.join(HostProvider.get().extensionFsPath, "assets", "icons", "clemlab-code.png"))
+		panel.iconPath = { light: iconPath, dark: iconPath }
+		panel.title = conversationTabTitle(undefined)
 		panel.webview.html = this.htmlFor(panel.webview)
 		const panelDisposables: vscode.Disposable[] = []
 		panel.webview.onDidReceiveMessage(
@@ -245,15 +360,23 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			null,
 			panelDisposables,
 		)
-		this.panels.add(panel)
 		panel.onDidDispose(() => {
-			this.panels.delete(panel)
+			const viewId = this.conversationTabs.viewIdFor(panel)
+			const conversation = taskId ?? this.conversationTabs.taskIdFor(panel)
 			while (panelDisposables.length) {
 				panelDisposables.pop()?.dispose()
 			}
+			if (viewId) {
+				this.controller.releaseView(viewId)
+			}
+			if (conversation) {
+				// The tab is the conversation: closing it closes the conversation,
+				// which ends its session and clears it from the host's task view.
+				void this.controller.closeTask(conversation).catch((error) => {
+					Logger.error(`[VscodeWebviewProvider] Could not close conversation ${conversation}:`, error)
+				})
+			}
 		})
-		telemetryService.capturePanelOpened("editor_tab")
-		return panel
 	}
 
 	/** Renders the webview HTML with its resources resolved against `webview`. */

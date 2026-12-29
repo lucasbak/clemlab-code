@@ -121,6 +121,29 @@ describe("SdkController — open tabs", () => {
 		])
 	})
 
+	it("counts the conversation the task view shows as an open tab before it has a session", () => {
+		// Opened from history, or restored after a window reload: the task view
+		// shows a conversation that has no live session yet. It is still an open
+		// conversation — the remote-control chip reads the focused tab to offer
+		// its switch, so without a tab the conversation could not be shared until
+		// the user sent a prompt to start a session.
+		const tabA = makeRuntime("tab-a", { prompt: "Restored conversation" })
+		const { controller } = makeController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.focusedTask = tabA.task
+
+		expect(SdkController.prototype.listOpenTasks.call(controller as never)).toEqual([
+			{ id: "tab-a", title: "Restored conversation", status: "idle", focused: true, remote: false },
+		])
+	})
+
+	it("lists a restored conversation once, not twice, when its session starts", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "Restored conversation" })
+		const { controller } = makeController([tabA], "tab-a")
+
+		expect(SdkController.prototype.listOpenTasks.call(controller as never)).toHaveLength(1)
+	})
+
 	it("reports a background tab's own title, phase and transcript", () => {
 		const tabA = makeRuntime("tab-a", { prompt: "Fix the build" })
 		const tabB = makeRuntime("tab-b", { prompt: "Write docs" })
@@ -392,6 +415,315 @@ describe("SdkController — open tabs", () => {
 	})
 })
 
+describe("SdkController — per-device remote views", () => {
+	it("starts a device on the conversation the host has focused when it is shared", () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		tabA.remoteControlEnabled = true
+		tabB.remoteControlEnabled = true
+		const { controller } = makeController([tabA, tabB], "tab-a")
+
+		SdkController.prototype.ensureRemoteView.call(controller as never, "remote:phone-1")
+
+		// The device sees the same conversation the sidebar shows, so a phone that
+		// just connected is not staring at a blank screen.
+		const shown = controller.runInView("remote:phone-1", () => controller.task?.taskId)
+		expect(shown).toBe("tab-a")
+		// The host's own focus never moved.
+		expect(controller.focusedTask.taskId).toBe("tab-a")
+	})
+
+	it("falls back to the newest shared conversation when the focused one is not shared", () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		const tabC = makeRuntime("tab-c")
+		tabB.remoteControlEnabled = true
+		tabC.remoteControlEnabled = true
+		const { controller } = makeController([tabA, tabB, tabC], "tab-a")
+
+		SdkController.prototype.ensureRemoteView.call(controller as never, "remote:phone-1")
+
+		// tab-a (the host's focused conversation) is not shared, so the device lands
+		// on the newest shared one instead of on a conversation it may not read.
+		expect(controller.runInView("remote:phone-1", () => controller.task?.taskId)).toBe("tab-c")
+	})
+
+	it("leaves a device on the conversation it picked for itself", () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		tabA.remoteControlEnabled = true
+		tabB.remoteControlEnabled = true
+		const { controller } = makeController([tabA, tabB], "tab-a")
+		controller.runInView("remote:phone-1", () => {
+			controller.task = tabB.task
+		})
+
+		// The host focuses another conversation: the device keeps its own.
+		controller.focusedTask = tabA.task
+		SdkController.prototype.ensureRemoteView.call(controller as never, "remote:phone-1")
+
+		expect(controller.runInView("remote:phone-1", () => controller.task?.taskId)).toBe("tab-b")
+	})
+
+	it("moves a device off a conversation that is no longer shared", () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		tabA.remoteControlEnabled = true
+		tabB.remoteControlEnabled = true
+		const { controller } = makeController([tabA, tabB], "tab-a")
+		controller.runInView("remote:phone-1", () => {
+			controller.task = tabB.task
+		})
+
+		// tab-b's switch goes off: the device must not keep showing it.
+		tabB.remoteControlEnabled = false
+		SdkController.prototype["rebindRemoteViews"].call(controller as never)
+
+		expect(controller.runInView("remote:phone-1", () => controller.task?.taskId)).toBe("tab-a")
+	})
+
+	it("ignores view ids that are not device views", () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		tabA.remoteControlEnabled = true
+		const { controller } = makeController([tabA, tabB], "tab-a")
+
+		// A webview panel's own view is bound by the panel, never seeded here.
+		SdkController.prototype.ensureRemoteView.call(controller as never, "panel-1")
+
+		expect(controller.viewTaskIds.has("panel-1")).toBe(false)
+	})
+})
+
+describe("SdkController — open conversations across a window reload", () => {
+	function stateWith(values: Record<string, unknown>) {
+		return vi.fn((key: string) => values[key])
+	}
+
+	/** A controller whose remembered-tabs record and workspace are stubbed. */
+	function withSavedTabs(saved: Record<string, unknown>, workspace = "/work/app") {
+		const { controller } = makeController([], "")
+		controller.stateManager.getGlobalStateKey = stateWith(saved) as never
+		Object.assign(controller, { openTabsWorkspace: workspace })
+		return controller
+	}
+
+	it("remembers the open conversations and the one the view shows", async () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		const { controller } = makeController([tabA, tabB], "tab-a")
+		const saved = new Map<string, unknown>()
+		controller.stateManager.getGlobalStateKey = vi.fn((key: string) => saved.get(key)) as never
+		controller.stateManager.setGlobalState = vi.fn((key: string, value: unknown) => {
+			saved.set(key, value)
+		}) as never
+		Object.assign(controller, { openTabsWorkspace: "/work/app", openTabsRestored: true })
+
+		await SdkController.prototype["rememberOpenTabs"].call(controller as never)
+
+		expect(saved.get("openTaskViewState")).toEqual({
+			workspace: "/work/app",
+			ids: ["tab-a", "tab-b"],
+			focused: "tab-a",
+			onDraft: false,
+		})
+	})
+
+	it("does not remember the empty startup tabs over the record it is about to read", async () => {
+		// A state push can land before the restore has run (the webview resolves
+		// while the transcripts load). With no sessions yet it would write an empty
+		// record and erase the conversations the window left open.
+		const { controller } = makeController([], "")
+		const saved = new Map<string, unknown>([
+			["openTaskViewState", { workspace: "", ids: ["tab-a"], focused: "tab-a", onDraft: false }],
+		])
+		controller.stateManager.getGlobalStateKey = vi.fn((key: string) => saved.get(key)) as never
+		controller.stateManager.setGlobalState = vi.fn((key: string, value: unknown) => {
+			saved.set(key, value)
+		}) as never
+
+		await SdkController.prototype["rememberOpenTabs"].call(controller as never)
+
+		expect(saved.get("openTaskViewState")).toEqual({
+			workspace: "",
+			ids: ["tab-a"],
+			focused: "tab-a",
+			onDraft: false,
+		})
+	})
+
+	it("marks the new-task screen so a reload does not steal the draft", async () => {
+		const tabA = makeRuntime("tab-a")
+		const { controller } = makeController([tabA], "tab-a")
+		controller.focusedTask = undefined
+		const saved = new Map<string, unknown>()
+		controller.stateManager.getGlobalStateKey = vi.fn((key: string) => saved.get(key)) as never
+		controller.stateManager.setGlobalState = vi.fn((key: string, value: unknown) => {
+			saved.set(key, value)
+		}) as never
+		Object.assign(controller, { openTabsWorkspace: "/work/app", openTabsRestored: true })
+
+		await SdkController.prototype["rememberOpenTabs"].call(controller as never)
+
+		// The tab stays open behind the draft; only the focus is "nothing".
+		expect(saved.get("openTaskViewState")).toEqual({
+			workspace: "/work/app",
+			ids: ["tab-a"],
+			focused: undefined,
+			onDraft: true,
+		})
+	})
+
+	it("reopens the conversations and puts focus back where it was", async () => {
+		const controller = withSavedTabs({
+			openTaskViewState: {
+				workspace: "/work/app",
+				ids: ["tab-a", "tab-b"],
+				focused: "tab-b",
+				onDraft: false,
+			},
+		})
+		const opened: string[] = []
+		const focused: string[] = []
+		Object.assign(controller, {
+			waitForInitialRemoteConfig: vi.fn(async () => {}),
+			showTaskWithId: vi.fn(async (id: string) => {
+				opened.push(id)
+			}),
+			focusTask: vi.fn(async (id: string) => {
+				focused.push(id)
+			}),
+		})
+
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+
+		expect(opened).toEqual(["tab-a", "tab-b"])
+		expect(focused).toEqual(["tab-b"])
+		expect(controller.postStateToWebview).toHaveBeenCalled()
+	})
+
+	it("keeps the new-task screen when the window was left on it", async () => {
+		const controller = withSavedTabs({
+			openTaskViewState: { workspace: "/work/app", ids: ["tab-a"], focused: undefined, onDraft: true },
+		})
+		const clearTask = vi.fn(async () => {})
+		const focusTask = vi.fn(async () => {})
+		Object.assign(controller, {
+			waitForInitialRemoteConfig: vi.fn(async () => {}),
+			showTaskWithId: vi.fn(async () => {}),
+			focusTask,
+			clearTask,
+		})
+
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+
+		expect(clearTask).toHaveBeenCalledTimes(1)
+		expect(focusTask).not.toHaveBeenCalled()
+	})
+
+	it("restores only once per window", async () => {
+		const controller = withSavedTabs({
+			openTaskViewState: { workspace: "/work/app", ids: ["tab-a"], focused: "tab-a", onDraft: false },
+		})
+		const showTaskWithId = vi.fn(async () => {})
+		Object.assign(controller, {
+			waitForInitialRemoteConfig: vi.fn(async () => {}),
+			showTaskWithId,
+			focusTask: vi.fn(async () => {}),
+		})
+
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+
+		expect(showTaskWithId).toHaveBeenCalledTimes(1)
+	})
+
+	it("leaves another window's tabs alone", async () => {
+		// A second window on another project saved last: this window must not
+		// reopen its conversations.
+		const controller = withSavedTabs(
+			{ openTaskViewState: { workspace: "/work/other", ids: ["tab-a"], focused: "tab-a", onDraft: false } },
+			"/work/app",
+		)
+		const showTaskWithId = vi.fn(async () => {})
+		Object.assign(controller, {
+			waitForInitialRemoteConfig: vi.fn(async () => {}),
+			showTaskWithId,
+			focusTask: vi.fn(async () => {}),
+		})
+
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+
+		expect(showTaskWithId).not.toHaveBeenCalled()
+	})
+
+	it("re-arms the bridge for a restored conversation whose switch was on", async () => {
+		// A restored conversation has no session start to re-arm the bridge the way
+		// a new one does (onTaskInstalled): without this the switch would read "on"
+		// while nothing is listening for paired devices.
+		const controller = withSavedTabs({
+			openTaskViewState: { workspace: "/work/app", ids: ["tab-a"], focused: "tab-a", onDraft: false },
+		})
+		const tabA = makeRuntime("tab-a", { prompt: "Shared conversation" })
+		tabA.remoteControlEnabled = true
+		controller.runtimes.set("tab-a", tabA as never)
+		Object.assign(controller, {
+			waitForInitialRemoteConfig: vi.fn(async () => {}),
+			showTaskWithId: vi.fn(async () => {}),
+			focusTask: vi.fn(async () => {}),
+		})
+		exposure.ensureRemoteControlArmed.mockClear()
+
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+
+		expect(exposure.ensureRemoteControlArmed).toHaveBeenCalledTimes(1)
+	})
+
+	it("keeps the restored conversation in the record while it has no session", async () => {
+		// The next state push after a reload must not write an empty record over
+		// the restored tabs: the restored conversation has no live session yet.
+		const tabA = makeRuntime("tab-a", { prompt: "Restored conversation" })
+		const { controller } = makeController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.focusedTask = tabA.task
+		const saved = new Map<string, unknown>()
+		controller.stateManager.getGlobalStateKey = vi.fn((key: string) => saved.get(key)) as never
+		controller.stateManager.setGlobalState = vi.fn((key: string, value: unknown) => {
+			saved.set(key, value)
+		}) as never
+		Object.assign(controller, { openTabsWorkspace: "/work/app", openTabsRestored: true })
+
+		await SdkController.prototype["rememberOpenTabs"].call(controller as never)
+
+		expect(saved.get("openTaskViewState")).toEqual({
+			workspace: "/work/app",
+			ids: ["tab-a"],
+			focused: "tab-a",
+			onDraft: false,
+		})
+	})
+
+	it("restores in a window whose workspace cannot be named", async () => {
+		// An empty window (or a host that has not answered yet) resolves to no
+		// workspace at all: that is "unknown", not "a different window", so the
+		// tabs it saved must still come back.
+		const controller = withSavedTabs(
+			{ openTaskViewState: { workspace: "/work/app", ids: ["tab-a"], focused: "tab-a", onDraft: false } },
+			"",
+		)
+		const showTaskWithId = vi.fn(async () => {})
+		Object.assign(controller, {
+			waitForInitialRemoteConfig: vi.fn(async () => {}),
+			showTaskWithId,
+			focusTask: vi.fn(async () => {}),
+		})
+
+		await SdkController.prototype.restoreOpenTabs.call(controller as never)
+
+		expect(showTaskWithId).toHaveBeenCalledWith("tab-a")
+	})
+})
+
 describe("SdkController — per-conversation remote control", () => {
 	beforeEach(() => {
 		exposure.ensureRemoteControlArmed.mockClear()
@@ -416,6 +748,25 @@ describe("SdkController — per-conversation remote control", () => {
 			["tab-b", false],
 		])
 		expect(controller.postStateToWebview).toHaveBeenCalled()
+	})
+
+	it("shares a conversation restored after a reload without a prompt being sent", async () => {
+		// The restored conversation has no live session, only a runtime: the
+		// switch must still work, and its tab must report the shared state so the
+		// chip and the frame sent to paired devices agree.
+		const tabA = makeRuntime("tab-a", { prompt: "Restored conversation" })
+		const { controller } = makeController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.focusedTask = tabA.task
+
+		await SdkController.prototype.setRemoteControlEnabled.call(controller as never, "tab-a", true)
+
+		expect(exposure.ensureRemoteControlArmed).toHaveBeenCalledTimes(1)
+		expect(SdkController.prototype.isRemoteControlEnabled.call(controller as never)).toBe(true)
+		const tabs = SdkController.prototype.listOpenTasks.call(controller as never)
+		expect(tabs.map((tab: { id: string; remote: boolean; focused: boolean }) => [tab.id, tab.remote, tab.focused])).toEqual([
+			["tab-a", true, true],
+		])
 	})
 
 	it("leaves the switch off when the bridge cannot be armed", async () => {
@@ -551,5 +902,202 @@ describe("SdkController — per-conversation remote control", () => {
 
 		expect(SdkController.prototype.isRemoteControlEnabled.call(controller as never, "tab-a")).toBe(true)
 		expect((controller as unknown as { remoteOriginatedTasks: number }).remoteOriginatedTasks).toBe(0)
+	})
+})
+
+describe("SdkController — conversations as VS Code editor tabs", () => {
+	/** A controller with no live sessions: an idle conversation opened from history. */
+	function idleController(runtimes: ReturnType<typeof makeRuntime>[], focusedId: string) {
+		const { controller } = makeController(runtimes, focusedId)
+		controller.sessions.getSession = vi.fn(() => undefined)
+		return controller
+	}
+
+	it("points the host's task view at the conversation an editor tab shows", async () => {
+		// The user clicks a conversation's tab: the sidebar — and every paired
+		// remote device that has not picked a conversation of its own — follows it,
+		// without re-reading its transcript from history.
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const controller = idleController([tabA, tabB], "tab-a")
+		controller.runInView("panel-1", () => {
+			controller.task = tabB.task
+		})
+
+		await SdkController.prototype.followConversation.call(controller as never, "tab-b")
+
+		expect(controller.focusedTask).toBe(tabB.task)
+		expect(controller.postStateToWebview).toHaveBeenCalled()
+		// The sidebar sends with the model, mode and settings of the conversation
+		// it is showing, not of the one the view left.
+		expect(controller.sessions.focusSession).toHaveBeenCalledWith("tab-b")
+		expect(controller.stateManager.focusTask).toHaveBeenCalledWith("tab-b")
+		// The conversation the host view left had nothing behind it any more.
+		expect(tabA.messages.dispose).toHaveBeenCalled()
+		// The tab still shows tab-b, so its runtime stays.
+		expect(tabB.messages.dispose).not.toHaveBeenCalled()
+	})
+
+	it("keeps a conversation's runtime when a tab still shows it after the host view leaves", async () => {
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const tabC = makeRuntime("tab-c", { prompt: "third" })
+		const controller = idleController([tabB, tabC], "tab-b")
+		controller.runInView("panel-1", () => {
+			controller.task = tabB.task
+		})
+
+		await SdkController.prototype.followConversation.call(controller as never, "tab-c")
+
+		expect(controller.focusedTask).toBe(tabC.task)
+		// tab-b is off the host view but still on screen in its own tab.
+		expect(tabB.messages.dispose).not.toHaveBeenCalled()
+		expect(controller.runtimes.has("tab-b")).toBe(true)
+	})
+
+	it("does not re-post state when the tab's conversation is already the host's", async () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const controller = idleController([tabA], "tab-a")
+
+		await SdkController.prototype.followConversation.call(controller as never, "tab-a")
+
+		expect(controller.postStateToWebview).not.toHaveBeenCalled()
+		expect(controller.stateManager.focusTask).not.toHaveBeenCalled()
+	})
+
+	it("drops a closed tab's view and its runtime once nothing shows the conversation", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.runInView("panel-1", () => {
+			controller.task = tabA.task
+		})
+
+		SdkController.prototype.releaseView.call(controller as never, "panel-1")
+
+		expect(controller.viewTaskIds.has("panel-1")).toBe(false)
+		expect(tabA.messages.dispose).toHaveBeenCalled()
+		expect(controller.runtimes.has("tab-a")).toBe(false)
+	})
+
+	it("keeps a conversation's runtime when the host view still shows it", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.focusedTask = tabA.task
+		controller.runInView("panel-1", () => {
+			controller.task = tabA.task
+		})
+
+		SdkController.prototype.releaseView.call(controller as never, "panel-1")
+
+		expect(controller.viewTaskIds.has("panel-1")).toBe(false)
+		expect(tabA.messages.dispose).not.toHaveBeenCalled()
+		expect(controller.runtimes.has("tab-a")).toBe(true)
+	})
+
+	it("drops the runtime of the conversation an editor tab moved on from", () => {
+		// A tab picking another conversation from its history leaves the one it
+		// showed: with no session and no other view behind it, its transcript must
+		// not stay in memory for the rest of the window.
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const controller = idleController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.runtimes.set("tab-b", tabB as never)
+		controller.runInView("panel-1", () => {
+			controller.task = tabA.task
+		})
+
+		controller.runInView("panel-1", () => {
+			controller.task = tabB.task
+		})
+
+		expect(tabA.messages.dispose).toHaveBeenCalled()
+		expect(controller.runtimes.has("tab-a")).toBe(false)
+		expect(controller.runInView("panel-1", () => controller.task?.taskId)).toBe("tab-b")
+	})
+
+	it("keeps a conversation's runtime when the sidebar still shows it", () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const tabB = makeRuntime("tab-b", { prompt: "second" })
+		const controller = idleController([tabA], "tab-a")
+		controller.runtimes.set("tab-b", tabB as never)
+		controller.runInView("panel-1", () => {
+			controller.task = tabA.task
+		})
+
+		controller.runInView("panel-1", () => {
+			controller.task = tabB.task
+		})
+
+		// The sidebar is showing tab-a, so the tab leaving it does not end it.
+		expect(tabA.messages.dispose).not.toHaveBeenCalled()
+		expect(controller.runtimes.has("tab-a")).toBe(true)
+	})
+
+	it("knows which conversations are on screen in some view", () => {
+		const tabA = makeRuntime("tab-a")
+		const tabB = makeRuntime("tab-b")
+		const tabC = makeRuntime("tab-c")
+		const controller = idleController([tabA, tabB, tabC], "tab-a")
+		controller.runInView("panel-1", () => {
+			controller.task = tabB.task
+		})
+
+		expect(SdkController.prototype.isShownInAnyView.call(controller as never, "tab-a")).toBe(true)
+		expect(SdkController.prototype.isShownInAnyView.call(controller as never, "tab-b")).toBe(true)
+		expect(SdkController.prototype.isShownInAnyView.call(controller as never, "tab-c")).toBe(false)
+		expect(SdkController.prototype.isShownInAnyView.call(controller as never, undefined)).toBe(false)
+	})
+
+	it("sends an editor tab back to its welcome screen when its conversation is closed", async () => {
+		const tabA = makeRuntime("tab-a", { prompt: "first" })
+		const { controller } = makeController([], "")
+		controller.runtimes.set("tab-a", tabA as never)
+		controller.runInView("panel-1", () => {
+			controller.task = tabA.task
+		})
+
+		await SdkController.prototype.closeTask.call(controller as never, "tab-a")
+
+		expect(controller.viewTaskIds.has("panel-1")).toBe(false)
+		expect(controller.runInView("panel-1", () => controller.task)).toBeUndefined()
+	})
+
+	it("schedules the state flush in the default view, never the panel's", async () => {
+		// Node's async context carries a view id into every timer a panel's
+		// request creates, so a flush scheduled from one of them would build the
+		// panel's snapshot and hand it to the sidebar as its own.
+		const { controller } = makeController([], "")
+		const seen: Array<string | undefined> = []
+		Object.assign(controller, {
+			isDisposed: false,
+			statePostDebouncer: {
+				post: () => {
+					seen.push(controller.currentViewId())
+					return Promise.resolve()
+				},
+			},
+		})
+
+		await controller.runInView("panel-1", () => SdkController.prototype.postStateToWebview.call(controller as never))
+
+		expect(seen).toEqual([undefined])
+	})
+
+	it("keeps the panel's view out of the work that outlives its request", async () => {
+		const { controller } = makeController([], "")
+		const viewAfterATimer = () =>
+			new Promise<string | undefined>((resolve) => {
+				setTimeout(() => resolve(controller.currentViewId()), 0)
+			})
+
+		// A timer the request created still runs under the panel's view...
+		const inherited = await controller.runInView("panel-1", viewAfterATimer)
+		// ...and work meant to outlive the request resolves the host's own view.
+		const own = await controller.runInView("panel-1", () => controller.runInDefaultView(viewAfterATimer))
+
+		expect(inherited).toBe("panel-1")
+		expect(own).toBeUndefined()
 	})
 })

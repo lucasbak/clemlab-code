@@ -152,9 +152,21 @@ export async function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.commands.registerCommand(commands.HistoryButton, () => sendHistoryButtonClickedEvent()))
 	context.subscriptions.push(vscode.commands.registerCommand(commands.AccountButton, () => sendAccountButtonClickedEvent()))
 	context.subscriptions.push(vscode.commands.registerCommand(commands.WorktreesButton, () => sendWorktreesButtonClickedEvent()))
-	// Opens the UI in an editor tab. The panel is its own view: its own conversation,
-	// its own transcript — the sidebar keeps the one it is showing.
+	// Conversations open as VS Code editor tabs: one tab per conversation, its
+	// title the conversation's own. The command opens a new conversation tab (the
+	// welcome screen, with the local conversations to pick from); the second opens
+	// a given conversation in its tab, revealing the one it already has.
 	context.subscriptions.push(vscode.commands.registerCommand(commands.OpenInEditorTab, () => webview.openInEditorTab()))
+	context.subscriptions.push(
+		vscode.commands.registerCommand(commands.OpenConversationInEditorTab, (taskId?: unknown) => {
+			// No argument (the view title button, or the palette): the conversation
+			// the host's task view shows, else a new conversation tab.
+			const requested = typeof taskId === "string" && taskId.length > 0 ? taskId : webview.controller.task?.taskId
+			return requested ? webview.openConversationInEditorTab(requested) : webview.openInEditorTab()
+		}),
+	)
+	// VS Code reopens the conversation tabs the window was closed with.
+	webview.registerConversationTabRestore(context.subscriptions)
 
 	// Clemlab Code: opt-in remote control bridge. Off by default — nothing listens
 	// until the user runs "Clemlab Code: Remote: Arm Remote Control".
@@ -164,6 +176,15 @@ export async function activate(context: vscode.ExtensionContext) {
 	// platform) and the registry of the conversations the extension hosts. Off
 	// until a platform URL and token are configured.
 	context.subscriptions.push(...registerPlatformCode(context, webview.controller))
+
+	// Put the task view back the way the window left it: the conversations that
+	// were open come back, the one that was showing is focused again, and a
+	// conversation shared with remote devices is shared again as soon as its
+	// runtime is restored. Runs in the background — activation must not wait for
+	// the transcripts to load.
+	void webview.controller.restoreOpenTabs().catch((error) => {
+		Logger.error("[Cline] Failed to restore open conversations:", error)
+	})
 
 	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(DIFF_VIEW_URI_SCHEME, diffContentProvider))
 

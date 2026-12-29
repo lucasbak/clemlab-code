@@ -1,6 +1,7 @@
 import { HistoryItem } from "@shared/HistoryItem"
 import { StringRequest } from "@shared/proto/cline/common"
 import type { TaskItem } from "@shared/proto/cline/task"
+import { HostCommands } from "@shared/WebviewMessage"
 import { VSCodeCheckbox } from "@vscode/webview-ui-toolkit/react"
 import {
 	ArrowDownIcon,
@@ -10,11 +11,13 @@ import {
 	ChevronsDownUpIcon,
 	ChevronsUpDownIcon,
 	DownloadIcon,
+	ExternalLinkIcon,
 	StarIcon,
 	TrashIcon,
 } from "lucide-react"
 import { memo, useCallback, useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { PLATFORM_CONFIG } from "@/config/platform.config"
 import { useUsageCostVisibility } from "@/hooks/useUsageCostVisibility"
 import { cn } from "@/lib/utils"
 import { TaskServiceClient } from "@/services/grpc-client"
@@ -49,6 +52,11 @@ const HistoryViewItem = ({
 		TaskServiceClient.showTaskWithId(StringRequest.create({ value: id })).catch((error) =>
 			console.error("Error showing task:", error),
 		)
+	}, [])
+
+	// A conversation of its own editor tab: the sidebar keeps the one it shows.
+	const handleOpenInNewTab = useCallback((id: string) => {
+		PLATFORM_CONFIG.postMessage({ type: "host_command", command: HostCommands.OpenConversationInEditorTab, taskId: id })
 	}, [])
 
 	const formatDate = useCallback((timestamp: number) => {
@@ -106,6 +114,19 @@ const HistoryViewItem = ({
 						</span>
 					)}
 					<div className="flex gap-2 flex-shrink-0">
+						<Button
+							aria-label="Open in new tab"
+							className="p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+							onClick={(e) => {
+								e.stopPropagation()
+								handleOpenInNewTab(item.id)
+							}}
+							title="Open in new tab"
+							variant="ghost">
+							<span className="flex items-center gap-1 text-xs">
+								<ExternalLinkIcon className="stroke-1" />
+							</span>
+						</Button>
 						<Button
 							aria-label="Delete"
 							className="p-0 opacity-0 group-hover:opacity-100 transition-opacity"

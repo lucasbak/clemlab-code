@@ -39,7 +39,9 @@ export function App() {
 	const [generation, setGeneration] = useState(0)
 	const phaseRef = useRef<Phase>("booting")
 	const retryNowRef = useRef<() => void>(() => {})
+	const clientRef = useRef<RemoteClient | null>(null)
 	phaseRef.current = phase
+	clientRef.current = client
 
 	// Restore the paired session once.
 	useEffect(() => {
@@ -146,6 +148,12 @@ export function App() {
 				clearTimeout(timer)
 				timer = undefined
 			}
+			// Drop whatever is still around first: a socket Safari froze without
+			// closing would otherwise keep the app's dead subscriptions alive and
+			// never be replaced. `close()` marks the client as closed by us, so it
+			// does not report a close of its own and schedule a second attempt.
+			active?.close()
+			active = null
 			void start()
 		}
 		void start()
@@ -166,6 +174,18 @@ export function App() {
 		const maybeRetry = () => {
 			if (phaseRef.current === "reconnecting") {
 				retryNowRef.current()
+				return
+			}
+			if (phaseRef.current !== "connected") {
+				return
+			}
+			// Safari hands a suspended tab back with the socket already dead and no
+			// close event ever delivered. Its timers were frozen with the tab, so
+			// nothing inside the client notices; the app would sit on a dead
+			// connection with the transcript frozen and no reconnect in sight.
+			const current = clientRef.current
+			if (current && !current.isOpen()) {
+				retryNowRef.current()
 			}
 		}
 		const onVisibility = () => {
@@ -175,9 +195,13 @@ export function App() {
 		}
 		document.addEventListener("visibilitychange", onVisibility)
 		window.addEventListener("online", maybeRetry)
+		// Restored from the back/forward cache: the page comes back with every
+		// timer and socket it had when Safari froze it.
+		window.addEventListener("pageshow", maybeRetry)
 		return () => {
 			document.removeEventListener("visibilitychange", onVisibility)
 			window.removeEventListener("online", maybeRetry)
+			window.removeEventListener("pageshow", maybeRetry)
 		}
 	}, [])
 

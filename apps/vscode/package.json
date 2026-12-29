@@ -279,6 +279,12 @@
 				"title": "Open in New Editor Tab",
 				"category": "Clemlab Code",
 				"icon": "$(open-preview)"
+			},
+			{
+				"command": "clemlab-code.openConversationInEditorTab",
+				"title": "Open Conversation in New Editor Tab",
+				"category": "Clemlab Code",
+				"icon": "$(open-preview)"
 			}
 		],
 		"keybindings": [

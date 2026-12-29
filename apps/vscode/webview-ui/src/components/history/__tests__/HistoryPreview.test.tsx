@@ -3,9 +3,13 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const showTaskWithId = vi.fn().mockResolvedValue(undefined)
+const postMessage = vi.fn()
 
 vi.mock("@/services/grpc-client", () => ({
 	TaskServiceClient: { showTaskWithId: (req: unknown) => showTaskWithId(req) },
+}))
+vi.mock("@/config/platform.config", () => ({
+	PLATFORM_CONFIG: { postMessage: (message: unknown) => postMessage(message) },
 }))
 
 let mockTaskHistory: HistoryItem[] = []
@@ -29,6 +33,7 @@ const session = (id: string, task: string, minutes: number): HistoryItem => ({
 describe("HistoryPreview", () => {
 	beforeEach(() => {
 		showTaskWithId.mockClear()
+		postMessage.mockClear()
 		mockTaskHistory = []
 	})
 
@@ -59,6 +64,20 @@ describe("HistoryPreview", () => {
 		fireEvent.click(screen.getByRole("button", { name: /Fix the login bug/ }))
 
 		expect(showTaskWithId).toHaveBeenCalledWith(expect.objectContaining({ value: "a" }))
+	})
+
+	it("asks the host to open a session in its own editor tab without touching the sidebar's", () => {
+		mockTaskHistory = [session("a", "Fix the login bug", 10)]
+		render(<HistoryPreview showHistoryView={vi.fn()} />)
+
+		fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }))
+
+		expect(postMessage).toHaveBeenCalledWith({
+			type: "host_command",
+			command: "clemlab-code.openConversationInEditorTab",
+			taskId: "a",
+		})
+		expect(showTaskWithId).not.toHaveBeenCalled()
 	})
 
 	it("opens the full history from View all and hides itself with no sessions", () => {

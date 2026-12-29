@@ -19,6 +19,8 @@ const ClineCommands = {
 	WorktreesButton: prefix + ".worktreesButtonClicked",
 	/** Open the Clemlab Code UI in an editor tab, as its own view. */
 	OpenInEditorTab: prefix + ".openInEditorTab",
+	/** Open a conversation in its own editor tab (revealing the tab it already has). */
+	OpenConversationInEditorTab: prefix + ".openConversationInEditorTab",
 	TerminalOutput: prefix + ".addTerminalOutputToChat",
 	AddToChat: prefix + ".addToChat",
 	FixWithCline: prefix + ".fixWithCline",
@@ -40,6 +42,8 @@ const ClineCommands = {
  */
 const ClineViewIds = {
 	Sidebar: name + ".SidebarProvider",
+	/** The webview view type of a conversation's editor tab. */
+	EditorPanel: name + ".editorPanel",
 }
 
 /**

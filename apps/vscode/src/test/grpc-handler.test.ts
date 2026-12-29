@@ -45,6 +45,10 @@ describe("GrpcHandler Recording Middleware", () => {
 		sinon.stub(GrpcRecorder, "builder").returns(builderStub)
 		consoleWarnStub = sinon.stub(console, "warn")
 		mockController = sinon.createStubInstance(Controller)
+		// The handler runs inside `controller.runInView(request.view_id, …)` so a
+		// panel's call acts on the panel's own conversation. A stubbed method never
+		// invokes its callback, so the handler would never be reached at all.
+		mockController.runInView.callsFake((_viewId: string | undefined, fn: () => unknown) => fn())
 		mockPostMessage = sinon.stub().resolves(true)
 
 		const mockServiceHandlers = {

@@ -128,7 +128,12 @@ async function setup() {
 	const bridge = new RemoteBridge({
 		// The focused conversation is shared, so conversation-scoped RPCs are allowed.
 		getController: () =>
-			({ isRemoteControlEnabled: () => true, runRemoteOriginatedTask: (fn: () => Promise<any>) => fn() }) as any,
+			({
+				isRemoteControlEnabled: () => true,
+				runRemoteOriginatedTask: (fn: () => Promise<any>) => fn(),
+				runInView: (_viewId: string | undefined, fn: () => any) => fn(),
+				ensureRemoteView: () => {},
+			}) as any,
 		dispatch,
 		devices,
 		pairing,

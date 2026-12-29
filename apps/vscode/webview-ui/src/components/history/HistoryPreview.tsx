@@ -1,5 +1,8 @@
 import { StringRequest } from "@shared/proto/cline/common"
+import { HostCommands } from "@shared/WebviewMessage"
+import { ExternalLinkIcon } from "lucide-react"
 import { memo, useMemo } from "react"
+import { PLATFORM_CONFIG } from "@/config/platform.config"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskServiceClient } from "@/services/grpc-client"
 import { formatRelativeTime } from "@/utils/format"
@@ -28,6 +31,11 @@ const HistoryPreview = ({ showHistoryView }: HistoryPreviewProps) => {
 		)
 	}
 
+	// A conversation of its own editor tab: the sidebar keeps the one it shows.
+	const handleOpenInNewTab = (id: string) => {
+		PLATFORM_CONFIG.postMessage({ type: "host_command", command: HostCommands.OpenConversationInEditorTab, taskId: id })
+	}
+
 	if (previewItems.length === 0) {
 		return null
 	}
@@ -46,14 +54,22 @@ const HistoryPreview = ({ showHistoryView }: HistoryPreviewProps) => {
 			</div>
 			<ul className="m-0 p-0 list-none flex flex-col gap-0.5">
 				{previewItems.map((item) => (
-					<li key={item.id}>
+					<li className="flex items-center gap-1" key={item.id}>
 						<button
-							className="flex w-full items-center gap-3 rounded-md border-0 bg-transparent px-2 py-1.5 text-left text-sm text-foreground cursor-pointer hover:bg-list-hover"
+							className="flex min-w-0 flex-1 items-center gap-3 rounded-md border-0 bg-transparent px-2 py-1.5 text-left text-sm text-foreground cursor-pointer hover:bg-list-hover"
 							onClick={() => handleHistorySelect(item.id)}
 							title={item.task}
 							type="button">
 							<span className="min-w-0 flex-1 truncate">{item.task}</span>
 							<span className="shrink-0 text-xs text-description tabular-nums">{formatRelativeTime(item.ts)}</span>
+						</button>
+						<button
+							aria-label="Open in new tab"
+							className="shrink-0 rounded-md border-0 bg-transparent p-1 text-description cursor-pointer hover:bg-list-hover hover:text-foreground"
+							onClick={() => handleOpenInNewTab(item.id)}
+							title="Open in new tab"
+							type="button">
+							<ExternalLinkIcon className="size-3.5" />
 						</button>
 					</li>
 				))}

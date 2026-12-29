@@ -37,13 +37,28 @@ export interface RemoteClientTiming {
 	pingIntervalMs?: number
 	/** How long a socket may go without a `pong` before it is declared dead (default 45s). */
 	pongTimeoutMs?: number
+	/** How long a unary request may go unanswered before it is rejected (default 20s). */
+	requestTimeoutMs?: number
 }
 
 const SOCKET_OPEN = 1
 const PING_INTERVAL_MS = 20_000
 const PONG_TIMEOUT_MS = 45_000
+const REQUEST_TIMEOUT_MS = 20_000
 /** Custom close code reported when the heartbeat expires (not a protocol code). */
 export const HEARTBEAT_TIMEOUT_CODE = 4001
+
+/**
+ * Request ids are allocated from a process-wide counter, not per connection.
+ *
+ * The host keys its request registry by request id alone, and a socket's close
+ * handler cancels every id that socket used. Reusing `c1, c2, …` from a fresh
+ * counter after a reconnect therefore let a late close of the PREVIOUS socket
+ * cancel the NEW socket's state subscription: the app kept its transport and
+ * went on rendering, but no snapshot ever arrived again — a permanent freeze
+ * that only a reload cleared. Ids must stay unique for the page's lifetime.
+ */
+let nextRequestId = 1
 
 /**
  * WebSocket client for the Clemlab Code remote bridge.
@@ -54,15 +69,20 @@ export const HEARTBEAT_TIMEOUT_CODE = 4001
  */
 export class RemoteClient {
 	private socket?: SocketLike
-	private requestCounter = 1
-	private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>()
+	private pending = new Map<
+		string,
+		{ resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+	>()
 	private streams = new Map<string, StreamHandlers>()
 	private pingTimer?: ReturnType<typeof setInterval>
 	private closedByUs = false
 	/** When the oldest unanswered `ping` was sent; 0 when none is outstanding. */
 	private pingSentAt = 0
+	/** When the last frame of any kind arrived; 0 before the handshake. */
+	private lastFrameAt = 0
 	private readonly pingIntervalMs: number
 	private readonly pongTimeoutMs: number
+	private readonly requestTimeoutMs: number
 
 	/** Fired when the socket closes after a successful connect (revocation, network loss, disarm). */
 	onClose?: (info: { code: number; reason: string }) => void
@@ -77,6 +97,7 @@ export class RemoteClient {
 	) {
 		this.pingIntervalMs = timing.pingIntervalMs ?? PING_INTERVAL_MS
 		this.pongTimeoutMs = timing.pongTimeoutMs ?? PONG_TIMEOUT_MS
+		this.requestTimeoutMs = timing.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
 	}
 
 	get rpcUrl(): string {
@@ -112,6 +133,7 @@ export class RemoteClient {
 				if (!message) {
 					return
 				}
+				this.lastFrameAt = Date.now()
 				if (message.type === "welcome") {
 					this.pingSentAt = 0
 					this.startPing(socket)
@@ -173,7 +195,15 @@ export class RemoteClient {
 		})
 	}
 
-	/** Sends a unary request and resolves with the decoded response message. */
+	/**
+	 * Sends a unary request and resolves with the decoded response message.
+	 *
+	 * Every request is bounded by `requestTimeoutMs`. Without it a response the
+	 * host never sends (its request was cancelled, the socket went half-open
+	 * without a close event, …) left the promise unsettled forever, and callers
+	 * that serialize their work behind a single in-flight flag — the transcript
+	 * sync does — stopped doing anything at all.
+	 */
 	request(service: string, method: string, message: unknown): Promise<any> {
 		const request_id = this.allocateRequestId()
 		return new Promise((resolve, reject) => {
@@ -181,7 +211,12 @@ export class RemoteClient {
 				reject(new Error("Not connected to the bridge"))
 				return
 			}
-			this.pending.set(request_id, { resolve, reject })
+			const timer = setTimeout(() => {
+				if (this.pending.delete(request_id)) {
+					reject(new Error(`${service}.${method} timed out`))
+				}
+			}, this.requestTimeoutMs)
+			this.pending.set(request_id, { resolve, reject, timer })
 			this.send({ service, method, message, request_id, is_streaming: false })
 		})
 	}
@@ -208,8 +243,14 @@ export class RemoteClient {
 		}
 	}
 
-	private isOpen(): boolean {
+	/** True while the socket is open and usable. */
+	isOpen(): boolean {
 		return Boolean(this.socket && this.socket.readyState === SOCKET_OPEN)
+	}
+
+	/** When the last frame arrived from the bridge (0 before the handshake). */
+	get lastFrameTime(): number {
+		return this.lastFrameAt
 	}
 
 	close(): void {
@@ -226,7 +267,7 @@ export class RemoteClient {
 	}
 
 	private allocateRequestId(): string {
-		return `c${this.requestCounter++}`
+		return `c${nextRequestId++}`
 	}
 
 	private send(request: GrpcRequest): void {
@@ -238,13 +279,20 @@ export class RemoteClient {
 		if (!socket || socket.readyState !== SOCKET_OPEN) {
 			return
 		}
-		socket.send(JSON.stringify(frame))
+		try {
+			socket.send(JSON.stringify(frame))
+		} catch {
+			// Safari throws from send() when the connection is already gone but
+			// readyState has not flipped yet. The close event (or the heartbeat)
+			// tears the socket down; a throw here must not escape into a timer.
+		}
 	}
 
 	private handleResponse(response: GrpcResponse): void {
 		const pending = this.pending.get(response.request_id)
 		if (pending) {
 			this.pending.delete(response.request_id)
+			clearTimeout(pending.timer)
 			if (response.error) {
 				pending.reject(new Error(response.error))
 			} else {
@@ -270,6 +318,7 @@ export class RemoteClient {
 
 	private rejectAll(error: Error): void {
 		for (const [, pending] of this.pending) {
+			clearTimeout(pending.timer)
 			pending.reject(error)
 		}
 		this.pending.clear()
@@ -302,7 +351,13 @@ export class RemoteClient {
 			// time the phone came back. Now the wake-up sends a ping and only a ping
 			// that stays unanswered for `pongTimeoutMs` is a dead socket.
 			this.pingSentAt = now
-			socket.send(JSON.stringify({ type: "ping" }))
+			try {
+				socket.send(JSON.stringify({ type: "ping" }))
+			} catch {
+				// Safari throws here once the connection is gone; that is exactly
+				// the half-open case the heartbeat exists to detect.
+				this.dropSocket(socket, { code: HEARTBEAT_TIMEOUT_CODE, reason: "heartbeat timeout" })
+			}
 		}, this.pingIntervalMs)
 	}
 

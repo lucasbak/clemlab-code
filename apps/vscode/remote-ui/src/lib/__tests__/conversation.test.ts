@@ -20,6 +20,7 @@ import {
 	parseAskQuestion,
 	parsePlanModeResponse,
 	prependOlderMessages,
+	prunePartials,
 	type QueuedPrompt,
 	queuedSummary,
 	summarizeNarration,
@@ -482,5 +483,49 @@ describe("describeCommand", () => {
 		expect(narrations.get(4)).toBeUndefined()
 		expect(narrations.get(7)).toBeUndefined()
 		expect(narrations.get(10)).toBe("Rerunning the suite")
+	})
+})
+
+describe("prunePartials", () => {
+	test("drops a partial the transcript has already finalized", () => {
+		const base = [say(2, "text", "final answer", { partial: false, seq: 9 })]
+		const partials = { 2: say(2, "text", "streamed half", { partial: true, seq: 8 }) }
+		expect(prunePartials(base, partials)).toEqual({})
+	})
+
+	test("keeps a partial that is newer than the row the transcript holds", () => {
+		const base = [say(2, "text", "streamed half", { partial: true, seq: 8 })]
+		const partials = { 2: say(2, "text", "streamed further", { partial: true, seq: 11 }) }
+		expect(prunePartials(base, partials)).toEqual(partials)
+	})
+
+	test("drops a streamed row older than the newest stamped row", () => {
+		const base = [say(1, "task", "hi", { seq: 4 }), say(3, "text", "later", { seq: 12 })]
+		const partials = {
+			2: say(2, "text", "abandoned stream", { partial: true, seq: 5 }),
+			4: say(4, "text", "live stream", { partial: true, seq: 13 }),
+		}
+		expect(Object.keys(prunePartials(base, partials))).toEqual(["4"])
+	})
+
+	test("keeps a partial the transcript has not delivered yet", () => {
+		const base = [say(1, "task", "hi", { seq: 4 })]
+		const partials = { 2: say(2, "text", "streaming", { partial: true, seq: 5 }) }
+		expect(prunePartials(base, partials)).toEqual(partials)
+	})
+
+	test("returns the same object when nothing is dropped", () => {
+		// Callers hand this straight to setState: a fresh object on every chunk
+		// would re-render the transcript for nothing.
+		const base = [say(1, "task", "hi", { seq: 4 })]
+		const partials = { 2: say(2, "text", "streaming", { partial: true, seq: 5 }) }
+		expect(prunePartials(base, partials)).toBe(partials)
+		expect(prunePartials(base, {})).toEqual({})
+	})
+
+	test("keeps an unstamped legacy partial the transcript does not carry", () => {
+		const base = [say(1, "task", "hi")]
+		const partials = { 2: say(2, "text", "streaming", { partial: true }) }
+		expect(prunePartials(base, partials)).toEqual(partials)
 	})
 })
