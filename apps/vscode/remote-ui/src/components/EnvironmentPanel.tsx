@@ -95,7 +95,6 @@ export function EnvironmentPanel({
 	const [showAllOutputs, setShowAllOutputs] = useState(false)
 	const [notifyState, setNotifyState] = useState<NotifyState>("checking")
 	const [notifyError, setNotifyError] = useState<string | null>(null)
-	// The app's channel (P2c, ADR-0041): the shell injects the device token, the platform is told.
 	const [apnsState, setApnsState] = useState<ApnsState>(apnsDevice ? "checking" : "off")
 	const [apnsError, setApnsError] = useState<string | null>(null)
 	const task = state?.currentTaskItem
