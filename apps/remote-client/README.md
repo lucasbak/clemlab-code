@@ -47,6 +47,35 @@ requests aimed at any other conversation are refused by the bridge.
 - The switch is a property of the live conversation: a window reload shares
   nothing until you switch a conversation on again.
 
+## Platform mode (P2c, ADR-0040)
+
+By default the app is the *local* client: the bundled `remote-ui` talks to the
+extension's bridge on a workstation (pairing, device token).
+
+Pointed at a platform, the same app is a **platform client**: the window loads
+the platform's own `/code/app/` — the bundle the dashboard serves, in the same
+WKWebView — so the session cookie, the machine picker, the relay, attachments
+and push are the dashboard's, unchanged. The app holds no credential of its
+own: the platform session lives in the webview's cookie store, and the
+platform's page is given no Tauri API (no capability names a remote origin).
+
+```bash
+# macOS: the app's config directory is ~/Library/Application Support/com.clemlab.code.remote
+mkdir -p "$HOME/Library/Application Support/com.clemlab.code.remote"
+echo '{"url": "https://builder22.clemlab.internal"}' \
+  > "$HOME/Library/Application Support/com.clemlab.code.remote/platform.json"
+```
+
+Restart the app: it opens `https://builder22.clemlab.internal/code/app/` and
+signs in on the platform's own page. Delete `platform.json` to go back to the
+local bridge client. The user agent carries `ClemlabCodeRemote/<version>` so the
+machine's audit trail says *App · macOS* rather than *Safari · macOS*.
+
+Not in this slice: notifications in the app. A WKWebView has no Web Push, so the
+app is notified by APNs — the platform's APNs sender and device-token registry
+are P2c's second slice (ADR-0040) and need the owner's APNs key; `clemlabcode://`
+will be the click target of those notifications.
+
 ## Notes
 
 - `bun run build` runs `bun run build` in `apps/vscode/remote-ui` first, so the

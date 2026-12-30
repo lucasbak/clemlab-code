@@ -1,7 +1,11 @@
 {
 	"$schema": "../gen/schemas/desktop-schema.json",
 	"identifier": "default",
-	"description": "Default capability for the Clemlab Code Remote window",
-	"windows": ["main"],
-	"permissions": ["core:default"]
+	"description": "Default capability for the Clemlab Code Remote window. No `remote` entry: in platform mode the window shows the platform's own /code/app/ and that page gets no Tauri API (P2c, ADR-0040).",
+	"windows": [
+		"main"
+	],
+	"permissions": [
+		"core:default"
+	]
 }

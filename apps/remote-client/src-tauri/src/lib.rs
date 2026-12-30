@@ -1,10 +1,48 @@
-/// Clemlab Code Remote — Tauri shell around the shared `remote-ui` web client.
+/// Clemlab Code Remote — the Tauri shell around the shared `remote-ui` web client.
 ///
-/// The frontend is the same Vite bundle the bridge serves at `https://<host>:8899/`,
-/// so pairing, state streaming and RPC all use the identical protocol.
+/// Two modes (P2c, ADR-0040):
+///
+/// - **local**: the bundled `remote-ui` talks to the extension's bridge on the workstation (pairing, device token),
+///   exactly as before;
+/// - **platform**: the window loads the platform's own `/code/app/` — the same bundle, the same session cookie, the
+///   same relay, upload and push hops — so the app holds no credential of its own (the session lives in the webview's
+///   own cookie store) and the platform's page gets no Tauri API (no capability names a remote origin).
+///   `<app config dir>/platform.json`, `{"url": "https://platform.example"}`, selects it.
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// The user-agent token the remote UI recognises (P2c, ADR-0040): the machine's audit trail says App, not Safari.
+const APP_UA_TOKEN: &str = concat!("ClemlabCodeRemote/", env!("CARGO_PKG_VERSION"));
+/// A macOS WKWebView user agent, the browser part of it: the app's token goes after it.
+const DESKTOP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+
+/// The platform this install drives, if any: `<app config dir>/platform.json` holding `{"url": "https://host"}`.
+/// A missing or malformed file, or a URL that is not https, leaves the app in local mode.
+fn platform_url(app: &tauri::App) -> Option<tauri::Url> {
+	let dir = app.path().app_config_dir().ok()?;
+	let text = std::fs::read_to_string(dir.join("platform.json")).ok()?;
+	let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+	let base = value.get("url")?.as_str()?.trim().trim_end_matches('/');
+	let url = tauri::Url::parse(&format!("{base}/code/app/")).ok()?;
+	(url.scheme() == "https" && url.host_str().is_some()).then_some(url)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
 	tauri::Builder::default()
+		.setup(|app| {
+			let platform = platform_url(app);
+			let url = match &platform {
+				Some(url) => WebviewUrl::External(url.clone()),
+				None => WebviewUrl::App("index.html".into()),
+			};
+			WebviewWindowBuilder::new(app, "main", url)
+				.title(if platform.is_some() { "Clemlab Code" } else { "Clemlab Code Remote" })
+				.inner_size(460.0, 820.0)
+				.min_inner_size(380.0, 560.0)
+				.user_agent(format!("{DESKTOP_UA} {APP_UA_TOKEN}"))
+				.build()?;
+			Ok(())
+		})
 		.run(tauri::generate_context!())
-		.expect("error while running Clemlab Code Remote")
+		.expect("error while running Clemlab Code Remote");
 }

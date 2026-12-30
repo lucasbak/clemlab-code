@@ -10,17 +10,7 @@
 		"beforeBuildCommand": "sh -c 'cd \"$(git rev-parse --show-toplevel)/apps/vscode/remote-ui\" && exec bun run build'"
 	},
 	"app": {
-		"windows": [
-			{
-				"label": "main",
-				"title": "Clemlab Code Remote",
-				"width": 460,
-				"height": 820,
-				"minWidth": 380,
-				"minHeight": 560,
-				"resizable": true
-			}
-		],
+		"windows": [],
 		"security": {
 			"csp": null
 		}

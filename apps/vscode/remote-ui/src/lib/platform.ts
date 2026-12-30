@@ -91,18 +91,22 @@ export function platformClientId(): string {
 	return fresh
 }
 
-/** What the machine calls this client in its audit trail: the browser, on the platform it runs on. */
-export function platformClientName(): string {
-	const ua = globalThis.navigator?.userAgent ?? ""
-	const browser = /Edg\//.test(ua)
-		? "Edge"
-		: /Chrome\//.test(ua)
-			? "Chrome"
-			: /Safari\//.test(ua)
-				? "Safari"
-				: /Firefox\//.test(ua)
-					? "Firefox"
-					: "Browser"
+/** What the machine calls this client in its audit trail: the browser, or the app, on the platform it runs on. */
+export function platformClientName(ua: string = globalThis.navigator?.userAgent ?? ""): string {
+	// The macOS/iOS app (P2c, ADR-0040) is the same bundle in a WKWebView with its own user-agent token; the
+	// machine's audit trail then says App rather than Safari.
+	const app = /ClemlabCodeRemote\//.test(ua)
+	const browser = app
+		? "App"
+		: /Edg\//.test(ua)
+			? "Edge"
+			: /Chrome\//.test(ua)
+				? "Chrome"
+				: /Safari\//.test(ua)
+					? "Safari"
+					: /Firefox\//.test(ua)
+						? "Firefox"
+						: "Browser"
 	const os = /iPhone|iPad/.test(ua)
 		? "iOS"
 		: /Android/.test(ua)

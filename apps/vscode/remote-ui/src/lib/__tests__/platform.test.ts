@@ -78,6 +78,23 @@ describe("platform mode (ADR-0037)", () => {
 		expect(platformClientName()).toMatch(/^[A-Za-z]+ · [A-Za-z]+$/)
 	})
 
+	it("names the macOS/iOS app as App, not Safari, in the machine's audit trail (P2c, ADR-0040)", () => {
+		const appMac =
+			"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 ClemlabCodeRemote/0.1.0"
+		const appIOS =
+			"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 ClemlabCodeRemote/0.1.0"
+		expect(platformClientName(appMac)).toBe("App · macOS")
+		expect(platformClientName(appIOS)).toBe("App · iOS")
+		// a browser is still named by its browser, and the same bundle in Safari without the token is Safari
+		expect(platformClientName(appMac.replace(" ClemlabCodeRemote/0.1.0", ""))).toBe("Safari · macOS")
+		expect(
+			platformClientName(
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+			),
+		).toBe("Chrome · macOS")
+		expect(platformClientName("")).toBe("Browser · Web")
+	})
+
 	it("remembers the chosen machine and forgets it on request", () => {
 		withStorage(() => {
 			clearChosenMachine()
