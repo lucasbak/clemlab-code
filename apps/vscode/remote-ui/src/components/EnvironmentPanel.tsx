@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
 	aggregateApiReqs,
 	autoApprovalChips,
@@ -20,8 +20,10 @@ import {
 	ensureSubscription,
 	pushSupport,
 	readApnsDevice,
+	registerApnsDevice,
 	reportSubscription,
 	showTestNotification,
+	unregisterApnsDevice,
 } from "../lib/push"
 import type { WelcomeInfo } from "../lib/remote-client"
 
@@ -46,6 +48,7 @@ interface EnvironmentPanelProps {
 }
 
 type NotifyState = "checking" | "ready" | "needs-install" | "unsupported" | "denied" | "on" | "off" | "working"
+type ApnsState = "checking" | "on" | "off" | "unconfigured" | "failed" | "working"
 
 function Card({ children }: { children: ReactNode }) {
 	return <section className="card">{children}</section>
@@ -86,11 +89,15 @@ export function EnvironmentPanel({
 	// session cookie is the credential (the dashboard adds the bearer).
 	const subscribeBase = pushBase ?? baseUrl
 	const vapidKey = pushKey ?? welcome.pushPublicKey
-	// The app's shell injects its APNs device token (P2c, ADR-0041): this page has no Web Push to offer.
-	const apnsDevice = readApnsDevice()
+	// The app's shell injects its APNs device token (P2c, ADR-0041): this page has no Web Push to offer. The
+	// token is written before the page runs and never changes, so one read is enough (and keeps the effect stable).
+	const apnsDevice = useMemo(readApnsDevice, [])
 	const [showAllOutputs, setShowAllOutputs] = useState(false)
 	const [notifyState, setNotifyState] = useState<NotifyState>("checking")
 	const [notifyError, setNotifyError] = useState<string | null>(null)
+	// The app's channel (P2c, ADR-0041): the shell injects the device token, the platform is told.
+	const [apnsState, setApnsState] = useState<ApnsState>(apnsDevice ? "checking" : "off")
+	const [apnsError, setApnsError] = useState<string | null>(null)
 	const task = state?.currentTaskItem
 	const totals = aggregateApiReqs(messages)
 	const files = filesTouched(messages)
@@ -99,6 +106,45 @@ export function EnvironmentPanel({
 	const model = modelLabel(state)
 	const provider = providerLabel(state)
 	const project = projectName(task?.cwdOnTaskInitialization) || "—"
+
+	// The app's device: report it once and say what the platform answered (503 = no APNs key).
+	useEffect(() => {
+		if (!apnsDevice) {
+			return
+		}
+		let cancelled = false
+		void registerApnsDevice(subscribeBase, apnsDevice).then((report) => {
+			if (cancelled) {
+				return
+			}
+			setApnsState(report.ok ? "on" : report.status === 503 ? "unconfigured" : "failed")
+			setApnsError(report.ok ? null : report.detail || `The platform answered ${report.status}.`)
+		})
+		return () => {
+			cancelled = true
+		}
+	}, [apnsDevice, subscribeBase])
+
+	const turnApnsOn = async () => {
+		if (!apnsDevice) {
+			return
+		}
+		setApnsState("working")
+		setApnsError(null)
+		const report = await registerApnsDevice(subscribeBase, apnsDevice)
+		setApnsState(report.ok ? "on" : report.status === 503 ? "unconfigured" : "failed")
+		setApnsError(report.ok ? null : report.detail || `The platform answered ${report.status}.`)
+	}
+
+	const turnApnsOff = async () => {
+		if (!apnsDevice) {
+			return
+		}
+		setApnsState("working")
+		setApnsError(null)
+		await unregisterApnsDevice(subscribeBase, apnsDevice.token)
+		setApnsState("off")
+	}
 
 	// Reflect the browser's actual push state: unsupported / needs Home Screen
 	// install / blocked / subscribed / not subscribed.
@@ -315,10 +361,29 @@ export function EnvironmentPanel({
 				<section className="rail-section">
 					<h3>Notifications</h3>
 					{apnsDevice ? (
-						<div className="muted small">
-							Notifications are delivered by the Clemlab Code app for this device. Turn them on or off in System
-							Settings → Notifications → Clemlab Code.
-						</div>
+						<>
+							<div className="muted small">
+								{apnsState === "unconfigured"
+									? "The platform is not set up to notify the app yet."
+									: apnsState === "failed"
+										? "The platform refused this device."
+										: apnsState === "off"
+											? "Off — the platform will not notify this device."
+											: "Notifications are delivered by the Clemlab Code app for this device. The system permission is in Settings → Notifications → Clemlab Code; this switch tells the platform whether to send to it."}
+							</div>
+							<div className="chips">
+								{apnsState === "on" ? (
+									<button className="rail-link" onClick={turnApnsOff} type="button">
+										Turn off
+									</button>
+								) : apnsState === "off" || apnsState === "failed" ? (
+									<button className="rail-link" onClick={turnApnsOn} type="button">
+										Turn on
+									</button>
+								) : null}
+							</div>
+							{apnsError ? <div className="error small">{apnsError}</div> : null}
+						</>
 					) : notifyState === "unsupported" ? (
 						<div className="muted small">This browser does not support Web Push.</div>
 					) : notifyState === "needs-install" ? (

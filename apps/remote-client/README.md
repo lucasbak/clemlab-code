@@ -71,10 +71,27 @@ signs in on the platform's own page. Delete `platform.json` to go back to the
 local bridge client. The user agent carries `ClemlabCodeRemote/<version>` so the
 machine's audit trail says *App · macOS* rather than *Safari · macOS*.
 
-Not in this slice: notifications in the app. A WKWebView has no Web Push, so the
-app is notified by APNs — the platform's APNs sender and device-token registry
-are P2c's second slice (ADR-0040) and need the owner's APNs key; `clemlabcode://`
-will be the click target of those notifications.
+### Notifications (APNs, ADR-0041)
+
+A WKWebView has no Web Push, so the app is notified by APNs, not by the browser's
+push. The platform's half is built: the provider key (`CLEMLAB_CODE_APNS_KEY_FILE`
+`/run/secrets/apns/key`, `_KEY_ID`, `_TEAM_ID`), the device registry
+(`orch.code_push_device`), the routes (`POST /code/v1/push/apns` and
+`.../apns/unregister`) and the dashboard hops. The notification carries
+`url: clemlabcode://machine/<id>`.
+
+What this shell still has to do, on `studio` and signed (an unsigned `.app` gets
+no APNs token):
+
+1. a provisioning profile with the `aps-environment` entitlement;
+2. `NSApplication.shared.registerForRemoteNotifications()` at launch and the
+device token from the app delegate, injected into the page as
+   `window.__clemlabApns = { token, topic: "com.clemlab.code.remote", environment }`
+   (an initialization script on the platform-mode window — no Tauri IPC is
+   needed, and the page reports the token to `/code/app/api/push/apns` with the
+   platform session);
+3. the `clemlabcode://` URL scheme, opening `<platform>/code/app/?machine_id=<id>`
+   in the window when a notification is clicked.
 
 ## Notes
 

@@ -82,7 +82,11 @@ describe("the app's APNs device (P2c, ADR-0041)", () => {
 			})
 		}) as unknown as typeof fetch
 
-		await registerApnsDevice("/code/app/api/", { token: TOKEN, environment: "production" })
+		expect(await registerApnsDevice("/code/app/api/", { token: TOKEN, environment: "production" })).toEqual({
+			ok: true,
+			status: 200,
+			detail: "",
+		})
 		expect(calls[0].url).toBe("/code/app/api/push/apns")
 		expect(calls[0].init.method).toBe("POST")
 		expect(calls[0].init.credentials).toBe("include")
@@ -96,7 +100,16 @@ describe("the app's APNs device (P2c, ADR-0041)", () => {
 				status: 503,
 				headers: { "Content-Type": "application/json" },
 			})) as unknown as typeof fetch
-		await expect(registerApnsDevice("/code/app/api", { token: TOKEN })).rejects.toThrow("503")
+		const refused = await registerApnsDevice("/code/app/api", { token: TOKEN })
+		expect(refused).toEqual({ ok: false, status: 503, detail: JSON.stringify({ error: "apns_not_configured" }) })
+		globalThis.fetch = (async () => {
+			throw new Error("offline")
+		}) as unknown as typeof fetch
+		expect(await registerApnsDevice("/code/app/api", { token: TOKEN })).toEqual({
+			ok: false,
+			status: 0,
+			detail: "The platform could not be reached.",
+		})
 
 		const calls: Array<{ url: string; init: RequestInit }> = []
 		globalThis.fetch = (async (url: string, init: RequestInit) => {

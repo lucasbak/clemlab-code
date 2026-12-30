@@ -218,17 +218,28 @@ export function readApnsDevice(): ApnsDevice | null {
 	}
 }
 
-/** Reports the app's device token for the signed-in human. Throws when the platform refuses it. */
-export async function registerApnsDevice(base: string, device: ApnsDevice): Promise<void> {
-	const response = await fetch(`${base.replace(/\/+$/, "")}/push/apns`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		credentials: "include",
-		body: JSON.stringify(device),
-	})
-	if (!response.ok) {
-		const detail = await response.text().catch(() => "")
-		throw new Error(`The platform refused the device (${response.status})${detail ? `: ${detail}` : ""}`)
+export interface ApnsReport {
+	ok: boolean
+	/** The platform's answer (0 when it could not be reached). */
+	status: number
+	detail: string
+}
+
+/**
+ * Reports the app's device token for the signed-in human. A refusal is a report, not an
+ * exception: the Environment panel says which one it was (503 = the platform has no APNs key).
+ */
+export async function registerApnsDevice(base: string, device: ApnsDevice): Promise<ApnsReport> {
+	try {
+		const response = await fetch(`${base.replace(/\/+$/, "")}/push/apns`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			credentials: "include",
+			body: JSON.stringify(device),
+		})
+		return { ok: response.ok, status: response.status, detail: response.ok ? "" : await response.text().catch(() => "") }
+	} catch {
+		return { ok: false, status: 0, detail: "The platform could not be reached." }
 	}
 }
 

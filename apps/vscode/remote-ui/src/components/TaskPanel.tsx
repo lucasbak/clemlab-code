@@ -670,7 +670,7 @@ export function TaskPanel({
 		if (!device) {
 			return
 		}
-		void registerApnsDevice(subscribeBase, device).catch(() => undefined)
+		void registerApnsDevice(subscribeBase, device)
 	}, [platform, subscribeBase])
 
 	// Presence: the host suppresses notifications while the app is on screen.
