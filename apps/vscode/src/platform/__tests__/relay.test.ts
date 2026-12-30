@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { RemoteAuditLog } from "../../remote/audit"
 import { RemoteBridge, type RemoteGrpcDispatcher } from "../../remote/server"
-import { isRelayClientFrame, PlatformRelay, RelaySocket } from "../relay"
+import { isRelayClientFrame, MAX_RELAY_UPLOAD_BYTES, PlatformRelay, RelaySocket } from "../relay"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -131,6 +131,100 @@ describe("PlatformRelay", () => {
 		expect(isRelayClientFrame({ type: "presence", visible: true })).toBe(true)
 		expect(isRelayClientFrame({ type: "relay_open" })).toBe(false)
 		expect(isRelayClientFrame(null)).toBe(false)
+	})
+})
+
+describe("PlatformRelay attachments (P2b)", () => {
+	/** A relay with an in-memory upload store: records what the host would write to disk. */
+	function uploadHost(options: { store?: boolean } = {}) {
+		const sent: any[] = []
+		const stored: { name: string; mime?: string; body: Buffer }[] = []
+		const relay = new PlatformRelay({
+			send: (frame) => {
+				sent.push(frame)
+				return true
+			},
+			enabled: () => true,
+			open: () => {},
+			store:
+				options.store === false
+					? undefined
+					: async (name, mime, body) => {
+							stored.push({ name, mime, body })
+							return { path: `/uploads/x-${name}`, name, size: body.length, kind: "file", mime }
+						},
+		})
+		return { relay, sent, stored }
+	}
+
+	it("assembles the chunks, stores the file and answers with the path the host stored it at", async () => {
+		const { relay, sent, stored } = uploadHost()
+		const body = Buffer.from("an attachment from the platform — ünïcode", "utf8")
+		const half = Math.floor(body.length / 2)
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "r1", name: "notes.txt", mime: "text/plain", size: body.length })
+		relay.handleFrame({ type: "relay_upload_chunk", req_id: "r1", seq: 0, data: body.subarray(0, half).toString("base64") })
+		relay.handleFrame({ type: "relay_upload_chunk", req_id: "r1", seq: 1, data: body.subarray(half).toString("base64") })
+		relay.handleFrame({ type: "relay_upload_end", req_id: "r1" })
+		await until(() => sent.some((f) => f.type === "relay_upload_ok"))
+		expect(stored).toHaveLength(1)
+		expect(stored[0].body.equals(body)).toBe(true)
+		expect(stored[0].name).toBe("notes.txt")
+		expect(sent.find((f) => f.type === "relay_upload_ok")).toEqual({
+			type: "relay_upload_ok",
+			req_id: "r1",
+			upload: { path: "/uploads/x-notes.txt", name: "notes.txt", size: body.length, kind: "file", mime: "text/plain" },
+		})
+	})
+
+	it("refuses an upload that is too large, cut short, empty, or when this machine cannot store one", async () => {
+		const { relay, sent } = uploadHost()
+		const error = (reqId: string) => sent.find((f) => f.type === "relay_upload_error" && f.req_id === reqId)?.message
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "big", name: "huge.bin", size: MAX_RELAY_UPLOAD_BYTES + 1 })
+		expect(error("big")).toContain("too large")
+		// no declared size: the cap is enforced on what actually arrives
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "sneaky", name: "huge.bin" })
+		relay.handleFrame({
+			type: "relay_upload_chunk",
+			req_id: "sneaky",
+			data: Buffer.alloc(MAX_RELAY_UPLOAD_BYTES + 1).toString("base64"),
+		})
+		expect(error("sneaky")).toContain("too large")
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "short", name: "a.txt", size: 10 })
+		relay.handleFrame({ type: "relay_upload_chunk", req_id: "short", data: Buffer.from("abc").toString("base64") })
+		relay.handleFrame({ type: "relay_upload_end", req_id: "short" })
+		expect(error("short")).toContain("cut short")
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "empty", name: "a.txt", size: 0 })
+		expect(error("empty")).toContain("too large")
+		const noStore = uploadHost({ store: false })
+		noStore.relay.handleFrame({ type: "relay_upload_begin", req_id: "nostore", name: "a.txt", size: 3 })
+		expect(noStore.sent.find((f) => f.req_id === "nostore")?.message).toContain("cannot receive attachments")
+	})
+
+	it("reports a store that failed and drops a half-received upload when the tunnel goes", async () => {
+		const sent: any[] = []
+		const relay = new PlatformRelay({
+			send: (frame) => {
+				sent.push(frame)
+				return true
+			},
+			enabled: () => true,
+			open: () => {},
+			store: async () => {
+				throw new Error("disk is full")
+			},
+		})
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "r1", name: "a.txt", size: 3 })
+		relay.handleFrame({ type: "relay_upload_chunk", req_id: "r1", data: Buffer.from("abc").toString("base64") })
+		relay.handleFrame({ type: "relay_upload_end", req_id: "r1" })
+		await until(() => sent.some((f) => f.type === "relay_upload_error"))
+		expect(sent.find((f) => f.type === "relay_upload_error")?.message).toBe("disk is full")
+		// a partial upload is forgotten with the tunnel: the end frame after a reconnect cannot resurrect it
+		relay.handleFrame({ type: "relay_upload_begin", req_id: "r2", name: "b.txt", size: 3 })
+		relay.handleFrame({ type: "relay_upload_chunk", req_id: "r2", data: Buffer.from("abc").toString("base64") })
+		relay.reset()
+		const before = sent.length
+		relay.handleFrame({ type: "relay_upload_end", req_id: "r2" })
+		expect(sent.length).toBe(before)
 	})
 })
 

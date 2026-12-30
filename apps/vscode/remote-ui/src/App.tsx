@@ -325,6 +325,7 @@ export function App() {
 				baseUrl={target?.baseUrl ?? window.location.origin}
 				client={client}
 				connection={phase === "connected" ? "online" : "reconnecting"}
+				machineId={machine?.machine_id}
 				onDisconnect={() => forget(null)}
 				platform
 				token=""

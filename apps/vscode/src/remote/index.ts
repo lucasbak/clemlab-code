@@ -45,6 +45,15 @@ export function activeRemoteBridge(): RemoteBridge | undefined {
 }
 
 /**
+ * Where attachments are stored on this machine — from a paired device (the
+ * bridge's `/upload`) and from a platform client (the relay's upload frames,
+ * P2b, ADR-0038). One directory, so the SDK reads both the same way.
+ */
+export function remoteUploadsDir(context: vscode.ExtensionContext): string {
+	return path.join(context.globalStorageUri.fsPath, "remote-uploads")
+}
+
+/**
  * Stops the bridge so its listening socket is released before the extension host
  * exits. Awaited from `deactivate()`: on a window reload VS Code starts the new
  * host while the old one is still shutting down, and a lingering listener is what
@@ -142,7 +151,7 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 		},
 		// Uploaded files live next to the extension's other state so they survive
 		// temp-dir cleanup and are easy to find from the host machine.
-		uploadsDir: path.join(context.globalStorageUri.fsPath, "remote-uploads"),
+		uploadsDir: remoteUploadsDir(context),
 	})
 
 	let arming = false

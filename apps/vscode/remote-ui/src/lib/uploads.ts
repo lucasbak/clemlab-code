@@ -30,12 +30,18 @@ export interface UploadResponseBody {
 	dataUrl?: string
 }
 
-/** Uploads one file to the bridge's `/upload` endpoint. Throws with a readable message. */
-export async function uploadFile(baseUrl: string, token: string, file: File): Promise<UploadedFile> {
-	const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/upload`, {
+/**
+ * Uploads one file to the host. Local mode: the bridge's `/upload` on the host's own
+ * listener. Platform mode (ADR-0038): the dashboard's `/code/app/upload`, which adds
+ * the session's credential and has the platform carry the bytes down the tunnel to the
+ * same host path — `machineId` names the machine to send it to. Throws with a readable message.
+ */
+export async function uploadFile(baseUrl: string, token: string, file: File, machineId?: string): Promise<UploadedFile> {
+	const query = machineId ? `?machine_id=${encodeURIComponent(machineId)}` : ""
+	const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/upload${query}`, {
 		method: "POST",
 		headers: {
-			Authorization: `Bearer ${token}`,
+			...(token ? { Authorization: `Bearer ${token}` } : {}),
 			"Content-Type": file.type || "application/octet-stream",
 			// Header values must be ISO-8859-1: the name is URI-encoded and decoded on the host.
 			"X-File-Name": encodeURIComponent(file.name),

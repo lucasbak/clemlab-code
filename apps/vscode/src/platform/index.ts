@@ -4,7 +4,8 @@ import type { Controller } from "@/core/controller/index"
 import { addStateUpdateListener } from "@/core/controller/state/subscribeToState"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
-import { activeRemoteBridge } from "@/remote/index"
+import { activeRemoteBridge, remoteUploadsDir } from "@/remote/index"
+import { storeUpload } from "@/remote/uploads"
 import type { OpenTaskTab } from "@/shared/ExtensionMessage"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
@@ -87,6 +88,9 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 			bridge.openRelaySession(socket, client)
 			Logger.info(`[Platform] relay session ${socket.connId} opened for ${client.clientName} (${client.clientId})`)
 		},
+		// Attachments (P2b, ADR-0038): the platform carries the bytes down the tunnel; the file is stored exactly
+		// where a paired device's upload lands, so the SDK reads both the same way.
+		store: (name, mime, body) => storeUpload({ dir: remoteUploadsDir(context), name, body, mime }),
 	})
 
 	/** User-facing notices go through the host bridge, so they read the same in every host. */

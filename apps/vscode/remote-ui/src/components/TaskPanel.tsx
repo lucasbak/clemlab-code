@@ -45,8 +45,10 @@ interface TaskPanelProps {
 	token: string
 	/** `reconnecting` while the socket is down and the app is retrying. */
 	connection: "online" | "reconnecting"
-	/** Platform mode (ADR-0037): relayed through the platform; uploads and push arrive with P2b. */
+	/** Platform mode (ADR-0037): relayed through the platform; the platform's own endpoints take uploads (P2b). */
 	platform?: boolean
+	/** The machine this platform client is driving (platform mode): where an attachment is sent (P2b, ADR-0038). */
+	machineId?: string
 	onDisconnect: () => void
 }
 
@@ -97,7 +99,7 @@ function numberOr(...values: unknown[]): number {
 	return 0
 }
 
-export function TaskPanel({ client, welcome, baseUrl, token, connection, platform, onDisconnect }: TaskPanelProps) {
+export function TaskPanel({ client, welcome, baseUrl, token, connection, platform, machineId, onDisconnect }: TaskPanelProps) {
 	const [state, setState] = useState<ExtensionState | null>(null)
 	const [partials, setPartials] = useState<Record<number, ClineMessage>>({})
 	const [transcript, setTranscript] = useState<ClineMessage[]>([])
@@ -666,14 +668,13 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, platfor
 
 	// Attachments are uploaded to the host (where the extension runs) and then
 	// referenced by absolute path / data URL in the RPC that carries the prompt.
-	// A platform client (ADR-0037) has no path to the host's listener: the
-	// platform's own upload endpoint arrives with P2b, so until then it says so.
+	// A platform client (ADR-0038) has no path to the host's listener: it posts to
+	// the dashboard's own `/code/app/upload`, which adds the session's credential
+	// and has the platform carry the bytes down the tunnel to the same host path.
+	const httpBase = platform ? `${baseUrl.replace(/\/+$/, "")}/code/app` : baseUrl
 	const uploadAttachment = useCallback(
-		(file: File) =>
-			platform
-				? Promise.reject(new Error("Attaching files from the platform is not available yet."))
-				: uploadFile(baseUrl, token, file),
-		[baseUrl, token, platform],
+		(file: File) => uploadFile(httpBase, token, file, platform ? machineId : undefined),
+		[httpBase, token, platform, machineId],
 	)
 
 	const respond = useCallback(

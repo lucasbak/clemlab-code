@@ -1,3 +1,4 @@
+import type { UploadResponse } from "../remote/protocol"
 import type { RemoteSocket } from "../remote/socket"
 
 /**
@@ -23,6 +24,27 @@ const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 /** Relayed clients this machine serves at once. Each is a view, a state subscription and its snapshots. */
 export const MAX_RELAY_SESSIONS = 8
+
+/**
+ * Attachments from a platform client (P2b, ADR-0038). A platform client has no
+ * path to the host's listener, so the platform carries the bytes down the tunnel
+ * in `relay_upload_begin` / `relay_upload_chunk` / `relay_upload_end` frames and
+ * the host stores the file exactly where a paired device's upload lands.
+ */
+export const MAX_RELAY_UPLOAD_BYTES = 8 * 1024 * 1024
+/** Uploads in flight at once; more are refused rather than buffered. */
+const MAX_PENDING_UPLOADS = 4
+/** A partial upload silent for this long is dropped (the platform gives up after 45 s). */
+const PENDING_UPLOAD_TTL_MS = 60_000
+
+interface PendingUpload {
+	name: string
+	mime?: string
+	size?: number
+	chunks: Buffer[]
+	bytes: number
+	at: number
+}
 
 /** The frames a platform client may send through the relay (the remote bridge protocol, client side). */
 const CLIENT_FRAME_TYPES = new Set(["hello", "grpc_request", "grpc_request_cancel", "ping", "presence"])
@@ -151,12 +173,15 @@ export interface PlatformRelayOptions {
 	enabled: () => boolean
 	/** Hands an accepted client to the bridge; throws when there is no bridge to serve it. */
 	open: (socket: RelaySocket, client: { clientId: string; clientName: string }) => void
+	/** Stores one attachment a platform client sent (P2b): the host's own upload path, on the host's disk. */
+	store?: (name: string, mime: string | undefined, body: Buffer) => Promise<UploadResponse>
 	maxSessions?: number
 }
 
 /** Dispatches the tunnel's relay frames to the bridge sessions they belong to. */
 export class PlatformRelay {
 	private readonly sessions = new Map<string, RelaySocket>()
+	private readonly pendingUploads = new Map<string, PendingUpload>()
 	private readonly maxSessions: number
 
 	constructor(private readonly options: PlatformRelayOptions) {
@@ -197,15 +222,111 @@ export class PlatformRelay {
 				}
 				return
 			}
+			case "relay_upload_begin":
+				this.beginUpload(frame)
+				return
+			case "relay_upload_chunk":
+				this.chunkUpload(frame)
+				return
+			case "relay_upload_end":
+				void this.endUpload(frame)
+				return
 		}
 	}
 
-	/** The tunnel dropped: every relayed client is gone with it. */
+	/** The tunnel dropped: every relayed client is gone with it, and so is any half-received upload. */
 	reset(): void {
 		const sockets = [...this.sessions.values()]
 		this.sessions.clear()
+		this.pendingUploads.clear()
 		for (const socket of sockets) {
 			socket.remoteClosed(1001, "tunnel closed")
+		}
+	}
+
+	// ---------------------------------------------------------------- attachments (P2b, ADR-0038)
+
+	private refuseUpload(reqId: string, message: string): void {
+		this.options.send({ type: "relay_upload_error", req_id: reqId, message })
+	}
+
+	private beginUpload(frame: Record<string, unknown>): void {
+		const reqId = typeof frame.req_id === "string" ? frame.req_id : ""
+		if (!reqId) {
+			return
+		}
+		const now = Date.now()
+		for (const [id, pending] of this.pendingUploads) {
+			if (now - pending.at > PENDING_UPLOAD_TTL_MS) {
+				this.pendingUploads.delete(id)
+			}
+		}
+		if (!this.options.store) {
+			this.refuseUpload(reqId, "This machine cannot receive attachments.")
+			return
+		}
+		if (this.pendingUploads.size >= MAX_PENDING_UPLOADS) {
+			this.refuseUpload(reqId, "Too many uploads are in flight.")
+			return
+		}
+		const size = typeof frame.size === "number" ? frame.size : undefined
+		if (size !== undefined && (size <= 0 || size > MAX_RELAY_UPLOAD_BYTES)) {
+			this.refuseUpload(reqId, "The file is too large.")
+			return
+		}
+		this.pendingUploads.set(reqId, {
+			name: typeof frame.name === "string" ? frame.name.slice(0, 200) : "",
+			mime: typeof frame.mime === "string" ? frame.mime.slice(0, 120) : undefined,
+			size,
+			chunks: [],
+			bytes: 0,
+			at: now,
+		})
+	}
+
+	private chunkUpload(frame: Record<string, unknown>): void {
+		const reqId = typeof frame.req_id === "string" ? frame.req_id : ""
+		const pending = this.pendingUploads.get(reqId)
+		if (!pending || typeof frame.data !== "string") {
+			return
+		}
+		const chunk = Buffer.from(frame.data, "base64")
+		pending.at = Date.now()
+		if (pending.bytes + chunk.length > MAX_RELAY_UPLOAD_BYTES) {
+			this.pendingUploads.delete(reqId)
+			this.refuseUpload(reqId, "The file is too large.")
+			return
+		}
+		pending.chunks.push(chunk)
+		pending.bytes += chunk.length
+	}
+
+	private async endUpload(frame: Record<string, unknown>): Promise<void> {
+		const reqId = typeof frame.req_id === "string" ? frame.req_id : ""
+		const pending = this.pendingUploads.get(reqId)
+		if (!pending) {
+			return
+		}
+		this.pendingUploads.delete(reqId)
+		const store = this.options.store
+		if (!store) {
+			this.refuseUpload(reqId, "This machine cannot receive attachments.")
+			return
+		}
+		const body = Buffer.concat(pending.chunks)
+		if (body.length === 0) {
+			this.refuseUpload(reqId, "The upload was empty.")
+			return
+		}
+		if (pending.size !== undefined && pending.size !== body.length) {
+			this.refuseUpload(reqId, "The upload was cut short.")
+			return
+		}
+		try {
+			const upload = await store(pending.name, pending.mime, body)
+			this.options.send({ type: "relay_upload_ok", req_id: reqId, upload })
+		} catch (error) {
+			this.refuseUpload(reqId, error instanceof Error ? error.message : "Could not store the uploaded file.")
 		}
 	}
 
