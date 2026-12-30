@@ -1,10 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { MachinePicker } from "./components/MachinePicker"
 import { PairScreen } from "./components/PairScreen"
 import { TaskPanel } from "./components/TaskPanel"
+import {
+	clearChosenMachine,
+	loadChosenMachine,
+	loadPlatformConfig,
+	type PlatformConfig,
+	type PlatformMachine,
+	platformClientId,
+	platformClientName,
+	relayUrl,
+	saveChosenMachine,
+} from "./lib/platform"
 import { RemoteClient, UnauthorizedError, type WelcomeInfo } from "./lib/remote-client"
 import { clearSession, loadSession, type StoredSession, saveSession } from "./lib/storage"
 
-type Phase = "booting" | "pairing" | "connecting" | "connected" | "reconnecting"
+type Phase = "booting" | "pairing" | "picking" | "connecting" | "connected" | "reconnecting"
 
 const MAX_RETRY_DELAY_MS = 30_000
 
@@ -33,6 +45,9 @@ function defaultBaseUrl(): string {
 export function App() {
 	const [phase, setPhase] = useState<Phase>("booting")
 	const [session, setSession] = useState<StoredSession | null>(null)
+	const [platform, setPlatform] = useState<PlatformConfig | null>(null)
+	const [machine, setMachine] = useState<PlatformMachine | null>(null)
+	const [wanted, setWanted] = useState<string | null>(null)
 	const [client, setClient] = useState<RemoteClient | null>(null)
 	const [welcome, setWelcome] = useState<WelcomeInfo | null>(null)
 	const [error, setError] = useState<string | null>(null)
@@ -43,32 +58,79 @@ export function App() {
 	phaseRef.current = phase
 	clientRef.current = client
 
-	// Restore the paired session once.
+	// Where to connect. Local mode: the paired device token (extension listener). Platform
+	// mode (ADR-0037): the relay of the chosen machine, on this page's own origin — the
+	// browser's platform session is the credential and the page holds no token at all.
+	const target = useMemo(() => {
+		if (platform && machine) {
+			const clientId = platformClientId()
+			return {
+				baseUrl: window.location.origin,
+				token: "",
+				relay: relayUrl(platform, machine.machine_id, clientId, platformClientName()),
+			}
+		}
+		if (session) {
+			return { baseUrl: session.baseUrl, token: session.token, relay: null }
+		}
+		return null
+	}, [platform, machine, session])
+
+	// Restore the paired session once, or read the platform's config.json (absent: the extension's own UI).
 	useEffect(() => {
-		const stored = loadSession()
-		if (stored) {
-			setSession(stored)
-		} else {
-			setPhase("pairing")
+		let cancelled = false
+		void (async () => {
+			const config = await loadPlatformConfig()
+			if (cancelled) {
+				return
+			}
+			if (config) {
+				setPlatform(config)
+				// A machine named in the address bar (the dashboard's "Open" link) or the one last driven here.
+				setWanted(new URLSearchParams(window.location.search).get("machine_id") ?? loadChosenMachine())
+				setPhase("picking")
+				return
+			}
+			const stored = loadSession()
+			if (stored) {
+				setSession(stored)
+			} else {
+				setPhase("pairing")
+			}
+		})()
+		return () => {
+			cancelled = true
 		}
 	}, [])
 
-	/** Drops the device token and returns to the pairing screen. */
-	const forget = useCallback((message: string | null) => {
-		clearSession()
-		setSession(null)
-		setClient(null)
-		setWelcome(null)
-		setError(message)
-		setPhase("pairing")
-	}, [])
+	/** Drops the device token (local) or the chosen machine (platform) and returns to the first screen. */
+	const forget = useCallback(
+		(message: string | null) => {
+			if (platform) {
+				clearChosenMachine()
+				setMachine(null)
+				setClient(null)
+				setWelcome(null)
+				setError(message)
+				setPhase("picking")
+				return
+			}
+			clearSession()
+			setSession(null)
+			setClient(null)
+			setWelcome(null)
+			setError(message)
+			setPhase("pairing")
+		},
+		[platform],
+	)
 
-	// Connection lifecycle: one effect per (session, generation). The device token
+	// Connection lifecycle: one effect per (target, generation). The device token
 	// survives transient drops — the client retries with exponential backoff and
-	// only returns to pairing when the bridge explicitly rejects it (4401 / 4403
-	// close or an unauthorized handshake).
+	// only returns to pairing (or the machine picker) when the bridge explicitly
+	// rejects it (4401 / 4403 close or an unauthorized handshake).
 	useEffect(() => {
-		if (!session) {
+		if (!target) {
 			return
 		}
 		let cancelled = false
@@ -98,7 +160,18 @@ export function App() {
 			if (!connectedOnce) {
 				setPhase("connecting")
 			}
-			const next = new RemoteClient(session.baseUrl, session.token)
+			const next = target.relay
+				? new RemoteClient(
+						target.baseUrl,
+						"",
+						(globalThis as any).WebSocket,
+						{},
+						{
+							url: target.relay,
+							preauthenticated: true,
+						},
+					)
+				: new RemoteClient(target.baseUrl, target.token)
 			active = next
 			next.onClose = ({ code, reason }) => {
 				if (cancelled || active !== next) {
@@ -106,7 +179,7 @@ export function App() {
 				}
 				active = null
 				if (code === 4401 || code === 4403) {
-					forget(reason || "This device was revoked. Pair again.")
+					forget(reason || (target.relay ? "The platform refused the relay." : "This device was revoked. Pair again."))
 					return
 				}
 				retryLater(reason || `Connection closed (${code})`)
@@ -124,7 +197,9 @@ export function App() {
 				}
 				connectedOnce = true
 				attempt = 0
-				saveSession(session)
+				if (!target.relay && session) {
+					saveSession(session)
+				}
 				setWelcome(info)
 				setClient(next)
 				setError(null)
@@ -136,7 +211,11 @@ export function App() {
 				active = null
 				next.close()
 				if (err instanceof UnauthorizedError) {
-					forget("Pairing expired or this device was revoked. Pair again.")
+					forget(
+						target.relay
+							? "The platform refused the relay. Sign in again or pick another machine."
+							: "Pairing expired or this device was revoked. Pair again.",
+					)
 					return
 				}
 				retryLater(err instanceof Error ? err.message : String(err))
@@ -166,7 +245,7 @@ export function App() {
 			retryNowRef.current = () => {}
 			active?.close()
 		}
-	}, [session, generation, forget])
+	}, [target, generation, forget, session])
 
 	// Coming back to the tab (iOS suspends sockets) or regaining network retries
 	// immediately instead of waiting out the backoff.
@@ -204,6 +283,55 @@ export function App() {
 			window.removeEventListener("pageshow", maybeRetry)
 		}
 	}, [])
+
+	if (phase === "booting") {
+		return (
+			<div className="screen center">
+				<div className="spinner" />
+			</div>
+		)
+	}
+
+	// Platform mode (ADR-0037): no pairing — a machine is picked, and the platform relays the session to it.
+	if (platform) {
+		if (!machine) {
+			return (
+				<MachinePicker
+					config={platform}
+					error={error}
+					initial={wanted}
+					onPick={(picked) => {
+						saveChosenMachine(picked.machine_id)
+						setWanted(null)
+						setError(null)
+						setGeneration((value) => value + 1)
+						setMachine(picked)
+					}}
+				/>
+			)
+		}
+		if (!client || !welcome) {
+			const where = machine.machine_label || machine.machine_id.slice(0, 8)
+			return (
+				<div className="screen center">
+					<div className="spinner" />
+					<p className="muted">{phase === "reconnecting" ? `Reconnecting to ${where}…` : `Connecting to ${where}…`}</p>
+					{error ? <p className="error small">{error}</p> : null}
+				</div>
+			)
+		}
+		return (
+			<TaskPanel
+				baseUrl={target?.baseUrl ?? window.location.origin}
+				client={client}
+				connection={phase === "connected" ? "online" : "reconnecting"}
+				onDisconnect={() => forget(null)}
+				platform
+				token=""
+				welcome={welcome}
+			/>
+		)
+	}
 
 	if (!session || phase === "pairing") {
 		return (

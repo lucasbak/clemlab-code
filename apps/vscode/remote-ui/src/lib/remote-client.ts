@@ -41,6 +41,17 @@ export interface RemoteClientTiming {
 	requestTimeoutMs?: number
 }
 
+/** Where the client connects, and whether it must introduce itself (platform mode, ADR-0037). */
+export interface RemoteClientTarget {
+	/** Full websocket URL: the relay's own path and query are used as given instead of `<baseUrl>/rpc`. */
+	url?: string
+	/**
+	 * The relay already authenticated this client (the platform checked the human, the machine's owner and the
+	 * machine's opt-in): no `hello` is sent and the bridge answers `welcome` by itself.
+	 */
+	preauthenticated?: boolean
+}
+
 const SOCKET_OPEN = 1
 const PING_INTERVAL_MS = 20_000
 const PONG_TIMEOUT_MS = 45_000
@@ -94,6 +105,7 @@ export class RemoteClient {
 		private readonly token: string,
 		private readonly SocketImpl: SocketCtor = (globalThis as any).WebSocket,
 		timing: RemoteClientTiming = {},
+		private readonly target: RemoteClientTarget = {},
 	) {
 		this.pingIntervalMs = timing.pingIntervalMs ?? PING_INTERVAL_MS
 		this.pongTimeoutMs = timing.pongTimeoutMs ?? PONG_TIMEOUT_MS
@@ -101,6 +113,9 @@ export class RemoteClient {
 	}
 
 	get rpcUrl(): string {
+		if (this.target.url) {
+			return this.target.url
+		}
 		return `${this.baseUrl.replace(/^http/i, "ws").replace(/\/+$/, "")}/rpc`
 	}
 
@@ -125,6 +140,9 @@ export class RemoteClient {
 			)
 
 			socket.addEventListener("open", () => {
+				if (this.target.preauthenticated) {
+					return // the relay's handshake was the authentication: the bridge answers `welcome` by itself
+				}
 				socket.send(JSON.stringify({ type: "hello", token: this.token }))
 			})
 

@@ -86,6 +86,30 @@ describe("CodeTunnel", () => {
 		}
 	})
 
+	it("advertises the relay opt-in (P2a) in hello only when the user allowed it", async () => {
+		const srv = server()
+		try {
+			const on = new CodeTunnel(
+				`http://127.0.0.1:${srv.port}`,
+				"cai_tunnel_token",
+				{ ...IDENTITY, relay: true },
+				nodeSocket,
+			)
+			on.start()
+			await until(() => srv.sockets.length === 1 && srv.sockets[0].received.length === 1)
+			expect(srv.sockets[0].received[0].relay).toBe(true)
+			on.stop()
+
+			const off = new CodeTunnel(`http://127.0.0.1:${srv.port}`, "cai_tunnel_token", IDENTITY, nodeSocket)
+			off.start()
+			await until(() => srv.sockets.length === 2 && srv.sockets[1].received.length === 1)
+			expect(srv.sockets[1].received[0].relay).toBeUndefined()
+			off.stop()
+		} finally {
+			await srv.stop()
+		}
+	})
+
 	it("pings on the platform's heartbeat and stops pinging a socket that closed", async () => {
 		const srv = server()
 		try {

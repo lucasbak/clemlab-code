@@ -33,6 +33,18 @@ export const RemoteCommandIds = {
 let activeBridge: RemoteBridge | undefined
 
 /**
+ * The bridge of this extension host, for the platform relay (P2a, ADR-0037).
+ *
+ * The relay serves platform clients through the same bridge a paired device
+ * reaches on the HTTPS listener: same allowlist, same per-conversation
+ * switches, same views. `undefined` before the remote control is registered
+ * (and after it is disposed): a relay request then has nothing to serve.
+ */
+export function activeRemoteBridge(): RemoteBridge | undefined {
+	return activeBridge
+}
+
+/**
  * Stops the bridge so its listening socket is released before the extension host
  * exits. Awaited from `deactivate()`: on a window reload VS Code starts the new
  * host while the old one is still shutting down, and a lingering listener is what

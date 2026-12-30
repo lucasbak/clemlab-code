@@ -4,12 +4,14 @@ import type { Controller } from "@/core/controller/index"
 import { addStateUpdateListener } from "@/core/controller/state/subscribeToState"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
+import { activeRemoteBridge } from "@/remote/index"
 import type { OpenTaskTab } from "@/shared/ExtensionMessage"
 import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
 import { openExternal } from "@/utils/env"
 import { TranscriptMirror } from "./mirror"
 import { CODE_SCOPE, type CodeSessionRegistration } from "./protocol"
+import { PlatformRelay } from "./relay"
 import { CodeSessionClient, PlatformRefused } from "./sessions"
 import { SignInRefused, signIn } from "./signin"
 import { nodeSocket } from "./socket"
@@ -28,6 +30,15 @@ export const PlatformCommandIds = {
 
 function readBaseUrl(): string {
 	return (vscode.workspace.getConfiguration(CONFIG_SECTION).get<string>("url", "") ?? "").trim().replace(/\/+$/, "")
+}
+
+/**
+ * Whether this machine accepts platform clients (P2a, ADR-0037). Off by default:
+ * the relay lets a browser or the app drive this machine's conversations, so the
+ * user turns it on explicitly.
+ */
+function relayEnabled(): boolean {
+	return vscode.workspace.getConfiguration(CONFIG_SECTION).get<boolean>("relay", false) === true
 }
 
 function message(error: unknown): string {
@@ -58,6 +69,25 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 	/** The transcript mirror (P1b): sends on the tunnel, resumes when it comes back. */
 	const mirror = new TranscriptMirror({ send: (frame) => tunnel?.sendFrame(frame) ?? false })
 	mirror.onRefused = (chatRef, reason) => Logger.warn(`[Platform] transcript of ${chatRef} refused: ${reason}`)
+	/**
+	 * The relay of UI frames (P2a, ADR-0037): a platform client (the dashboard's
+	 * app, the macOS/iOS app) is carried down this tunnel into the same bridge a
+	 * paired device reaches on the local listener. The platform has authenticated
+	 * the human; the bridge still applies its allowlist and per-conversation
+	 * switches. Off unless the user turned `clemlab-code.platform.relay` on.
+	 */
+	const relay = new PlatformRelay({
+		send: (frame) => tunnel?.sendFrame(frame) ?? false,
+		enabled: () => relayEnabled(),
+		open: (socket, client) => {
+			const bridge = activeRemoteBridge()
+			if (!bridge) {
+				throw new Error("the remote bridge is not registered in this window")
+			}
+			bridge.openRelaySession(socket, client)
+			Logger.info(`[Platform] relay session ${socket.connId} opened for ${client.clientName} (${client.clientId})`)
+		},
+	})
 
 	/** User-facing notices go through the host bridge, so they read the same in every host. */
 	function notify(text: string): void {
@@ -149,6 +179,7 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 		status = "offline"
 		synced.clear()
 		mirror.reset()
+		relay.reset()
 	}
 
 	/** Starts the tunnel with the stored URL and token; false when either is missing. */
@@ -169,6 +200,7 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 				label: os.hostname(),
 				platform: process.platform,
 				version: ExtensionRegistryInfo.version,
+				relay: relayEnabled(),
 			},
 			nodeSocket,
 		)
@@ -178,9 +210,15 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 			if (next === "online") {
 				scheduleSync()
 				mirror.resume()
+			} else {
+				// The relay rides this tunnel: without it every relayed client is gone.
+				relay.reset()
 			}
 		}
-		tunnel.onFrame = (frame) => mirror.handleAnswer(frame)
+		tunnel.onFrame = (frame) => {
+			mirror.handleAnswer(frame)
+			relay.handleFrame(frame)
+		}
 		tunnel.onRefused = (code, reason) => {
 			lastError = `refused by the platform (${code}${reason ? `: ${reason}` : ""})`
 			Logger.warn(`[Platform] tunnel ${lastError}`)
@@ -287,6 +325,7 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 				`Platform: ${readBaseUrl() || "(no URL configured)"}`,
 				`Tunnel: ${status}${status === "online" ? " (this machine is live)" : ""}`,
 				`Sessions registered: ${synced.size}`,
+				`Platform relay: ${relayEnabled() ? `on (${relay.size} client(s) connected)` : "off (clemlab-code.platform.relay)"}`,
 			]
 			if (lastError) {
 				lines.push(`Last error: ${lastError}`)
@@ -299,6 +338,20 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 	// state stream the webview and remote devices already receive carries the
 	// open tabs, so registering follows it instead of polling.
 	disposables.push({ dispose: addStateUpdateListener(() => scheduleSync()) })
+
+	// The relay opt-in is part of the tunnel hello: flipping it takes effect on
+	// the next connection, and turning it off ends the clients it was serving.
+	disposables.push(
+		vscode.workspace.onDidChangeConfiguration((event) => {
+			if (!event.affectsConfiguration(`${CONFIG_SECTION}.relay`)) {
+				return
+			}
+			relay.reset()
+			if (tunnel) {
+				void connect()
+			}
+		}),
+	)
 
 	// The transcript mirror (P1b) follows the same session events the remote
 	// notifier does: every open conversation, focused or background, reports

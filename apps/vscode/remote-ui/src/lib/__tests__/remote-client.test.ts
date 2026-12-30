@@ -202,3 +202,35 @@ describe("RemoteClient requests", () => {
 		jest.advanceTimersByTime(10_000)
 	})
 })
+
+describe("RemoteClient in platform mode (ADR-0037)", () => {
+	it("connects to the relay's own URL and sends no hello: the platform already authenticated this client", async () => {
+		let socket!: FakeSocket
+		let openedWith = ""
+		class FakeCtor {
+			constructor(url: string) {
+				openedWith = url
+				socket = new FakeSocket()
+				return socket
+			}
+		}
+		const relay = "wss://platform.example/code/relay?machine_id=m1&client_id=web-1&client_name=Chrome"
+		const client = new RemoteClient(
+			"https://platform.example",
+			"",
+			FakeCtor as any,
+			{},
+			{
+				url: relay,
+				preauthenticated: true,
+			},
+		)
+		const welcome = client.connect()
+		socket.emit("open")
+		expect(socket.sent).toEqual([]) // no hello: nothing to introduce, no token to send
+		socket.handshake() // the bridge answers welcome by itself
+		await expect(welcome).resolves.toMatchObject({ deviceId: "d1" })
+		expect(openedWith).toBe(relay)
+		expect(client.rpcUrl).toBe(relay)
+	})
+})

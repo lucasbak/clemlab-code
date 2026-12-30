@@ -45,6 +45,8 @@ interface TaskPanelProps {
 	token: string
 	/** `reconnecting` while the socket is down and the app is retrying. */
 	connection: "online" | "reconnecting"
+	/** Platform mode (ADR-0037): relayed through the platform; uploads and push arrive with P2b. */
+	platform?: boolean
 	onDisconnect: () => void
 }
 
@@ -95,7 +97,7 @@ function numberOr(...values: unknown[]): number {
 	return 0
 }
 
-export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisconnect }: TaskPanelProps) {
+export function TaskPanel({ client, welcome, baseUrl, token, connection, platform, onDisconnect }: TaskPanelProps) {
 	const [state, setState] = useState<ExtensionState | null>(null)
 	const [partials, setPartials] = useState<Record<number, ClineMessage>>({})
 	const [transcript, setTranscript] = useState<ClineMessage[]>([])
@@ -664,7 +666,15 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, onDisco
 
 	// Attachments are uploaded to the host (where the extension runs) and then
 	// referenced by absolute path / data URL in the RPC that carries the prompt.
-	const uploadAttachment = useCallback((file: File) => uploadFile(baseUrl, token, file), [baseUrl, token])
+	// A platform client (ADR-0037) has no path to the host's listener: the
+	// platform's own upload endpoint arrives with P2b, so until then it says so.
+	const uploadAttachment = useCallback(
+		(file: File) =>
+			platform
+				? Promise.reject(new Error("Attaching files from the platform is not available yet."))
+				: uploadFile(baseUrl, token, file),
+		[baseUrl, token, platform],
+	)
 
 	const respond = useCallback(
 		(

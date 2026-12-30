@@ -64,16 +64,30 @@ export interface CodeSession {
 
 /** Frames the extension sends on the tunnel. */
 export type TunnelClientMessage =
-	| { type: "hello"; machine_id: string; label: string; platform?: string; version?: string }
+	| { type: "hello"; machine_id: string; label: string; platform?: string; version?: string; relay?: boolean }
 	| { type: "ping"; n: number }
 	| { type: "pong"; n?: number }
 	| { type: "mirror"; chat_ref: string; messages: MirroredMessage[] }
+	/** P2a: the extension accepts a client the platform is relaying to it. */
+	| { type: "relay_open_ok"; conn_id: string }
+	/** P2a: the extension will not serve this client (`relay_disabled`, `too_many_sessions`, `bad_client_id`). */
+	| { type: "relay_refused"; conn_id: string; reason: string }
+	/** P2a: one frame of the remote bridge protocol, for the client `conn_id`. */
+	| { type: "relay_frame"; conn_id: string; frame: Record<string, unknown> }
+	/** P2a: the extension closed a relayed client. */
+	| { type: "relay_close"; conn_id: string; code?: number; reason?: string }
 
 /** Frames the platform sends on the tunnel. */
 export type TunnelServerMessage =
 	| { type: "welcome"; heartbeat_s: number; machine_id: string }
 	| { type: "pong"; n?: number }
 	| { type: "mirrored"; chat_ref: string; up_to_seq: number; stored: number }
+	/** P2a: a platform client wants to drive this machine through the tunnel. */
+	| { type: "relay_open"; conn_id: string; client_id: string; client_name: string; protocol?: number }
+	/** P2a: one frame of the remote bridge protocol from that client. */
+	| { type: "relay_frame"; conn_id: string; frame: Record<string, unknown> }
+	/** P2a: the client is gone (closed, or the platform's own limit closed it). */
+	| { type: "relay_close"; conn_id: string; code?: number; reason?: string }
 	| { type: "error"; error: string; detail?: string }
 
 /** The roles a mirrored transcript row can carry. */

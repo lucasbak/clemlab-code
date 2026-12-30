@@ -10,6 +10,12 @@ export interface TunnelIdentity {
 	label: string
 	platform?: string
 	version?: string
+	/**
+	 * Whether this machine accepts relayed platform clients (P2a, ADR-0037): the
+	 * user's `clemlab-code.platform.relay` setting. The platform refuses to relay
+	 * to a machine that did not say so here.
+	 */
+	relay?: boolean
 }
 
 export interface TunnelTiming {
@@ -190,8 +196,8 @@ export class CodeTunnel {
 		})
 	}
 
-	private helloFrame(): { machine_id: string; label: string; platform?: string; version?: string } {
-		const frame: { machine_id: string; label: string; platform?: string; version?: string } = {
+	private helloFrame(): { machine_id: string; label: string; platform?: string; version?: string; relay?: boolean } {
+		const frame: { machine_id: string; label: string; platform?: string; version?: string; relay?: boolean } = {
 			machine_id: this.identity.machineId,
 			label: this.identity.label,
 		}
@@ -200,6 +206,9 @@ export class CodeTunnel {
 		}
 		if (this.identity.version) {
 			frame.version = this.identity.version
+		}
+		if (this.identity.relay) {
+			frame.relay = true
 		}
 		return frame
 	}

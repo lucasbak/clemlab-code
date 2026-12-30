@@ -4,7 +4,7 @@ import https from "node:https"
 import os from "node:os"
 import path from "node:path"
 import type { Duplex } from "node:stream"
-import { type RawData, WebSocket, WebSocketServer } from "ws"
+import { type WebSocket, WebSocketServer } from "ws"
 import type { Controller } from "@/core/controller/index"
 import type { ExtensionMessage, GrpcResponse } from "@/shared/ExtensionMessage"
 import { convertClineMessageToProto } from "@/shared/proto-conversions/cline-message"
@@ -29,6 +29,7 @@ import {
 } from "./protocol"
 import type { PushService } from "./push"
 import { remoteConversationScope } from "./scope"
+import { type RemoteSocket, WebSocketTransport } from "./socket"
 import { sanitizeStateFrame } from "./state-frame"
 import { readStaticUiFile } from "./static-ui"
 import { storeUpload } from "./uploads"
@@ -153,6 +154,10 @@ interface SocketState {
 	deviceId?: string
 	deviceName?: string
 	remoteAddress?: string
+	/** Where the connection came from: the bridge's own listener, or a platform relay (P2a). */
+	via: "local" | "platform"
+	/** The platform's client id, for a relayed connection. */
+	clientId?: string
 	requestIds: Set<string>
 	/** Partial-message streams this socket opened, by request id (see subscribeSharedPartials). */
 	partialSubscriptions: Map<string, () => void>
@@ -160,16 +165,6 @@ interface SocketState {
 	/** Last `presence` report from the app (whether it is on screen). */
 	visible?: boolean
 	lastVisibleAt?: number
-}
-
-function rawDataToString(data: RawData): string {
-	if (Buffer.isBuffer(data)) {
-		return data.toString("utf8")
-	}
-	if (Array.isArray(data)) {
-		return Buffer.concat(data).toString("utf8")
-	}
-	return Buffer.from(data).toString("utf8")
 }
 
 /** Reads a JSON body with a hard size cap. */
@@ -235,6 +230,16 @@ function endpointHost(endpoint: string): string {
 	}
 }
 
+/**
+ * The device id a platform client is known by (P2a, ADR-0037). Stable per
+ * client, so its view (`remote:platform:<client_id>`) and the conversation it
+ * was looking at survive a reconnect; `platform:` keeps it apart from the ids
+ * `DeviceStore` hands to paired devices.
+ */
+export function platformDeviceId(clientId: string): string {
+	return `platform:${clientId}`
+}
+
 /** Short, loggable excerpt of the prompt/approval carried by a request, if any. */
 function promptExcerpt(request: GrpcRequest): string | undefined {
 	const message = request.message as { text?: string; response_type?: string } | undefined
@@ -252,11 +257,18 @@ function promptExcerpt(request: GrpcRequest): string | undefined {
  * paired remote devices. It does not re-implement any logic: allowed requests
  * are forwarded to `handleGrpcRequest`, so the remote client sees exactly the
  * same Controller, task, messages and approval prompts as the local webview.
+ *
+ * From P2a (ADR-0037) the same bridge also serves platform clients: a client
+ * that reaches the platform is relayed down this machine's outbound tunnel
+ * (`openRelaySession`) and gets exactly what a paired device on this listener
+ * gets — the same allowlist, the same per-conversation switches, its own view.
+ * The relay needs no listener: a machine that never armed remote control can
+ * still be driven from the platform when the user allows it.
  */
 export class RemoteBridge {
 	private server?: https.Server
 	private wss?: WebSocketServer
-	private sockets = new Map<WebSocket, SocketState>()
+	private sockets = new Map<RemoteSocket, SocketState>()
 	private heartbeat?: NodeJS.Timeout
 	private config?: RemoteBridgeConfig
 	private certWatcher?: CertWatcher
@@ -687,32 +699,80 @@ export class RemoteBridge {
 	}
 
 	private handleConnection(ws: WebSocket, req: IncomingMessage): void {
+		this.attachSocket(new WebSocketTransport(ws), { remoteAddress: req.socket.remoteAddress })
+		ws.on("error", (error: Error) => {
+			Logger.warn(`[Remote] Socket error: ${error.message}`)
+		})
+	}
+
+	/**
+	 * Serves a platform client relayed down the machine's tunnel (P2a, ADR-0037).
+	 *
+	 * The platform has already authenticated the human (its own sign-in, the
+	 * `code:use` scope, the machine belongs to that owner) and asserts the
+	 * client's identity; from here the connection is a device like any other: it
+	 * is answered `welcome`, its RPCs pass the allowlist and the per-conversation
+	 * switches, and it gets its own view (`remote:platform:<client_id>`). The
+	 * machine's opt-in (`clemlab-code.platform.relay`) is checked before this is
+	 * called: the bridge itself refuses nothing here that it would not refuse a
+	 * paired device.
+	 */
+	openRelaySession(socket: RemoteSocket, client: { clientId: string; clientName: string }): void {
+		const state = this.attachSocket(socket, { via: "platform", clientId: client.clientId })
+		state.authenticated = true
+		state.deviceId = platformDeviceId(client.clientId)
+		state.deviceName = client.clientName
+		void this.deps.audit.write("connect", {
+			deviceId: state.deviceId,
+			deviceName: state.deviceName,
+			via: "platform",
+			clientId: client.clientId,
+		})
+		void this.send(socket, {
+			type: "welcome",
+			protocolVersion: REMOTE_PROTOCOL_VERSION,
+			deviceId: state.deviceId,
+			deviceName: state.deviceName,
+			serverVersion: this.deps.serverVersion,
+			// Push is the platform's from P2b; a relayed client never subscribes here.
+			pushPublicKey: undefined,
+		})
+		this.deps.onStatusChanged?.()
+	}
+
+	/** Wires one connection to the bridge: hello deadline, heartbeat, cleanup. */
+	private attachSocket(
+		socket: RemoteSocket,
+		meta: { remoteAddress?: string; via?: "local" | "platform"; clientId?: string },
+	): SocketState {
 		const state: SocketState = {
 			authenticated: false,
-			remoteAddress: req.socket.remoteAddress,
+			remoteAddress: meta.remoteAddress,
+			via: meta.via ?? "local",
+			clientId: meta.clientId,
 			requestIds: new Set(),
 			partialSubscriptions: new Map(),
 			alive: true,
 		}
-		this.sockets.set(ws, state)
+		this.sockets.set(socket, state)
 
 		const helloTimer = setTimeout(() => {
 			if (!state.authenticated) {
-				void this.send(ws, { type: "error", code: "unauthorized", message: "No hello received" })
-				ws.close(CLOSE_UNAUTHORIZED, "hello timeout")
+				void this.send(socket, { type: "error", code: "unauthorized", message: "No hello received" })
+				socket.close(CLOSE_UNAUTHORIZED, "hello timeout")
 			}
 		}, HELLO_TIMEOUT_MS)
 		helloTimer.unref?.()
 
-		ws.on("pong", () => {
+		socket.onPong(() => {
 			state.alive = true
 		})
-		ws.on("message", (data: RawData) => {
-			void this.handleMessage(ws, state, rawDataToString(data))
+		socket.onMessage((raw) => {
+			void this.handleMessage(socket, state, raw)
 		})
-		ws.on("close", () => {
+		socket.onClose(() => {
 			clearTimeout(helloTimer)
-			this.sockets.delete(ws)
+			this.sockets.delete(socket)
 			for (const requestId of state.requestIds) {
 				this.deps.dispatch.cancelRequest(requestId)
 			}
@@ -726,13 +786,12 @@ export class RemoteBridge {
 					deviceId: state.deviceId,
 					deviceName: state.deviceName,
 					remoteAddress: state.remoteAddress,
+					...(state.via === "platform" ? { via: "platform", clientId: state.clientId } : {}),
 				})
 			}
 			this.deps.onStatusChanged?.()
 		})
-		ws.on("error", (error: Error) => {
-			Logger.warn(`[Remote] Socket error: ${error.message}`)
-		})
+		return state
 	}
 
 	/** VAPID public key for the `welcome` frame; undefined when push is not configured. */
@@ -748,24 +807,24 @@ export class RemoteBridge {
 		}
 	}
 
-	private async handleMessage(ws: WebSocket, state: SocketState, raw: string): Promise<void> {
+	private async handleMessage(socket: RemoteSocket, state: SocketState, raw: string): Promise<void> {
 		const message = parseClientMessage(raw)
 		if (!message) {
-			void this.send(ws, { type: "error", code: "bad_request", message: "Invalid message" })
+			void this.send(socket, { type: "error", code: "bad_request", message: "Invalid message" })
 			return
 		}
 
 		if (!state.authenticated) {
 			if (message.type !== "hello") {
-				void this.send(ws, { type: "error", code: "unauthorized", message: "Authenticate with hello first" })
-				ws.close(CLOSE_UNAUTHORIZED, "unauthenticated")
+				void this.send(socket, { type: "error", code: "unauthorized", message: "Authenticate with hello first" })
+				socket.close(CLOSE_UNAUTHORIZED, "unauthenticated")
 				return
 			}
 			const device = await this.deps.devices.verify(message.token)
 			if (!device) {
 				await this.deps.audit.write("auth_failed", { remoteAddress: state.remoteAddress })
-				void this.send(ws, { type: "error", code: "unauthorized", message: "Unknown device token" })
-				ws.close(CLOSE_UNAUTHORIZED, "invalid token")
+				void this.send(socket, { type: "error", code: "unauthorized", message: "Unknown device token" })
+				socket.close(CLOSE_UNAUTHORIZED, "invalid token")
 				return
 			}
 			state.authenticated = true
@@ -777,7 +836,7 @@ export class RemoteBridge {
 				deviceName: device.name,
 				remoteAddress: state.remoteAddress,
 			})
-			void this.send(ws, {
+			void this.send(socket, {
 				type: "welcome",
 				protocolVersion: REMOTE_PROTOCOL_VERSION,
 				deviceId: device.id,
@@ -796,14 +855,14 @@ export class RemoteBridge {
 				if (state.visible) {
 					state.lastVisibleAt = Date.now()
 				}
-				void this.send(ws, { type: "pong" })
+				void this.send(socket, { type: "pong" })
 				return
 			case "presence":
 				state.visible = message.visible
 				state.lastVisibleAt = message.visible ? Date.now() : undefined
 				return
 			case "hello":
-				void this.send(ws, { type: "error", code: "bad_request", message: "Already authenticated" })
+				void this.send(socket, { type: "error", code: "bad_request", message: "Already authenticated" })
 				return
 			case "grpc_request_cancel": {
 				const cancel = message.grpc_request_cancel
@@ -814,16 +873,16 @@ export class RemoteBridge {
 					state.partialSubscriptions.delete(cancel.request_id)
 				}
 				await this.deps.audit.write("cancel", { deviceId: state.deviceId, requestId: cancel.request_id })
-				await this.deps.dispatch.handleGrpcRequestCancel(this.postMessageFor(ws), cancel)
+				await this.deps.dispatch.handleGrpcRequestCancel(this.postMessageFor(socket), cancel)
 				return
 			}
 			case "grpc_request":
-				await this.dispatchGrpcRequest(ws, state, message.grpc_request)
+				await this.dispatchGrpcRequest(socket, state, message.grpc_request)
 				return
 		}
 	}
 
-	private async dispatchGrpcRequest(ws: WebSocket, state: SocketState, request: GrpcRequest): Promise<void> {
+	private async dispatchGrpcRequest(socket: RemoteSocket, state: SocketState, request: GrpcRequest): Promise<void> {
 		if (!isRpcAllowed(request.service, request.method)) {
 			await this.deps.audit.write("rpc_denied", {
 				deviceId: state.deviceId,
@@ -831,7 +890,7 @@ export class RemoteBridge {
 				method: request.method,
 				requestId: request.request_id,
 			})
-			void this.send(ws, {
+			void this.send(socket, {
 				type: "grpc_response",
 				grpc_response: {
 					error: `RPC not allowed from remote: ${request.service}.${request.method}`,
@@ -870,7 +929,7 @@ export class RemoteBridge {
 				method: request.method,
 				requestId: request.request_id,
 			})
-			void this.send(ws, {
+			void this.send(socket, {
 				type: "grpc_response",
 				grpc_response: {
 					error: "Remote control is not enabled for this conversation",
@@ -889,10 +948,11 @@ export class RemoteBridge {
 			requestId: request.request_id,
 			streaming: request.is_streaming,
 			prompt: promptExcerpt(request),
+			...(state.via === "platform" ? { via: "platform", clientId: state.clientId } : {}),
 		})
 
 		const respondWithError = (error: unknown) => {
-			void this.send(ws, {
+			void this.send(socket, {
 				type: "grpc_response",
 				grpc_response: {
 					error: error instanceof Error ? error.message : String(error),
@@ -905,12 +965,12 @@ export class RemoteBridge {
 		// The partial-message stream is a host-wide broadcast, so the bridge serves
 		// it itself and forwards only the shared conversations.
 		if (request.service === "cline.UiService" && request.method === "subscribeToPartialMessage") {
-			this.subscribeSharedPartials(ws, state, request)
+			this.subscribeSharedPartials(socket, state, request)
 			return
 		}
 
 		try {
-			const post = this.postMessageFor(ws)
+			const post = this.postMessageFor(socket)
 			// The device's own view (see src/remote/view.ts): every handler the
 			// request reaches — state, transcript, focus, mode, ask answers — acts on
 			// the conversation this device is looking at.
@@ -948,7 +1008,7 @@ export class RemoteBridge {
 	 * while nothing is shared therefore gets an idle stream instead of a denial,
 	 * and starts streaming as soon as the host shares and focuses a conversation.
 	 */
-	private subscribeSharedPartials(ws: WebSocket, state: SocketState, request: GrpcRequest): void {
+	private subscribeSharedPartials(socket: RemoteSocket, state: SocketState, request: GrpcRequest): void {
 		const controller = this.deps.getController()
 		const requestId = request.request_id
 		// The conversation this device is looking at is the one its view shows.
@@ -963,7 +1023,7 @@ export class RemoteBridge {
 				return
 			}
 			for (const message of messages) {
-				void this.send(ws, {
+				void this.send(socket, {
 					type: "grpc_response",
 					grpc_response: {
 						message: convertClineMessageToProto(message),
@@ -977,7 +1037,7 @@ export class RemoteBridge {
 	}
 
 	/** Adapts the webview postMessage channel to this socket. */
-	private postMessageFor(ws: WebSocket): PostMessageToWebview {
+	private postMessageFor(socket: RemoteSocket): PostMessageToWebview {
 		return async (message: ExtensionMessage) => {
 			const grpcResponse = message?.grpc_response as GrpcResponse | undefined
 			if (!grpcResponse) {
@@ -986,7 +1046,7 @@ export class RemoteBridge {
 			// A remote client never receives the transcript inline: it fetches it with
 			// StateService.getTaskMessages (see state-frame.ts).
 			const safeResponse = sanitizeStateFrame(grpcResponse)
-			return this.send(ws, { type: "grpc_response", grpc_response: safeResponse })
+			return this.send(socket, { type: "grpc_response", grpc_response: safeResponse })
 		}
 	}
 
@@ -1000,14 +1060,14 @@ export class RemoteBridge {
 	 * remote client accumulates one queued snapshot per push. A socket whose
 	 * buffer already exceeds MAX_BUFFERED_BYTES is dropped as a slow consumer.
 	 */
-	private send(ws: WebSocket, message: RemoteServerMessage): Promise<boolean> {
-		if (ws.readyState !== WebSocket.OPEN) {
+	private send(socket: RemoteSocket, message: RemoteServerMessage): Promise<boolean> {
+		if (!socket.isOpen()) {
 			return Promise.resolve(false)
 		}
-		const buffered = typeof ws.bufferedAmount === "number" ? ws.bufferedAmount : 0
+		const buffered = socket.bufferedAmount()
 		if (buffered > MAX_BUFFERED_BYTES) {
 			Logger.warn(`[Remote] Dropping slow consumer with ${buffered} bytes buffered`)
-			this.dropSlowConsumer(ws)
+			this.dropSlowConsumer(socket)
 			return Promise.resolve(false)
 		}
 		let data: string
@@ -1019,7 +1079,7 @@ export class RemoteBridge {
 		}
 		return new Promise<boolean>((resolve) => {
 			try {
-				ws.send(data, (error?: Error) => {
+				socket.send(data, (error?: Error) => {
 					if (error) {
 						Logger.warn(`[Remote] Failed to send frame: ${error.message}`)
 						resolve(false)
@@ -1035,15 +1095,15 @@ export class RemoteBridge {
 	}
 
 	/** Close a socket that cannot keep up; the close handler cleans up its state. */
-	private dropSlowConsumer(ws: WebSocket): void {
+	private dropSlowConsumer(socket: RemoteSocket): void {
 		try {
-			ws.close(1013, "slow consumer")
+			socket.close(1013, "slow consumer")
 		} catch {
 			// socket already gone
 		}
 		const timer = setTimeout(() => {
 			try {
-				ws.terminate()
+				socket.terminate()
 			} catch {
 				// ignore
 			}
@@ -1052,14 +1112,19 @@ export class RemoteBridge {
 	}
 
 	private runHeartbeat(): void {
-		for (const [ws, state] of this.sockets) {
+		for (const [socket, state] of this.sockets) {
+			// A relayed client has no websocket of its own to ping: the tunnel's
+			// heartbeat already covers that link, and its frames are its liveness.
+			if (!socket.ping) {
+				continue
+			}
 			if (!state.alive) {
-				ws.terminate()
+				socket.terminate()
 				continue
 			}
 			state.alive = false
 			try {
-				ws.ping()
+				socket.ping()
 			} catch {
 				// socket is going away; the close handler will clean up
 			}
