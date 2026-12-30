@@ -34,6 +34,10 @@ interface EnvironmentPanelProps {
 	runs: SubagentRunSummary[]
 	welcome: WelcomeInfo
 	baseUrl: string
+	/** Where push subscriptions are posted: the bridge's base, or the platform's push endpoint (ADR-0039). */
+	pushBase?: string
+	/** The VAPID public key to subscribe with: the host's, or the platform's in platform mode. */
+	pushKey?: string
 	/** Device token, used for HTTP calls that are not RPC frames (push subscription). */
 	token: string
 	onOpenAgents: () => void
@@ -70,10 +74,17 @@ export function EnvironmentPanel({
 	runs,
 	welcome,
 	baseUrl,
+	pushBase,
+	pushKey,
 	token,
 	onOpenAgents,
 	onClose,
 }: EnvironmentPanelProps) {
+	// Local mode: the host holds the VAPID key and takes the subscription on its own
+	// listener. Platform mode (ADR-0039): the platform holds both, and the browser's
+	// session cookie is the credential (the dashboard adds the bearer).
+	const subscribeBase = pushBase ?? baseUrl
+	const vapidKey = pushKey ?? welcome.pushPublicKey
 	const [showAllOutputs, setShowAllOutputs] = useState(false)
 	const [notifyState, setNotifyState] = useState<NotifyState>("checking")
 	const [notifyError, setNotifyError] = useState<string | null>(null)
@@ -115,7 +126,7 @@ export function EnvironmentPanel({
 	}, [])
 
 	const enableNotifications = async () => {
-		if (!welcome.pushPublicKey) {
+		if (!vapidKey) {
 			setNotifyError("This host is not offering notifications yet.")
 			return
 		}
@@ -127,8 +138,8 @@ export function EnvironmentPanel({
 				setNotifyState(permission === "denied" ? "denied" : "off")
 				return
 			}
-			const subscription = await ensureSubscription(welcome.pushPublicKey)
-			await reportSubscription(baseUrl, token, subscription)
+			const subscription = await ensureSubscription(vapidKey)
+			await reportSubscription(subscribeBase, token, subscription)
 			setNotifyState("on")
 		} catch (error) {
 			setNotifyError(error instanceof Error ? error.message : String(error))
@@ -140,7 +151,7 @@ export function EnvironmentPanel({
 		setNotifyState("working")
 		setNotifyError(null)
 		try {
-			await disablePush(baseUrl, token)
+			await disablePush(subscribeBase, token)
 			setNotifyState("off")
 		} catch (error) {
 			setNotifyError(error instanceof Error ? error.message : String(error))

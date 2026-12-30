@@ -60,13 +60,16 @@ export function pushSupport(): PushSupport {
 	return "ready"
 }
 
-/** Registers `/sw.js` (idempotent) and resolves with the active registration. */
+/** Registers `sw.js` beside the app (idempotent) and resolves with the active registration. */
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
 	if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
 		return null
 	}
 	try {
-		const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" })
+		// Relative to the app, not the origin: the same bundle is served at `/` by the
+		// extension's bridge and at `/code/app/` by the platform (ADR-0037), and a service
+		// worker may only claim its own directory.
+		const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" })
 		await navigator.serviceWorker.ready
 		return registration
 	} catch {
@@ -138,7 +141,13 @@ export async function ensureSubscription(vapidPublicKey: string): Promise<PushSu
 async function postJson(url: string, token: string, body: unknown): Promise<void> {
 	const response = await fetch(url, {
 		method: "POST",
-		headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+		headers: {
+			"Content-Type": "application/json",
+			// Platform mode (ADR-0039): the session cookie is the credential and the
+			// dashboard adds the bearer, so the page sends none.
+			...(token ? { Authorization: `Bearer ${token}` } : {}),
+		},
+		credentials: token ? "same-origin" : "include",
 		body: JSON.stringify(body),
 	})
 	if (!response.ok) {
@@ -147,12 +156,30 @@ async function postJson(url: string, token: string, body: unknown): Promise<void
 	}
 }
 
-/** Reports a subscription to the bridge so it can push notifications to this device. */
+/**
+ * The VAPID public key to subscribe with. Local mode: the host's own key, from
+ * the bridge's `welcome`. Platform mode (ADR-0039): the platform's key, read
+ * from its push endpoint (`base` is the same prefix `reportSubscription` takes,
+ * e.g. `/code/app/api`) with the session cookie the browser already holds.
+ */
+export async function loadPushKey(base: string): Promise<string> {
+	const response = await fetch(`${base.replace(/\/+$/, "")}/push/key`, { cache: "no-store", credentials: "include" })
+	if (!response.ok) {
+		throw new Error(`The platform did not offer a notification key (${response.status}).`)
+	}
+	const body = await response.json()
+	if (typeof body?.key !== "string" || !body.key) {
+		throw new Error("The platform returned no notification key.")
+	}
+	return body.key
+}
+
+/** Reports a subscription so notifications can be pushed to this device (bridge, or platform in platform mode). */
 export function reportSubscription(baseUrl: string, token: string, subscription: PushSubscriptionPayload): Promise<void> {
 	return postJson(`${baseUrl.replace(/\/+$/, "")}/push/subscribe`, token, subscription)
 }
 
-/** Removes the subscription from the bridge and unsubscribes the browser. */
+/** Removes the subscription and unsubscribes the browser. */
 export async function disablePush(baseUrl: string, token: string): Promise<void> {
 	const registration = await registerServiceWorker()
 	const existing = registration ? await registration.pushManager.getSubscription() : null
@@ -171,11 +198,12 @@ export async function showTestNotification(): Promise<void> {
 	if (!registration) {
 		throw new Error("Service worker unavailable — notifications need HTTPS.")
 	}
+	const app = typeof document !== "undefined" ? document.baseURI : "/"
 	await registration.showNotification("Clemlab Code", {
 		body: "Notifications are working on this device.",
-		icon: "/icon.png",
+		icon: new URL("icon.png", app).href,
 		tag: "clemlab-test",
-		data: { url: "/chat" },
+		data: { url: app },
 	})
 }
 

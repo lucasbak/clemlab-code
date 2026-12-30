@@ -15,7 +15,9 @@ export interface PlatformConfig {
 	relay: string
 	/** Path of the list of the account's machines (live, and whether each allows the relay). */
 	machines: string
-	/** Path of the platform API (used from P2b: uploads and push). */
+	/** Path of the platform's push endpoints (P2b, ADR-0039): the VAPID key and the subscriptions. */
+	push?: string
+	/** Path of the platform API (the dashboard's hop of it; used from P2b: uploads and push). */
 	api?: string
 }
 
@@ -56,6 +58,7 @@ export async function loadPlatformConfig(fetchImpl: typeof fetch = fetch): Promi
 			mode: "platform",
 			relay: body.relay,
 			machines: body.machines,
+			push: typeof body.push === "string" ? body.push : undefined,
 			api: typeof body.api === "string" ? body.api : undefined,
 		}
 	} catch {

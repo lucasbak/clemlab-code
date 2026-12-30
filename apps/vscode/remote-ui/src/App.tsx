@@ -328,6 +328,7 @@ export function App() {
 				machineId={machine?.machine_id}
 				onDisconnect={() => forget(null)}
 				platform
+				pushBase={platform?.push}
 				token=""
 				welcome={welcome}
 			/>

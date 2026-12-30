@@ -11,6 +11,7 @@ import { ShowMessageType } from "@/shared/proto/index.host"
 import { Logger } from "@/shared/services/Logger"
 import { openExternal } from "@/utils/env"
 import { TranscriptMirror } from "./mirror"
+import { setPlatformNotify } from "./notify"
 import { CODE_SCOPE, type CodeSessionRegistration } from "./protocol"
 import { PlatformRelay } from "./relay"
 import { CodeSessionClient, PlatformRefused } from "./sessions"
@@ -92,6 +93,21 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 		// where a paired device's upload lands, so the SDK reads both the same way.
 		store: (name, mime, body) => storeUpload({ dir: remoteUploadsDir(context), name, body, mime }),
 	})
+
+	// Notifications for platform clients (P2b, ADR-0039): the remote notifier hands each one to the platform, which
+	// encrypts and posts it to the browsers the human subscribed. Offline, the frame is simply not sent.
+	setPlatformNotify(
+		(event) =>
+			tunnel?.sendFrame({
+				type: "notify",
+				kind: event.kind,
+				title: event.title,
+				body: event.body,
+				...(event.tag ? { tag: event.tag } : {}),
+				...(event.chatRef ? { chat_ref: event.chatRef } : {}),
+			}) ?? false,
+	)
+	disposables.push({ dispose: () => setPlatformNotify(undefined) })
 
 	/** User-facing notices go through the host bridge, so they read the same in every host. */
 	function notify(text: string): void {

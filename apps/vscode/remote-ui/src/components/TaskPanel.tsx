@@ -23,7 +23,7 @@ import {
 } from "../lib/conversation"
 import { transcriptDiffTotals } from "../lib/grouping"
 import { PlanActMode } from "../lib/protocol"
-import { ensureSubscription, registerServiceWorker, reportSubscription, setAppBadge } from "../lib/push"
+import { ensureSubscription, loadPushKey, registerServiceWorker, reportSubscription, setAppBadge } from "../lib/push"
 import type { RemoteClient, WelcomeInfo } from "../lib/remote-client"
 import { clearSelectedConversation, loadSelectedConversation, saveSelectedConversation } from "../lib/storage"
 import { splitAttachments, type UploadedFile, uploadFile } from "../lib/uploads"
@@ -49,6 +49,8 @@ interface TaskPanelProps {
 	platform?: boolean
 	/** The machine this platform client is driving (platform mode): where an attachment is sent (P2b, ADR-0038). */
 	machineId?: string
+	/** Platform mode: the platform's push prefix (`/code/app/api`, ADR-0039); `/push/key` and `/push/subscribe` hang off it. */
+	pushBase?: string
 	onDisconnect: () => void
 }
 
@@ -99,7 +101,17 @@ function numberOr(...values: unknown[]): number {
 	return 0
 }
 
-export function TaskPanel({ client, welcome, baseUrl, token, connection, platform, machineId, onDisconnect }: TaskPanelProps) {
+export function TaskPanel({
+	client,
+	welcome,
+	baseUrl,
+	token,
+	connection,
+	platform,
+	machineId,
+	pushBase,
+	onDisconnect,
+}: TaskPanelProps) {
 	const [state, setState] = useState<ExtensionState | null>(null)
 	const [partials, setPartials] = useState<Record<number, ClineMessage>>({})
 	const [transcript, setTranscript] = useState<ClineMessage[]>([])
@@ -586,8 +598,34 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, platfor
 	// already allowed notifications, make sure the host has a current subscription
 	// (iOS evicts them and browsers rotate endpoints). The first opt-in is a button
 	// in the Environment panel so the permission prompt is a user gesture.
+	//
+	// Local mode: the bridge holds the VAPID key (it arrives in `welcome`) and takes
+	// the subscription on its own listener. Platform mode (ADR-0039): the platform
+	// holds both — a relayed client is given no `pushPublicKey` — and its endpoints
+	// are reached with the session cookie the page already holds.
+	const subscribeBase = platform ? (pushBase ?? `${baseUrl.replace(/\/+$/, "")}/code/app/api`) : baseUrl
+	const subscribeToken = platform ? "" : token
+	const [pushKey, setPushKey] = useState<string | undefined>(welcome.pushPublicKey)
 	useEffect(() => {
-		if (!welcome.pushPublicKey) {
+		if (!platform) {
+			setPushKey(welcome.pushPublicKey)
+			return
+		}
+		let cancelled = false
+		void loadPushKey(subscribeBase)
+			.then((key) => {
+				if (!cancelled) {
+					setPushKey(key)
+				}
+			})
+			.catch(() => undefined) // surfaced in the Environment panel when the user opens it
+		return () => {
+			cancelled = true
+		}
+	}, [platform, subscribeBase, welcome.pushPublicKey])
+
+	useEffect(() => {
+		if (!pushKey) {
 			return
 		}
 		let cancelled = false
@@ -600,9 +638,9 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, platfor
 				return
 			}
 			try {
-				const subscription = await ensureSubscription(welcome.pushPublicKey as string)
+				const subscription = await ensureSubscription(pushKey)
 				if (!cancelled) {
-					await reportSubscription(baseUrl, token, subscription)
+					await reportSubscription(subscribeBase, subscribeToken, subscription)
 				}
 			} catch {
 				// Surfaced in the Environment panel when the user opens it.
@@ -611,7 +649,7 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, platfor
 		return () => {
 			cancelled = true
 		}
-	}, [baseUrl, token, welcome.pushPublicKey])
+	}, [subscribeBase, subscribeToken, pushKey])
 
 	// Presence: the host suppresses notifications while the app is on screen.
 	useEffect(() => {
@@ -1087,6 +1125,8 @@ export function TaskPanel({ client, welcome, baseUrl, token, connection, platfor
 						setEnvOpen(false)
 						setAgentsOpen(true)
 					}}
+					pushBase={subscribeBase}
+					pushKey={pushKey}
 					runs={runs}
 					state={state}
 					token={token}

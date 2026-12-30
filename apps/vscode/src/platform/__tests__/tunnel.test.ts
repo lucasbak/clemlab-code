@@ -132,6 +132,40 @@ describe("CodeTunnel", () => {
 		}
 	})
 
+	it("carries a notify frame (P2b, ADR-0039) to the platform while online and reports when it cannot", async () => {
+		const srv = server()
+		try {
+			const tunnel = new CodeTunnel(`http://127.0.0.1:${srv.port}`, "cai_tunnel_token", IDENTITY, nodeSocket)
+			tunnel.start()
+			await until(() => srv.sockets.length === 1 && srv.sockets[0].received.length === 1)
+			srv.sockets[0].send({ type: "welcome", heartbeat_s: 20, machine_id: IDENTITY.machineId })
+			await until(() => tunnel.getStatus() === "online")
+			expect(
+				tunnel.sendFrame({
+					type: "notify",
+					kind: "needs_input",
+					title: "Approval needed",
+					body: "Run pytest",
+					tag: "task-42",
+					chat_ref: "42",
+				}),
+			).toBe(true)
+			await until(() => srv.sockets[0].received.length === 2)
+			expect(srv.sockets[0].received[1]).toEqual({
+				type: "notify",
+				kind: "needs_input",
+				title: "Approval needed",
+				body: "Run pytest",
+				tag: "task-42",
+				chat_ref: "42",
+			})
+			tunnel.stop()
+			expect(tunnel.sendFrame({ type: "notify", title: "x", body: "y" })).toBe(false) // offline: nothing sent
+		} finally {
+			await srv.stop()
+		}
+	})
+
 	it("reconnects after a dropped socket and gives up when the platform refuses the token", async () => {
 		const srv = server()
 		try {

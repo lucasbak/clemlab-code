@@ -76,6 +76,12 @@ export type TunnelClientMessage =
 	| { type: "relay_frame"; conn_id: string; frame: Record<string, unknown> }
 	/** P2a: the extension closed a relayed client. */
 	| { type: "relay_close"; conn_id: string; code?: number; reason?: string }
+	/** P2b (ADR-0038): the host stored a platform client's attachment; `upload` is the bridge's own UploadResponse. */
+	| { type: "relay_upload_ok"; req_id: string; upload: Record<string, unknown> }
+	/** P2b (ADR-0038): the host would not store it (`message` says why). */
+	| { type: "relay_upload_error"; req_id: string; message: string }
+	/** P2b (ADR-0039): the user should be notified — the platform fans it out over Web Push to their browsers. */
+	| { type: "notify"; kind?: string; title: string; body: string; tag?: string; chat_ref?: string }
 
 /** Frames the platform sends on the tunnel. */
 export type TunnelServerMessage =

@@ -15,6 +15,10 @@ self.addEventListener("activate", (event) => {
 	event.waitUntil(self.clients.claim())
 })
 
+// Where the app lives: `/` when the extension's bridge serves it, `/code/app/` when
+// the platform does (ADR-0037). Icons and the default click target are relative to it.
+const app = new URL("./", self.location.href)
+
 self.addEventListener("push", (event) => {
 	let payload = {}
 	try {
@@ -29,16 +33,16 @@ self.addEventListener("push", (event) => {
 		// instead of stacking up on the lock screen.
 		tag: payload.tag || undefined,
 		renotify: Boolean(payload.tag),
-		icon: "/icon.png",
-		badge: "/icon.png",
-		data: { url: payload.url || "/chat" },
+		icon: new URL("icon.png", app).href,
+		badge: new URL("icon.png", app).href,
+		data: { url: payload.url ? new URL(payload.url, app).href : app.href },
 	}
 	event.waitUntil(self.registration.showNotification(title, options))
 })
 
 self.addEventListener("notificationclick", (event) => {
 	event.notification.close()
-	const target = new URL(event.notification.data?.url || "/chat", self.location.origin).href
+	const target = event.notification.data?.url || app.href
 	event.waitUntil(
 		self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
 			for (const client of clients) {

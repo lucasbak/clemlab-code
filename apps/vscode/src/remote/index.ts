@@ -5,6 +5,7 @@ import { getRequestRegistry, handleGrpcRequest, handleGrpcRequestCancel } from "
 import type { Controller } from "@/core/controller/index"
 import { addStateUpdateListener, sendStateUpdate } from "@/core/controller/state/subscribeToState"
 import { StateManager } from "@/core/storage/StateManager"
+import { sendPlatformNotify } from "@/platform/notify"
 import { ExtensionRegistryInfo } from "@/registry"
 import { Logger } from "@/shared/services/Logger"
 import { HostCommands } from "@/shared/WebviewMessage"
@@ -327,6 +328,15 @@ export function registerRemoteControl(context: vscode.ExtensionContext, controll
 			if (delivered > 0) {
 				Logger.info(`[Remote] Notification "${event.title}" delivered to ${delivered} device(s)`)
 			}
+			// Platform clients (P2b, ADR-0039): the platform holds their VAPID key and subscriptions, so it is the
+			// one that encrypts and posts. Offline or not signed in, the frame is simply not sent.
+			sendPlatformNotify({
+				kind: event.kind,
+				title: event.title,
+				body: event.body,
+				tag: event.taskId ? `task-${event.taskId}` : undefined,
+				chatRef: event.taskId,
+			})
 		},
 		isSuppressed: () => bridge.isClientVisible(),
 	})
