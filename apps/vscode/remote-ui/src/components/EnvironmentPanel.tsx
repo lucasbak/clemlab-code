@@ -19,6 +19,7 @@ import {
 	disablePush,
 	ensureSubscription,
 	pushSupport,
+	readApnsDevice,
 	reportSubscription,
 	showTestNotification,
 } from "../lib/push"
@@ -85,6 +86,8 @@ export function EnvironmentPanel({
 	// session cookie is the credential (the dashboard adds the bearer).
 	const subscribeBase = pushBase ?? baseUrl
 	const vapidKey = pushKey ?? welcome.pushPublicKey
+	// The app's shell injects its APNs device token (P2c, ADR-0041): this page has no Web Push to offer.
+	const apnsDevice = readApnsDevice()
 	const [showAllOutputs, setShowAllOutputs] = useState(false)
 	const [notifyState, setNotifyState] = useState<NotifyState>("checking")
 	const [notifyError, setNotifyError] = useState<string | null>(null)
@@ -311,7 +314,12 @@ export function EnvironmentPanel({
 
 				<section className="rail-section">
 					<h3>Notifications</h3>
-					{notifyState === "unsupported" ? (
+					{apnsDevice ? (
+						<div className="muted small">
+							Notifications are delivered by the Clemlab Code app for this device. Turn them on or off in System
+							Settings → Notifications → Clemlab Code.
+						</div>
+					) : notifyState === "unsupported" ? (
 						<div className="muted small">This browser does not support Web Push.</div>
 					) : notifyState === "needs-install" ? (
 						<div className="muted small">

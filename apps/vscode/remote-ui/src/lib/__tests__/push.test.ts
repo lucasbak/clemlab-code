@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { loadPushKey, reportSubscription } from "../push"
+import { loadPushKey, readApnsDevice, registerApnsDevice, reportSubscription, unregisterApnsDevice } from "../push"
 
 const originalFetch = globalThis.fetch
 
@@ -50,5 +50,64 @@ describe("push in platform mode (ADR-0039)", () => {
 		await expect(
 			reportSubscription("/code/app/api", "", { endpoint: "https://fcm.example/x", keys: { p256dh: "a", auth: "b" } }),
 		).rejects.toThrow("400")
+	})
+})
+
+describe("the app's APNs device (P2c, ADR-0041)", () => {
+	const TOKEN = "ab".repeat(32)
+
+	afterEach(() => {
+		delete (globalThis as any).__clemlabApns
+	})
+
+	test("reads the token the shell injected, and ignores anything that is not one", () => {
+		expect(readApnsDevice()).toBeNull()
+		;(globalThis as any).__clemlabApns = { token: "not-hex" }
+		expect(readApnsDevice()).toBeNull()
+		;(globalThis as any).__clemlabApns = { token: "ab".repeat(31) }
+		expect(readApnsDevice()).toBeNull()
+		;(globalThis as any).__clemlabApns = { token: TOKEN, topic: "com.clemlab.code.remote", environment: "sandbox" }
+		expect(readApnsDevice()).toEqual({ token: TOKEN, topic: "com.clemlab.code.remote", environment: "sandbox" })
+		;(globalThis as any).__clemlabApns = { token: TOKEN, environment: "elsewhere" }
+		expect(readApnsDevice()).toEqual({ token: TOKEN, topic: undefined, environment: undefined })
+	})
+
+	test("reports the device with the session cookie and no bearer token", async () => {
+		const calls: Array<{ url: string; init: RequestInit }> = []
+		globalThis.fetch = (async (url: string, init: RequestInit) => {
+			calls.push({ url, init })
+			return new Response(JSON.stringify({ registered: true }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			})
+		}) as unknown as typeof fetch
+
+		await registerApnsDevice("/code/app/api/", { token: TOKEN, environment: "production" })
+		expect(calls[0].url).toBe("/code/app/api/push/apns")
+		expect(calls[0].init.method).toBe("POST")
+		expect(calls[0].init.credentials).toBe("include")
+		expect((calls[0].init.headers as Record<string, string>).Authorization).toBeUndefined()
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ token: TOKEN, environment: "production" })
+	})
+
+	test("surfaces a refused device, and forgets one best-effort", async () => {
+		globalThis.fetch = (async () =>
+			new Response(JSON.stringify({ error: "apns_not_configured" }), {
+				status: 503,
+				headers: { "Content-Type": "application/json" },
+			})) as unknown as typeof fetch
+		await expect(registerApnsDevice("/code/app/api", { token: TOKEN })).rejects.toThrow("503")
+
+		const calls: Array<{ url: string; init: RequestInit }> = []
+		globalThis.fetch = (async (url: string, init: RequestInit) => {
+			calls.push({ url, init })
+			return new Response(JSON.stringify({ unregistered: true }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			})
+		}) as unknown as typeof fetch
+		await unregisterApnsDevice("/code/app/api", TOKEN)
+		expect(calls[0].url).toBe("/code/app/api/push/apns/unregister")
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ token: TOKEN })
 	})
 })

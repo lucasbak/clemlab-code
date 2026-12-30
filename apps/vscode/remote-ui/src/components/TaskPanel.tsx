@@ -23,7 +23,15 @@ import {
 } from "../lib/conversation"
 import { transcriptDiffTotals } from "../lib/grouping"
 import { PlanActMode } from "../lib/protocol"
-import { ensureSubscription, loadPushKey, registerServiceWorker, reportSubscription, setAppBadge } from "../lib/push"
+import {
+	ensureSubscription,
+	loadPushKey,
+	readApnsDevice,
+	registerApnsDevice,
+	registerServiceWorker,
+	reportSubscription,
+	setAppBadge,
+} from "../lib/push"
 import type { RemoteClient, WelcomeInfo } from "../lib/remote-client"
 import { clearSelectedConversation, loadSelectedConversation, saveSelectedConversation } from "../lib/storage"
 import { splitAttachments, type UploadedFile, uploadFile } from "../lib/uploads"
@@ -650,6 +658,20 @@ export function TaskPanel({
 			cancelled = true
 		}
 	}, [subscribeBase, subscribeToken, pushKey])
+
+	// The app (P2c, ADR-0041): a WKWebView has no Push API, so the shell registers for remote notifications,
+	// injects the device token as `window.__clemlabApns`, and the platform notifies that device. The permission
+	// prompt is the shell's; the page only says which device belongs to this human.
+	useEffect(() => {
+		if (!platform) {
+			return
+		}
+		const device = readApnsDevice()
+		if (!device) {
+			return
+		}
+		void registerApnsDevice(subscribeBase, device).catch(() => undefined)
+	}, [platform, subscribeBase])
 
 	// Presence: the host suppresses notifications while the app is on screen.
 	useEffect(() => {

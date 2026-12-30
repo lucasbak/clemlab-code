@@ -192,6 +192,56 @@ export async function disablePush(baseUrl: string, token: string): Promise<void>
 	await existing.unsubscribe().catch(() => undefined)
 }
 
+/**
+ * The app's channel (P2c, ADR-0041). A WKWebView has no Push API, so the macOS/iOS app
+ * is notified by APNs: the shell registers for remote notifications, injects the device
+ * token into the page as `window.__clemlabApns`, and this module reports it to the
+ * platform through the same push prefix (the session cookie is the credential). The
+ * notification itself is the shell's; the page only says which device belongs to whom.
+ */
+export interface ApnsDevice {
+	token: string
+	topic?: string
+	environment?: "production" | "sandbox"
+}
+
+/** The token the app injected, if this page runs in the app and it has one yet. */
+export function readApnsDevice(): ApnsDevice | null {
+	const held = (globalThis as any).__clemlabApns
+	if (!held || typeof held.token !== "string" || !/^[0-9a-f]{64,200}$/.test(held.token)) {
+		return null
+	}
+	return {
+		token: held.token,
+		topic: typeof held.topic === "string" ? held.topic : undefined,
+		environment: held.environment === "sandbox" ? "sandbox" : held.environment === "production" ? "production" : undefined,
+	}
+}
+
+/** Reports the app's device token for the signed-in human. Throws when the platform refuses it. */
+export async function registerApnsDevice(base: string, device: ApnsDevice): Promise<void> {
+	const response = await fetch(`${base.replace(/\/+$/, "")}/push/apns`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		credentials: "include",
+		body: JSON.stringify(device),
+	})
+	if (!response.ok) {
+		const detail = await response.text().catch(() => "")
+		throw new Error(`The platform refused the device (${response.status})${detail ? `: ${detail}` : ""}`)
+	}
+}
+
+/** Forgets the app's device token (notifications turned off). Best-effort. */
+export async function unregisterApnsDevice(base: string, token: string): Promise<void> {
+	await fetch(`${base.replace(/\/+$/, "")}/push/apns/unregister`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		credentials: "include",
+		body: JSON.stringify({ token }),
+	}).catch(() => undefined)
+}
+
 /** Shows a local notification (proves the display path without a round trip to the host). */
 export async function showTestNotification(): Promise<void> {
 	const registration = await registerServiceWorker()
