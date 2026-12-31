@@ -80,18 +80,24 @@ push. The platform's half is built: the provider key (`CLEMLAB_CODE_APNS_KEY_FIL
 `.../apns/unregister`) and the dashboard hops. The notification carries
 `url: clemlabcode://machine/<id>`.
 
-What this shell still has to do, on `studio` and signed (an unsigned `.app` gets
-no APNs token):
+The page side is done: in platform mode the shell reads the token and injects it as
+`window.__clemlabApns` (an initialization script, so the page sees it before its own
+code runs and no Tauri IPC is exposed to the platform's origin); the remote UI reports
+it to `/code/app/api/push/apns` with the platform session and the Environment panel
+says what the platform answered. What the shell still needs, on `studio` and signed
+(an unsigned `.app` gets no APNs token):
 
 1. a provisioning profile with the `aps-environment` entitlement;
-2. `NSApplication.shared.registerForRemoteNotifications()` at launch and the
-device token from the app delegate, injected into the page as
-   `window.__clemlabApns = { token, topic: "com.clemlab.code.remote", environment }`
-   (an initialization script on the platform-mode window — no Tauri IPC is
-   needed, and the page reports the token to `/code/app/api/push/apns` with the
-   platform session);
+2. `NSApplication.shared.registerForRemoteNotifications()` at launch; the app delegate
+   writes the device token to `<app config dir>/apns.json` —
+   `{"token": "<hex>", "environment": "production" | "sandbox"}` — and reloads the
+   window. That file is the whole contract: `apns_script()` in `src-tauri/src/lib.rs`
+   validates the token (64–200 lowercase hex digits) and injects
+   `window.__clemlabApns = { token, topic: "com.clemlab.code.remote", environment }`.
+   No file or a malformed one is simply no token;
 3. the `clemlabcode://` URL scheme, opening `<platform>/code/app/?machine_id=<id>`
-   in the window when a notification is clicked.
+   in the window when a notification is clicked (the page already picks the machine
+   from that parameter).
 
 ## Notes
 
