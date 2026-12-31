@@ -93,6 +93,7 @@ fn open_deep_link(app: &AppHandle, url: &tauri::Url) {
 	let Ok(target) = tauri::Url::parse(&format!("{platform}?machine_id={machine}")) else {
 		return;
 	};
+	eprintln!("clemlab-code-remote: opening {target}");
 	if let Some(window) = app.get_webview_window("main") {
 		let _ = window.navigate(target);
 	}
@@ -176,6 +177,7 @@ mod native {
 		if std::fs::create_dir_all(&dir).is_err() || std::fs::write(dir.join("apns.json"), value.to_string()).is_err() {
 			return;
 		}
+		eprintln!("clemlab-code-remote: apns {value}");
 		reload(app);
 	}
 

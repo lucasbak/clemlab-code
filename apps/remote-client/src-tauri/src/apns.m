@@ -64,7 +64,11 @@ static void clemlab_apns_report(NSData *token) {
 	clemlab_apns_token(hex.UTF8String, clemlab_apns_environment().UTF8String);
 }
 
-@interface ClemlabApnsDelegate : NSObject
+#if TARGET_OS_IPHONE
+@interface ClemlabApnsDelegate : NSObject <UIApplicationDelegate, UNUserNotificationCenterDelegate>
+#else
+@interface ClemlabApnsDelegate : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
+#endif
 /// The application delegate Tauri installed; every message we do not answer goes there.
 @property (nonatomic, strong) id original;
 @end
@@ -100,7 +104,11 @@ static void clemlab_apns_report(NSData *token) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+	// Show it while the app is in front: the point of the notification is that a task finished.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	UNNotificationPresentationOptions options = UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound;
+#pragma clang diagnostic pop
 	if (@available(iOS 14.0, macOS 11.0, *)) {
 		options = UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound;
 	}
