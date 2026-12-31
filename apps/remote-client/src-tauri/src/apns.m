@@ -73,6 +73,11 @@ static void clemlab_apns_report(NSData *token) {
 
 - (BOOL)respondsToSelector:(SEL)selector {
 	return [super respondsToSelector:selector] || [self.original respondsToSelector:selector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector {
+	return [self.original respondsToSelector:selector] ? self.original : nil;
+}
 
 #if TARGET_OS_IPHONE
 - (void)application:(UIApplication *)application didRegisterForRemoteNotificationsWithDeviceToken:(NSData *)deviceToken {
@@ -144,10 +149,4 @@ void clemlab_apns_start(void) {
 			});
 		}];
 	});
-}
-
-}
-
-- (id)forwardingTargetForSelector:(SEL)selector {
-	return [self.original respondsToSelector:selector] ? self.original : nil;
 }
