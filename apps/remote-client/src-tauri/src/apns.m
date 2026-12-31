@@ -28,7 +28,10 @@ extern void clemlab_apns_open_url(const char *url);
 /// picks the host from what we report (`development` is the sandbox).
 static NSString *clemlab_apns_environment(void) {
 #if TARGET_OS_IPHONE
-#if TARGET_OS_SIMULATOR || DEBUG
+	// The iOS SDK has no SecTask, so the entitlement cannot be read here: the simulator only ever
+	// gets sandbox tokens, and a device build is signed with a development profile while we have no
+	// Apple Developer Program team.
+#if TARGET_OS_SIMULATOR
 	return @"sandbox";
 #else
 	return @"production";
