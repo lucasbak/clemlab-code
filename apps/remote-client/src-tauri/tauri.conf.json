@@ -21,7 +21,6 @@
 		"category": "DeveloperTool",
 		"shortDescription": "Drive Clemlab Code from macOS and iOS",
 		"macOS": {
-			"entitlements": "Entitlements.plist",
 			"minimumSystemVersion": "11.0"
 		},
 		"icon": [

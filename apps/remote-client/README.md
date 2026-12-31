@@ -84,20 +84,35 @@ The page side is done: in platform mode the shell reads the token and injects it
 `window.__clemlabApns` (an initialization script, so the page sees it before its own
 code runs and no Tauri IPC is exposed to the platform's origin); the remote UI reports
 it to `/code/app/api/push/apns` with the platform session and the Environment panel
-says what the platform answered. What the shell still needs, on `studio` and signed
-(an unsigned `.app` gets no APNs token):
+says what the platform answered.
 
-1. a provisioning profile with the `aps-environment` entitlement;
-2. `NSApplication.shared.registerForRemoteNotifications()` at launch; the app delegate
-   writes the device token to `<app config dir>/apns.json` —
-   `{"token": "<hex>", "environment": "production" | "sandbox"}` — and reloads the
-   window. That file is the whole contract: `apns_script()` in `src-tauri/src/lib.rs`
+The shell's half is in `src-tauri/src/apns.m` (compiled by `build.rs`, linked against
+`UserNotifications` and `Security`), called from `setup` in platform mode only:
+
+1. `UNUserNotificationCenter` asks for permission, then the application registers for
+   remote notifications. The app delegate is a proxy: it answers the registration
+   callbacks and forwards everything else to Tauri's own delegate;
+2. the device token (lowercase hex, and `sandbox` or `production` from the
+   `aps-environment` entitlement) goes to `<app config dir>/apns.json` —
+   `{"token": "<hex>", "environment": "production" | "sandbox"}` — or
+   `{"error": "<reason>"}` when there is none (no permission, an unsigned build, APNs
+   itself). That file is the whole contract: `apns_script()` in `src-tauri/src/lib.rs`
    validates the token (64–200 lowercase hex digits) and injects
-   `window.__clemlabApns = { token, topic: "com.clemlab.code.remote", environment }`.
-   No file or a malformed one is simply no token;
-3. the `clemlabcode://` URL scheme, opening `<platform>/code/app/?machine_id=<id>`
-   in the window when a notification is clicked (the page already picks the machine
-   from that parameter).
+   `window.__clemlabApns = { token, topic: "com.clemlab.code.remote", environment }`,
+   then the window reloads. No file or a malformed one is simply no token;
+3. the `clemlabcode://` URL scheme (`CFBundleURLTypes` in `src-tauri/Info.plist`) opens
+   `<platform>/code/app/?machine_id=<id>` in the window when a notification is clicked
+   — both the notification's `url` and a link clicked in Safari arrive through
+   `RunEvent::Opened` (the page already picks the machine from that parameter).
+
+`<app config dir>/app.log` records the mode the app started in, the deep links it
+opened and the APNs outcome — a bundled app launched from Finder has no stderr anyone
+can read.
+
+An unsigned or ad-hoc build registers and APNs answers with an error, which the
+Environment panel shows; `src-tauri/Entitlements.plist` holds `aps-environment` for
+the day an Apple Developer Program team signs the app (see the comment there: an
+ad-hoc build carrying it does not launch at all).
 
 ## Notes
 

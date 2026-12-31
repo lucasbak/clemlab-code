@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The push entitlement (P2c, ADR-0041). It is only honoured when the app is signed with a
-     provisioning profile that carries the same entitlement (an Apple Developer Program team):
-     an ad-hoc or unsigned build registers and APNs answers with an error, which the app reports
-     in the Environment panel. `development` = sandbox tokens; use `production` for a Developer ID
-     / App Store build. -->
+<!-- The push entitlement (P2c, ADR-0041). It is *not* referenced from tauri.conf.json: macOS refuses to
+     launch an app that carries `aps-environment` without a provisioning profile that grants it
+     (`Launchd job spawn failed`), and until an Apple Developer Program team signs the app that is every
+     build we make. Pass it on the command line when a profile exists:
+
+     cargo tauri build --bundles app \
+       --config '{"bundle":{"macOS":{"entitlements":"Entitlements.plist","signingIdentity":"<identity>"}}}'
+
+     `development` = sandbox tokens; use `production` for a Developer ID / App Store build. -->
 <plist version="1.0">
 <dict>
 	<key>aps-environment</key>
