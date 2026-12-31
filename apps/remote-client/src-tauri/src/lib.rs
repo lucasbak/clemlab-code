@@ -24,7 +24,7 @@ const APNS_TOPIC: &str = "com.clemlab.code.remote";
 /// It reaches the platform's page as `window.__clemlabApns` through an initialization script: the page sees it before
 /// any of its own code runs, and no Tauri IPC is exposed to the platform's origin. No file (an unsigned build, a
 /// refused permission) or a malformed one means no token, and the page offers no notification controls.
-fn apns_script(app: &tauri::App) -> Option<&'static str> {
+fn apns_script(app: &tauri::App) -> Option<String> {
 	let dir = app.path().app_config_dir().ok()?;
 	let text = std::fs::read_to_string(dir.join("apns.json")).ok()?;
 	let value: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -38,10 +38,7 @@ fn apns_script(app: &tauri::App) -> Option<&'static str> {
 		_ => "production",
 	};
 	let device = serde_json::json!({ "token": token, "topic": APNS_TOPIC, "environment": environment });
-	let script = format!("window.__clemlabApns = {device};");
-	// Leaked once per launch: `initialization_script` borrows the script for the builder's lifetime.
-	let script: &'static str = Box::leak(script.into_boxed_str());
-	Some(script)
+	Some(format!("window.__clemlabApns = {device};"))
 }
 
 /// The platform this install drives, if any: `<app config dir>/platform.json` holding `{"url": "https://host"}`.
@@ -64,11 +61,12 @@ pub fn run() {
 				Some(url) => WebviewUrl::External(url.clone()),
 				None => WebviewUrl::App("index.html".into()),
 			};
+			let user_agent = format!("{DESKTOP_UA} {APP_UA_TOKEN}");
 			let mut window = WebviewWindowBuilder::new(app, "main", url)
 				.title(if platform.is_some() { "Clemlab Code" } else { "Clemlab Code Remote" })
 				.inner_size(460.0, 820.0)
 				.min_inner_size(380.0, 560.0)
-				.user_agent(format!("{DESKTOP_UA} {APP_UA_TOKEN}"));
+				.user_agent(&user_agent);
 			// Only the platform's page is told the device token; the local mode page never asks for one.
 			if platform.is_some() {
 				if let Some(script) = apns_script(app) {
