@@ -64,9 +64,13 @@ pub fn run() {
 			let user_agent = format!("{DESKTOP_UA} {APP_UA_TOKEN}");
 			let mut window = WebviewWindowBuilder::new(app, "main", url)
 				.title(if platform.is_some() { "Clemlab Code" } else { "Clemlab Code Remote" })
-				.inner_size(460.0, 820.0)
-				.min_inner_size(380.0, 560.0)
 				.user_agent(&user_agent);
+			// A phone screen is the size: pinning 460x820 there lays the page out wider than the
+			// viewport and the right edge of every card is clipped.
+			#[cfg(desktop)]
+			{
+				window = window.inner_size(460.0, 820.0).min_inner_size(380.0, 560.0);
+			}
 			// Only the platform's page is told the device token; the local mode page never asks for one.
 			if platform.is_some() {
 				if let Some(script) = apns_script(app) {
