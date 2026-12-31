@@ -69,6 +69,15 @@ apps/*/src-tauri/gen
 apps/*/src-tauri/bin
 apps/examples/*/src-tauri/gen
 apps/examples/*/src-tauri/bin
+# Apple signing material (ADR-0041): the APNs key lives in the platform's secrets file, the
+# certificate and the provisioning profile on the build machine only — never in git.
+*.p8
+*.p12
+*.cer
+*.provisionprofile
+*.mobileprovision
+apps/*/src-tauri/profiles/*
+!apps/*/src-tauri/profiles/README.md
 # Tauri UI test snapshots
 apps/*/src/tests/.tui-test
 apps/*/src/tests/tui-traces
