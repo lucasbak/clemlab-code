@@ -33,6 +33,19 @@ fn config_dir(app: &AppHandle) -> Option<PathBuf> {
 	app.path().app_config_dir().ok()
 }
 
+/// One line in `<app config dir>/app.log`: an app launched from Finder has no stderr anyone can read.
+fn log_line(app: &AppHandle, line: &str) {
+	if let Some(dir) = config_dir(app) {
+		use std::io::Write;
+		if std::fs::create_dir_all(&dir).is_ok() {
+			if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app.log")) {
+				let _ = writeln!(file, "{line}");
+			}
+		}
+	}
+	eprintln!("{line}");
+}
+
 /// The platform this install drives, if any: `<app config dir>/platform.json` holding `{"url": "https://host"}`.
 /// A missing or malformed file, or a URL that is not https, leaves the app in local mode.
 fn platform_url(app: &AppHandle) -> Option<tauri::Url> {
@@ -93,7 +106,7 @@ fn open_deep_link(app: &AppHandle, url: &tauri::Url) {
 	let Ok(target) = tauri::Url::parse(&format!("{platform}?machine_id={machine}")) else {
 		return;
 	};
-	eprintln!("clemlab-code-remote: opening {target}");
+	log_line(app, &format!("opening {target}"));
 	if let Some(window) = app.get_webview_window("main") {
 		let _ = window.navigate(target);
 	}
@@ -105,6 +118,7 @@ pub fn run() {
 		.setup(|app| {
 			let handle = app.handle().clone();
 			let platform = platform_url(&handle);
+			log_line(&handle, &format!("starting: {}", platform.as_ref().map_or_else(|| "local".into(), |url| url.to_string())));
 			let url = match &platform {
 				Some(url) => WebviewUrl::External(url.clone()),
 				None => WebviewUrl::App("index.html".into()),
@@ -177,7 +191,7 @@ mod native {
 		if std::fs::create_dir_all(&dir).is_err() || std::fs::write(dir.join("apns.json"), value.to_string()).is_err() {
 			return;
 		}
-		eprintln!("clemlab-code-remote: apns {value}");
+		log_line(app, &format!("apns {value}"));
 		reload(app);
 	}
 
