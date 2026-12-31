@@ -29,13 +29,13 @@ const APNS_TOPIC: &str = "com.clemlab.code.remote";
 const APNS_SCHEME: &str = "clemlabcode";
 
 /// `<app config dir>` — where `platform.json` and `apns.json` live (macOS: `~/Library/Application Support/<id>`).
-fn config_dir(app: &impl Manager) -> Option<PathBuf> {
+fn config_dir(app: &AppHandle) -> Option<PathBuf> {
 	app.path().app_config_dir().ok()
 }
 
 /// The platform this install drives, if any: `<app config dir>/platform.json` holding `{"url": "https://host"}`.
 /// A missing or malformed file, or a URL that is not https, leaves the app in local mode.
-fn platform_url(app: &impl Manager) -> Option<tauri::Url> {
+fn platform_url(app: &AppHandle) -> Option<tauri::Url> {
 	let text = std::fs::read_to_string(config_dir(app)?.join("platform.json")).ok()?;
 	let value: serde_json::Value = serde_json::from_str(&text).ok()?;
 	let base = value.get("url")?.as_str()?.trim().trim_end_matches('/');
@@ -49,7 +49,7 @@ fn platform_url(app: &impl Manager) -> Option<tauri::Url> {
 /// permission, APNs itself). It reaches the platform's page as `window.__clemlabApns` through an initialization
 /// script: the page sees it before any of its own code runs, and no Tauri IPC is exposed to the platform's origin.
 /// No file at all means the page is told nothing and offers no notification controls.
-fn apns_script(app: &impl Manager) -> Option<String> {
+fn apns_script(app: &AppHandle) -> Option<String> {
 	let text = std::fs::read_to_string(config_dir(app)?.join("apns.json")).ok()?;
 	let value: serde_json::Value = serde_json::from_str(&text).ok()?;
 	let token = value.get("token").and_then(|v| v.as_str()).filter(|token| {
