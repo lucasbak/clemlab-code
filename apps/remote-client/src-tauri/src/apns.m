@@ -105,14 +105,9 @@ static void clemlab_apns_report(NSData *token) {
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
 	// Show it while the app is in front: the point of the notification is that a task finished.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-	UNNotificationPresentationOptions options = UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound;
-#pragma clang diagnostic pop
-	if (@available(iOS 14.0, macOS 11.0, *)) {
-		options = UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound;
-	}
-	completionHandler(options);
+	// No @available here: the check compiles to a compiler-rt builtin the Rust link line does not
+	// carry, and both platforms this app ships on (macOS 11+, iOS 15+) have these options.
+	completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
