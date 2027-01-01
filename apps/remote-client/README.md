@@ -114,6 +114,15 @@ Environment panel shows; `src-tauri/Entitlements.plist` holds `aps-environment` 
 the day an Apple Developer Program team signs the app (see the comment there: an
 ad-hoc build carrying it does not launch at all).
 
+iOS uses the same `apns.m`: the generated Xcode project (`gen/apple`, gitignored)
+already points at `clemlab-code-remote_iOS/clemlab-code-remote_iOS.entitlements`, and
+that file carries `aps-environment: development` — `cargo tauri ios init` regenerates
+the project from scratch, so re-apply it after a re-init. A simulator build embeds the
+entitlement in the binary's `__TEXT,__entitlements` section (xcodebuild's *simulated*
+entitlements; `codesign -d --entitlements -` shows an empty dict there, which is
+normal), a device build needs the team (`bundle.iOS.developmentTeam`) and a development
+profile.
+
 ## Notes
 
 - `bun run build` runs `bun run build` in `apps/vscode/remote-ui` first, so the
