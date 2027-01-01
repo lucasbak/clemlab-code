@@ -14,7 +14,8 @@
 //! `<app config dir>/apns.json` and reload the page.
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::window::Color;
+use tauri::{AppHandle, Manager, RunEvent, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// The user-agent token the remote UI recognises (P2c, ADR-0040): the machine's audit trail says App, not Safari.
 const APP_UA_TOKEN: &str = concat!("ClemlabCodeRemote/", env!("CARGO_PKG_VERSION"));
@@ -27,6 +28,15 @@ const APNS_TOPIC: &str = "com.clemlab.code.remote";
 
 /// The URL scheme a notification carries: `clemlabcode://machine/<id>` (ADR-0041).
 const APNS_SCHEME: &str = "clemlabcode";
+
+/// The remote UI's own `--bg` (remote-ui/src/styles.css) in both themes: the window behind the page is
+/// painted with it, so a dark-mode launch does not flash white before the first paint.
+fn page_bg(theme: Theme) -> Color {
+	match theme {
+		Theme::Dark => Color(11, 11, 13, 255),
+		_ => Color(255, 255, 255, 255),
+	}
+}
 
 /// `<app config dir>` — where `platform.json` and `apns.json` live (macOS: `~/Library/Application Support/<id>`).
 fn config_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -140,6 +150,11 @@ pub fn run() {
 				}
 			}
 			window.build()?;
+			// The app has no chrome of its own: the page is the design, the window only matches its background.
+			if let Some(window) = app.get_webview_window("main") {
+				let theme = window.theme().unwrap_or(Theme::Light);
+				let _ = window.set_background_color(Some(page_bg(theme)));
+			}
 			// Only platform mode has a platform to notify: local mode never asks for the permission.
 			if platform.is_some() {
 				#[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -149,13 +164,23 @@ pub fn run() {
 		})
 		.build(tauri::generate_context!())
 		.expect("error while building Clemlab Code Remote")
-		.run(|app, event| {
+		.run(|app, event| match event {
 			// The notification's URL (or any `clemlabcode://` link) arrives here on macOS and iOS.
-			if let RunEvent::Opened { urls } = event {
+			RunEvent::Opened { urls } => {
 				for url in urls {
 					open_deep_link(app, &url);
 				}
 			}
+			// Light/dark switches while the app is open: keep the window behind the page in step.
+			RunEvent::WindowEvent {
+				event: WindowEvent::ThemeChanged(theme),
+				..
+			} => {
+				if let Some(window) = app.get_webview_window("main") {
+					let _ = window.set_background_color(Some(page_bg(theme)));
+				}
+			}
+			_ => {}
 		});
 }
 
