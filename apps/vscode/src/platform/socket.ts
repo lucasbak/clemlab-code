@@ -9,6 +9,8 @@ export const SOCKET_OPEN = 1
  */
 export interface SocketLike {
 	readonly readyState: number
+	/** Bytes queued for the peer but not yet written (backpressure); absent when the socket does not say. */
+	bufferedAmount?(): number
 	send(data: string): void
 	close(code?: number, reason?: string): void
 	onOpen(listener: () => void): void
@@ -27,6 +29,7 @@ export const nodeSocket: SocketFactory = (url, headers) => {
 		get readyState() {
 			return ws.readyState
 		},
+		bufferedAmount: () => ws.bufferedAmount,
 		send: (data) => ws.send(data),
 		close: (code, reason) => ws.close(code, reason),
 		onOpen: (listener) => ws.on("open", () => listener()),

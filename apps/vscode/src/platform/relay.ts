@@ -59,6 +59,26 @@ export function isRelayClientFrame(frame: unknown): boolean {
 }
 
 /**
+ * The tunnel as a relayed client sees it: where its frames leave, and how full the
+ * pipe is. `sendRaw` is the hot path (a bridge frame is a JSON object the bridge has
+ * just serialized: it is spliced into the envelope as it is, with no parse and no
+ * second stringify); `send` stays for the frames this module builds itself.
+ */
+export interface RelayPipe {
+	/** Sends one frame on the machine's tunnel; false when the tunnel is not online. */
+	send: (frame: object) => boolean
+	/** Sends an already-serialized frame; absent when the transport has no raw path. */
+	sendRaw?: (json: string) => boolean
+	/** Bytes queued for the platform but not yet written (the tunnel is shared by every relayed client). */
+	bufferedAmount?: () => number
+}
+
+/** True when the string is a JSON object as `JSON.stringify` writes one: `{…}`. */
+function isJsonObject(data: string): boolean {
+	return data.length >= 2 && data.charCodeAt(0) === 0x7b && data.charCodeAt(data.length - 1) === 0x7d
+}
+
+/**
  * One relayed client, seen by the bridge as a socket.
  *
  * Outgoing frames become `relay_frame` on the tunnel; `deliver` hands a frame
@@ -71,30 +91,43 @@ export class RelaySocket implements RemoteSocket {
 	private messageListener?: (data: string) => void
 	private closeListener?: () => void
 	private closeNotified = false
+	/** The envelope around a bridge frame: its JSON is spliced in after this prefix and one brace. */
+	private readonly envelopePrefix: string
 	/** Set by the relay host: the bridge closed this session and it will never be used again. */
 	onClosedByBridge?: () => void
 
 	constructor(
 		readonly connId: string,
-		private readonly sendTunnelFrame: (frame: object) => boolean,
-	) {}
+		private readonly pipe: RelayPipe,
+	) {
+		this.envelopePrefix = `{"type":"relay_frame","conn_id":${JSON.stringify(connId)},"frame":`
+	}
 
 	isOpen(): boolean {
 		return this.open
 	}
 
 	/**
-	 * The tunnel's own send is synchronous into a socket buffer the tunnel
-	 * bounds, so there is no per-client queue to overflow here; backpressure is
-	 * the platform's relay, which stops reading its client when its writes stall.
+	 * The tunnel's own backlog: it is one socket for every relayed client, so this is
+	 * the shared pipe's queued bytes rather than this client's share. A platform that
+	 * stops reading the tunnel shows up here, and the bridge then sheds this client
+	 * (1013, "slow consumer") instead of queueing snapshots until the host's heap runs
+	 * out — the same rule a paired device on the local listener gets.
 	 */
 	bufferedAmount(): number {
-		return 0
+		return this.pipe.bufferedAmount?.() ?? 0
 	}
 
 	send(data: string, onSent: (error?: Error) => void): void {
 		if (!this.open) {
 			onSent(new Error("relay session closed"))
+			return
+		}
+		// The bridge hands us a JSON object it has just serialized: splice it into the
+		// envelope. Parsing a state snapshot or a transcript page only to stringify it
+		// again would cost two full passes over every frame.
+		if (this.pipe.sendRaw && isJsonObject(data)) {
+			onSent(this.pipe.sendRaw(`${this.envelopePrefix}${data}}`) ? undefined : new Error("tunnel offline"))
 			return
 		}
 		let frame: unknown
@@ -104,7 +137,7 @@ export class RelaySocket implements RemoteSocket {
 			onSent(new Error("unserializable frame"))
 			return
 		}
-		const sent = this.sendTunnelFrame({
+		const sent = this.pipe.send({
 			type: "relay_frame",
 			conn_id: this.connId,
 			frame: frame as Record<string, unknown>,
@@ -118,7 +151,7 @@ export class RelaySocket implements RemoteSocket {
 			return
 		}
 		this.open = false
-		this.sendTunnelFrame({ type: "relay_close", conn_id: this.connId, code, reason })
+		this.pipe.send({ type: "relay_close", conn_id: this.connId, code, reason })
 		this.notifyClose()
 		// Told to the relay host, which drops the session it will never hear from again.
 		this.onClosedByBridge?.()
@@ -169,6 +202,10 @@ export class RelaySocket implements RemoteSocket {
 export interface PlatformRelayOptions {
 	/** Sends one frame on the machine's tunnel; false when the tunnel is not online. */
 	send: (frame: object) => boolean
+	/** Sends an already-serialized frame (the relay's hot path: bridge frames go out untouched). */
+	sendRaw?: (json: string) => boolean
+	/** Bytes queued on the tunnel for the platform but not yet written (backpressure). */
+	bufferedAmount?: () => number
 	/** Whether the user lets platform clients drive this machine (`clemlab-code.platform.relay`). */
 	enabled: () => boolean
 	/** Hands an accepted client to the bridge; throws when there is no bridge to serve it. */
@@ -354,7 +391,11 @@ export class PlatformRelay {
 			typeof frame.client_name === "string" && frame.client_name.trim()
 				? frame.client_name.trim().slice(0, 120)
 				: "Platform client"
-		const socket = new RelaySocket(connId, this.options.send)
+		const socket = new RelaySocket(connId, {
+			send: this.options.send,
+			sendRaw: this.options.sendRaw,
+			bufferedAmount: this.options.bufferedAmount,
+		})
 		socket.onClosedByBridge = () => {
 			this.sessions.delete(connId)
 		}

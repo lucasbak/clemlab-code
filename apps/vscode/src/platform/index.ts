@@ -68,6 +68,10 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 	let syncTimer: ReturnType<typeof setTimeout> | undefined
 	/** What was last accepted by the platform, per conversation: unchanged sessions are not re-posted. */
 	const synced = new Map<string, string>()
+	/** True while a registration round is in flight: a tick that lands meanwhile does nothing. */
+	let syncing = false
+	/** The tabs (`id` + `title`) the last complete round registered: an unchanged round costs no RPC. */
+	let syncedShape = ""
 	/** The transcript mirror (P1b): sends on the tunnel, resumes when it comes back. */
 	const mirror = new TranscriptMirror({ send: (frame) => tunnel?.sendFrame(frame) ?? false })
 	mirror.onRefused = (chatRef, reason) => Logger.warn(`[Platform] transcript of ${chatRef} refused: ${reason}`)
@@ -80,6 +84,10 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 	 */
 	const relay = new PlatformRelay({
 		send: (frame) => tunnel?.sendFrame(frame) ?? false,
+		// Bridge frames (state snapshots, transcript pages, streaming partials) are already
+		// serialized: they go out untouched, and the tunnel's backlog is the pipe's backlog.
+		sendRaw: (json) => tunnel?.sendRaw(json) ?? false,
+		bufferedAmount: () => tunnel?.bufferedAmount() ?? 0,
 		enabled: () => relayEnabled(),
 		open: (socket, client) => {
 			const bridge = activeRemoteBridge()
@@ -127,50 +135,81 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 		return paths[0] ?? os.homedir()
 	}
 
-	async function registration(tab: OpenTaskTab): Promise<CodeSessionRegistration> {
+	/** The session as the platform is told about it; the machine and workspace are the round's, not the tab's. */
+	function registration(
+		tab: OpenTaskTab,
+		round: { machineId: string; machineLabel: string; workspace: string },
+	): CodeSessionRegistration {
 		return {
 			chat_ref: tab.id,
-			machine_id: store.machineId(),
-			machine_label: os.hostname(),
-			workspace: await workspacePath(),
+			machine_id: round.machineId,
+			machine_label: round.machineLabel,
+			workspace: round.workspace,
 			title: tab.title.slice(0, 500),
 			status: "open",
 			executor: "local",
 		}
 	}
 
-	/** Registers every open conversation the platform does not have in this shape yet. */
+	/**
+	 * Registers every open conversation the platform does not have in this shape yet.
+	 *
+	 * Driven by the state stream, which fires every 150 ms while a turn runs, so the
+	 * round is shaped to cost nothing when there is nothing to say: the tabs' own shape
+	 * (`id` + `title`) is compared before any RPC, and the workspace path, hostname and
+	 * machine id are read once per round instead of once per tab.
+	 */
 	async function sync(): Promise<void> {
-		if (!client || status !== "online") {
+		if (!client || status !== "online" || syncing) {
 			return
 		}
 		const tabs = controller.listOpenTasks?.() ?? []
-		for (const tab of tabs) {
-			const body = await registration(tab)
-			const key = JSON.stringify(body)
-			if (synced.get(tab.id) === key) {
-				continue
-			}
-			try {
-				const saved = await client.register(body)
-				synced.set(tab.id, key)
-				Logger.info(`[Platform] session ${saved.chat_ref} registered (${saved.id})`)
-				if (saved.mirror_seq > 0) {
-					// the platform already holds part of this transcript (a restarted
-					// editor): continue the numbering from what it has
-					mirror.seed(saved.chat_ref, saved.mirror_seq, controller.conversationState?.(tab.id)?.messages ?? [])
-				}
-			} catch (error) {
-				Logger.error(`[Platform] could not register session ${tab.id}: ${message(error)}`)
-				if (error instanceof PlatformRefused && error.status >= 400 && error.status < 500) {
-					// a refused registration (dead token, scope, client) will not
-					// succeed for the next conversation either: stop this round
-					return
-				}
-			}
+		const shape = tabs.map((tab) => `${tab.id}\u0000${tab.title}`).join("\u0001")
+		if (shape === syncedShape) {
+			mirror.resume()
+			return
 		}
-		// a batch refused before its session was registered is sent again now
-		mirror.resume()
+		syncing = true
+		try {
+			const round = {
+				machineId: store.machineId(),
+				machineLabel: os.hostname(),
+				workspace: await workspacePath(),
+			}
+			let registered = true
+			for (const tab of tabs) {
+				const body = registration(tab, round)
+				const key = JSON.stringify(body)
+				if (synced.get(tab.id) === key) {
+					continue
+				}
+				try {
+					const saved = await client.register(body)
+					synced.set(tab.id, key)
+					Logger.info(`[Platform] session ${saved.chat_ref} registered (${saved.id})`)
+					if (saved.mirror_seq > 0) {
+						// the platform already holds part of this transcript (a restarted
+						// editor): continue the numbering from what it has
+						mirror.seed(saved.chat_ref, saved.mirror_seq, controller.conversationState?.(tab.id)?.messages ?? [])
+					}
+				} catch (error) {
+					Logger.error(`[Platform] could not register session ${tab.id}: ${message(error)}`)
+					registered = false
+					if (error instanceof PlatformRefused && error.status >= 400 && error.status < 500) {
+						// a refused registration (dead token, scope, client) will not
+						// succeed for the next conversation either: stop this round
+						syncedShape = ""
+						return
+					}
+				}
+			}
+			// An incomplete round is tried again on the next tick; a complete one is not.
+			syncedShape = registered ? shape : ""
+			// a batch refused before its session was registered is sent again now
+			mirror.resume()
+		} finally {
+			syncing = false
+		}
 	}
 
 	function scheduleSync(): void {
@@ -198,6 +237,7 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 		client = undefined
 		status = "offline"
 		synced.clear()
+		syncedShape = ""
 		mirror.reset()
 		relay.reset()
 	}
@@ -370,6 +410,15 @@ export function registerPlatformCode(context: vscode.ExtensionContext, controlle
 			if (tunnel) {
 				void connect()
 			}
+		}),
+	)
+
+	// A window that switches folders registers its conversations again with the new
+	// workspace: the shape the last round compared does not carry the path.
+	disposables.push(
+		vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			syncedShape = ""
+			scheduleSync()
 		}),
 	)
 

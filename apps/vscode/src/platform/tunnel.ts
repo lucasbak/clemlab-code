@@ -97,6 +97,39 @@ export class CodeTunnel {
 		return true
 	}
 
+	/**
+	 * Sends a frame that is already serialized, untouched.
+	 *
+	 * The relay's hot path: a bridge frame (a state snapshot, a transcript page, a
+	 * streaming partial) is a JSON object the bridge has just stringified, and the
+	 * envelope around it is a constant prefix and one brace — splicing it in costs
+	 * no parse and no second stringify of the frame. False when the tunnel is not
+	 * online or its socket is not open, so the caller can report the frame unsent.
+	 */
+	sendRaw(json: string): boolean {
+		const socket = this.socket
+		if (this.status !== "online" || !socket || socket.readyState !== SOCKET_OPEN) {
+			return false
+		}
+		try {
+			socket.send(json)
+			return true
+		} catch {
+			// the close handler will notice and reconnect
+			return false
+		}
+	}
+
+	/**
+	 * Bytes queued on the socket for the platform but not yet written. The tunnel is
+	 * one pipe for every relayed client, so this is the whole pipe's backlog: a
+	 * platform that stops reading shows up here, and the bridge sheds the client
+	 * instead of letting the extension host's memory grow.
+	 */
+	bufferedAmount(): number {
+		return this.socket?.bufferedAmount?.() ?? 0
+	}
+
 	/** Dials and keeps dialing until `stop()`. Idempotent. */
 	start(): void {
 		if (!this.stopped) {

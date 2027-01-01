@@ -132,6 +132,65 @@ describe("PlatformRelay", () => {
 		expect(isRelayClientFrame({ type: "relay_open" })).toBe(false)
 		expect(isRelayClientFrame(null)).toBe(false)
 	})
+
+	it("splices a bridge frame into the envelope as it was serialized, and reports the tunnel's backlog", () => {
+		const sent: any[] = []
+		const raw: string[] = []
+		const opened: RelaySocket[] = []
+		const relay = new PlatformRelay({
+			send: (frame) => {
+				sent.push(frame)
+				return true
+			},
+			sendRaw: (json) => {
+				raw.push(json)
+				return true
+			},
+			bufferedAmount: () => 4_096,
+			enabled: () => true,
+			open: (socket) => opened.push(socket),
+		})
+		relay.handleFrame({ type: "relay_open", conn_id: "c1", client_id: "browser-1", client_name: "Chrome" })
+		const frame = {
+			type: "grpc_response",
+			grpc_response: {
+				request_id: "r1",
+				stateJson: JSON.stringify({ openTasks: [{ id: "t1" }], pad: "x".repeat(100_000) }),
+			},
+		}
+		let ok: boolean | undefined
+		opened[0].send(JSON.stringify(frame), (error) => {
+			ok = !error
+		})
+		expect(ok).toBe(true)
+		// the frame went out as one string, in the envelope the platform expects, with no second pass over it
+		expect(raw).toHaveLength(1)
+		expect(JSON.parse(raw[0])).toEqual({ type: "relay_frame", conn_id: "c1", frame })
+		expect(sent.some((f) => f.type === "relay_frame")).toBe(false)
+		// the backlog the bridge sheds a slow client on is the tunnel's own
+		expect(opened[0].bufferedAmount()).toBe(4_096)
+	})
+
+	it("reports a frame that is not a JSON object as unserializable instead of putting it on the tunnel", () => {
+		const raw: string[] = []
+		const opened: RelaySocket[] = []
+		const relay = new PlatformRelay({
+			send: () => true,
+			sendRaw: (json) => {
+				raw.push(json)
+				return true
+			},
+			enabled: () => true,
+			open: (socket) => opened.push(socket),
+		})
+		relay.handleFrame({ type: "relay_open", conn_id: "c1", client_id: "browser-1", client_name: "Chrome" })
+		let failure: Error | undefined
+		opened[0].send("not json at all", (error) => {
+			failure = error
+		})
+		expect(failure?.message).toBe("unserializable frame")
+		expect(raw).toEqual([])
+	})
 })
 
 describe("PlatformRelay attachments (P2b)", () => {

@@ -41,6 +41,8 @@ interface ConversationMirror {
 	seqByTs: Map<number, number>
 	/** The highest sequence number the platform acknowledged. */
 	ackedSeq: number
+	/** The next sequence number to hand out: one past the highest ever assigned. */
+	nextSeq: number
 	/** Assigned and not yet acknowledged, in sequence order. */
 	pending: PendingMessage[]
 	/** True while a batch waits for its answer. */
@@ -110,10 +112,6 @@ export class TranscriptMirror {
 	/** Mirrors what is new in a conversation's transcript. */
 	observe(chatRef: string, messages: ClineMessage[]): void {
 		const state = this.state(chatRef)
-		let highest = state.ackedSeq
-		for (const pending of state.pending) {
-			highest = Math.max(highest, pending.seq)
-		}
 		for (const message of messages) {
 			if (message.partial || state.seqByTs.has(message.ts)) {
 				continue
@@ -123,8 +121,8 @@ export class TranscriptMirror {
 			if (!role || !text) {
 				continue
 			}
-			const seq = highest + 1
-			highest = seq
+			const seq = state.nextSeq
+			state.nextSeq = seq + 1
 			state.seqByTs.set(message.ts, seq)
 			const { content, truncated } = mirrorText(text)
 			state.pending.push({ ts: message.ts, seq, role, content, ...(truncated ? { truncated: true } : {}) })
@@ -143,6 +141,7 @@ export class TranscriptMirror {
 			return
 		}
 		state.ackedSeq = upToSeq
+		state.nextSeq = Math.max(state.nextSeq, upToSeq + 1)
 		let seq = 0
 		for (const message of messages) {
 			if (seq >= upToSeq) {
@@ -205,7 +204,7 @@ export class TranscriptMirror {
 	private state(chatRef: string): ConversationMirror {
 		let state = this.conversations.get(chatRef)
 		if (!state) {
-			state = { seqByTs: new Map(), ackedSeq: 0, pending: [], inFlight: false }
+			state = { seqByTs: new Map(), ackedSeq: 0, nextSeq: 1, pending: [], inFlight: false }
 			this.conversations.set(chatRef, state)
 		}
 		return state

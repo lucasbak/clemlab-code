@@ -166,6 +166,31 @@ describe("CodeTunnel", () => {
 		}
 	})
 
+	it("sends a frame that is already serialized as it is, and reports the socket's backlog", async () => {
+		const srv = server()
+		try {
+			const tunnel = new CodeTunnel(`http://127.0.0.1:${srv.port}`, "cai_tunnel_token", IDENTITY, nodeSocket)
+			expect(tunnel.sendRaw('{"type":"ping","n":1}')).toBe(false) // not online yet: the caller keeps the frame
+			tunnel.start()
+			await until(() => srv.sockets.length === 1 && srv.sockets[0].received.length === 1)
+			srv.sockets[0].send({ type: "welcome", heartbeat_s: 20, machine_id: IDENTITY.machineId })
+			await until(() => tunnel.getStatus() === "online")
+			const envelope = '{"type":"relay_frame","conn_id":"c1","frame":{"type":"welcome","deviceId":"platform:browser-1"}}'
+			expect(tunnel.sendRaw(envelope)).toBe(true)
+			await until(() => srv.sockets[0].received.some((m) => m.type === "relay_frame"))
+			expect(srv.sockets[0].received.find((m) => m.type === "relay_frame")).toEqual({
+				type: "relay_frame",
+				conn_id: "c1",
+				frame: { type: "welcome", deviceId: "platform:browser-1" },
+			})
+			expect(tunnel.bufferedAmount()).toBeGreaterThanOrEqual(0)
+			tunnel.stop()
+			expect(tunnel.sendRaw(envelope)).toBe(false) // offline: nothing sent
+		} finally {
+			await srv.stop()
+		}
+	})
+
 	it("reconnects after a dropped socket and gives up when the platform refuses the token", async () => {
 		const srv = server()
 		try {
