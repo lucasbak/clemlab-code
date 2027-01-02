@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import https from "node:https"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import tls from "node:tls"
+import { gunzipSync } from "node:zlib"
 import type { SecretStorage } from "vscode"
 import { WebSocket } from "ws"
 import { RemoteAuditLog } from "../audit"
@@ -830,6 +831,55 @@ describe("RemoteBridge", () => {
 			expect(page.status).toBe(200)
 			expect(page.contentType).toContain("text/html")
 			expect(page.body).toContain("Clemlab Code Remote")
+		} finally {
+			await ctx.cleanup()
+			rmSync(uiDir, { recursive: true, force: true })
+		}
+	})
+
+	it("deflates a large asset for a browser and answers 304 to a revalidation", async () => {
+		const uiDir = mkdtempSync(path.join(tmpdir(), "clemlab-ui-"))
+		mkdirSync(path.join(uiDir, "assets"))
+		const bundle = `console.log(${'"a"'.repeat(4_000)})`
+		writeFileSync(path.join(uiDir, "assets", "index-abc123.js"), bundle)
+		const ctx = await setup({ uiDir })
+		const get = (headers: Record<string, string>) =>
+			new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }>(
+				(resolve, reject) => {
+					https
+						.get(
+							{
+								host: "127.0.0.1",
+								port: ctx.port,
+								path: "/assets/index-abc123.js",
+								headers,
+								rejectUnauthorized: false,
+							},
+							(res) => {
+								const chunks: Buffer[] = []
+								res.on("data", (chunk: Buffer) => chunks.push(chunk))
+								res.on("end", () =>
+									resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }),
+								)
+							},
+						)
+						.on("error", reject)
+				},
+			)
+		try {
+			const first = await get({ "Accept-Encoding": "gzip, deflate, br" })
+			expect(first.status).toBe(200)
+			expect(first.headers["content-encoding"]).toBe("gzip")
+			expect(String(first.headers["vary"])).toContain("Accept-Encoding")
+			expect(String(first.headers["cache-control"])).toContain("immutable")
+			expect(first.body.length).toBeLessThan(Buffer.byteLength(bundle))
+			expect(gunzipSync(first.body).toString("utf8")).toBe(bundle)
+
+			const etag = String(first.headers.etag ?? "")
+			expect(etag).not.toBe("")
+			const again = await get({ "Accept-Encoding": "gzip", "If-None-Match": etag })
+			expect(again.status).toBe(304)
+			expect(again.body.length).toBe(0)
 		} finally {
 			await ctx.cleanup()
 			rmSync(uiDir, { recursive: true, force: true })

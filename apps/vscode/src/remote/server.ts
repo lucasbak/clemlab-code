@@ -31,7 +31,7 @@ import type { PushService } from "./push"
 import { remoteConversationScope } from "./scope"
 import { type RemoteSocket, WebSocketTransport } from "./socket"
 import { sanitizeStateFrame } from "./state-frame"
-import { readStaticUiFile } from "./static-ui"
+import { gzipStaticFile, readStaticUiFile, wantsGzip } from "./static-ui"
 import { storeUpload } from "./uploads"
 import { remoteViewId } from "./view"
 
@@ -678,12 +678,32 @@ export class RemoteBridge {
 		if (req.method === "GET" && this.config?.uiDir) {
 			const file = await readStaticUiFile(this.config.uiDir, pathname)
 			if (file) {
-				res.writeHead(200, {
+				const headers: Record<string, string | number> = {
 					"Content-Type": file.contentType,
-					"Content-Length": file.body.length,
-					"Cache-Control": pathname.startsWith("/assets/") ? "public, max-age=3600" : "no-store",
-				})
-				res.end(file.body)
+					ETag: file.etag,
+					// The body depends on Accept-Encoding, so a cache must key on it too.
+					Vary: "Accept-Encoding",
+					// Vite puts a content hash in every /assets/ name, so a build never
+					// reuses one: the browser may keep those for good instead of asking
+					// again on each load. index.html and the service worker stay no-store.
+					"Cache-Control": pathname.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-store",
+				}
+				if (req.headers["if-none-match"] === file.etag) {
+					res.writeHead(304, headers)
+					res.end()
+					return
+				}
+				// The bundle is ~400 KB of JS and ~123 KB gzipped; the compressed body is
+				// cached per file version, so deflating is paid once, not per page load.
+				const acceptEncoding = req.headers["accept-encoding"]
+				const gzipped = wantsGzip(Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding, file)
+				const body = gzipped ? await gzipStaticFile(file) : file.body
+				if (gzipped) {
+					headers["Content-Encoding"] = "gzip"
+				}
+				headers["Content-Length"] = body.length
+				res.writeHead(200, headers)
+				res.end(body)
 				return
 			}
 			if (pathname === "/" || pathname === "/chat" || pathname === "/chat/") {
