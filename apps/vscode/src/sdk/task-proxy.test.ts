@@ -40,6 +40,37 @@ describe("MessageStateHandler", () => {
 		handler.addMessages([{ ts: 2, type: "say", say: "text", text: "second", partial: false }])
 		expect(handler.getClineMessages()).toHaveLength(2)
 	})
+
+	it("should update a row in place by ts, not append a second copy", () => {
+		const handler = new MessageStateHandler()
+		handler.addMessages([
+			{ ts: 1, type: "say", say: "text", text: "row one", partial: false },
+			{ ts: 2, type: "say", say: "text", text: "Hel", partial: true },
+		])
+
+		handler.addMessages([{ ts: 2, type: "say", say: "text", text: "Hello", partial: true }])
+
+		const messages = handler.getClineMessages()
+		expect(messages).toHaveLength(2)
+		expect(messages[1]).toMatchObject({ ts: 2, text: "Hello" })
+	})
+
+	it("keeps the row index right after replaceMessages and clear", () => {
+		const handler = new MessageStateHandler()
+		handler.addMessages([{ ts: 1, type: "say", say: "text", text: "before replace", partial: false }])
+
+		handler.replaceMessages([
+			{ ts: 10, type: "say", say: "text", text: "rehydrated", partial: false },
+			{ ts: 11, type: "say", say: "text", text: "streaming", partial: true },
+		])
+		handler.addMessages([{ ts: 11, type: "say", say: "text", text: "streamed", partial: false }])
+		expect(handler.getClineMessages()).toHaveLength(2)
+		expect(handler.getClineMessages()[1]).toMatchObject({ ts: 11, text: "streamed" })
+
+		handler.clear()
+		handler.addMessages([{ ts: 10, type: "say", say: "text", text: "fresh row", partial: false }])
+		expect(handler.getClineMessages()).toEqual([{ ts: 10, type: "say", say: "text", text: "fresh row", partial: false }])
+	})
 })
 
 describe("createTaskProxy", () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { ExtensionState } from "@/shared/ExtensionMessage"
 import { buildStateEnvelope, estimateTranscriptBytes, STATE_INLINE_LIMIT_BYTES } from "./state-envelope"
 
@@ -66,5 +66,21 @@ describe("state-envelope", () => {
 		// 2 messages of fixed overhead + 100 + 50 + 10 characters
 		expect(estimate).toBeGreaterThan(160)
 		expect(estimate).toBeLessThan(1_000)
+	})
+
+	it("decides from the estimate, so an oversized transcript is never serialized in full", () => {
+		const messages = bigTranscript(4_000)
+		const state = makeState({ clineMessages: messages, epoch: 7 })
+		const stringify = vi.spyOn(JSON, "stringify")
+
+		const snapshot = buildStateEnvelope(state)
+
+		// One stringify, of the stripped state: the multi-megabyte string the
+		// envelope exists to avoid was never allocated.
+		expect(stringify).toHaveBeenCalledTimes(1)
+		expect((stringify.mock.calls[0][0] as ExtensionState).clineMessages).toEqual([])
+		expect(snapshot.messagesOmitted).toBe(true)
+		expect(snapshot.messageCount).toBe(4_000)
+		stringify.mockRestore()
 	})
 })

@@ -201,6 +201,17 @@ export class SdkMessageCoordinator implements SdkMessageSink {
 	 * - Updates the last `api_req_started` with a cancel reason if it has no cost
 	 */
 	finalizeMessagesForSave(messages: ClineMessage[]): ClineMessage[] {
+		// Which request row is the last one, found in a single backward pass: the
+		// per-row scan this replaces made finalizing a long transcript quadratic.
+		let lastApiReqIndex = -1
+		for (let index = messages.length - 1; index >= 0; index--) {
+			const message = messages[index]
+			if (message.type === "say" && message.say === "api_req_started") {
+				lastApiReqIndex = index
+				break
+			}
+		}
+
 		return messages.map((msg, index) => {
 			const updated = { ...msg }
 
@@ -212,7 +223,7 @@ export class SdkMessageCoordinator implements SdkMessageSink {
 				try {
 					const info: ClineApiReqInfo = JSON.parse(updated.text || "{}")
 					if (info.cost === undefined && info.cancelReason === undefined) {
-						const isLast = !messages.slice(index + 1).some((m) => m.type === "say" && m.say === "api_req_started")
+						const isLast = index === lastApiReqIndex
 						if (isLast) {
 							info.cancelReason = "user_cancelled"
 							updated.text = JSON.stringify(info)

@@ -84,6 +84,24 @@ describe("SdkMessageCoordinator", () => {
 		expect(JSON.parse(finalized[2].text ?? "{}")).toEqual({ cancelReason: "user_cancelled" })
 	})
 
+	it("marks only the last of several open API requests as cancelled", () => {
+		const coordinator = new SdkMessageCoordinator({ getTask: () => undefined })
+		const finalized = coordinator.finalizeMessagesForSave([
+			{ ts: 1, type: "say", say: "api_req_started", text: JSON.stringify({}) },
+			{ ts: 2, type: "say", say: "text", text: "between" },
+			{ ts: 3, type: "say", say: "api_req_started", text: JSON.stringify({}) },
+			{ ts: 4, type: "say", say: "api_req_started", text: JSON.stringify({ cost: 0.2 }) },
+			{ ts: 5, type: "say", say: "api_req_started", text: JSON.stringify({}) },
+		])
+
+		// Earlier request rows keep their text untouched; only the newest open one
+		// is closed with a cancel reason.
+		expect(JSON.parse(finalized[0].text ?? "{}")).toEqual({})
+		expect(JSON.parse(finalized[2].text ?? "{}")).toEqual({})
+		expect(JSON.parse(finalized[3].text ?? "{}")).toEqual({ cost: 0.2 })
+		expect(JSON.parse(finalized[4].text ?? "{}")).toEqual({ cancelReason: "user_cancelled" })
+	})
+
 	it("stamps seq and epoch from the shared minter on append", () => {
 		const minter = new MessageIdMinter()
 		const task = createTaskProxy("session-123", vi.fn(), vi.fn())

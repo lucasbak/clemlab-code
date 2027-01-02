@@ -71,6 +71,12 @@ interface ClineMessageChange {
  */
 export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents> {
 	private messages: ClineMessage[] = []
+	/**
+	 * Row identity → its position in `messages`. A streaming turn updates the same
+	 * row on every model delta, so a linear scan per update made appending a turn
+	 * cost O(transcript × deltas); the index makes each update O(1).
+	 */
+	private indexByTs = new Map<number, number>()
 
 	/** Add or update messages from a session event.
 	 *  If a message with the same `ts` already exists, update it in-place
@@ -80,8 +86,8 @@ export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents>
 	 */
 	addMessages(messages: ClineMessage[]): void {
 		for (const message of messages) {
-			const existingIndex = this.messages.findIndex((m) => m.ts === message.ts)
-			if (existingIndex !== -1) {
+			const existingIndex = this.indexByTs.get(message.ts)
+			if (existingIndex !== undefined) {
 				// Update existing message in-place (e.g., partial=true → partial=false)
 				this.messages[existingIndex] = message
 				this.emit("clineMessagesChanged", {
@@ -91,6 +97,7 @@ export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents>
 					message,
 				})
 			} else {
+				this.indexByTs.set(message.ts, this.messages.length)
 				this.messages.push(message)
 				this.emit("clineMessagesChanged", { type: "add", messages: this.messages, message })
 			}
@@ -105,11 +112,20 @@ export class MessageStateHandler extends EventEmitter<MessageStateHandlerEvents>
 	/** Clear all messages (e.g., on task clear) */
 	clear(): void {
 		this.messages = []
+		this.indexByTs.clear()
 	}
 
 	/** Replace the full message list, preserving the classic set-change event. */
 	replaceMessages(messages: ClineMessage[]): void {
 		this.messages = [...messages]
+		this.indexByTs = new Map()
+		// The first row carrying an identity owns its position, as the linear
+		// scan this index replaces did.
+		this.messages.forEach((message, index) => {
+			if (!this.indexByTs.has(message.ts)) {
+				this.indexByTs.set(message.ts, index)
+			}
+		})
 		this.emit("clineMessagesChanged", { type: "set", messages: this.messages })
 	}
 }

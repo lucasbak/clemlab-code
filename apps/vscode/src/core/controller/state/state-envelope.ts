@@ -78,6 +78,15 @@ export function buildStateEnvelope(state: ExtensionState): StateSnapshot {
 		}
 	}
 
+	// Decide from the estimate before serializing: a transcript over the limit
+	// would otherwise be stringified in full (allocating the multi-megabyte string
+	// this envelope exists to avoid) only to be measured and stripped. The
+	// producer uses the same estimator for the same threshold, so this strips
+	// exactly the transcripts it would have stripped.
+	if (estimateTranscriptBytes(messages) > STATE_INLINE_LIMIT_BYTES) {
+		return buildOmittedEnvelope(state, messages.length, messagesEpoch)
+	}
+
 	const stateJson = JSON.stringify(state)
 	const sizeBytes = Buffer.byteLength(stateJson, "utf8")
 	if (sizeBytes <= STATE_INLINE_LIMIT_BYTES) {
@@ -89,7 +98,11 @@ export function buildStateEnvelope(state: ExtensionState): StateSnapshot {
 		}
 	}
 
-	const messageCount = messages.length
+	return buildOmittedEnvelope(state, messages.length, messagesEpoch)
+}
+
+/** The envelope for a state whose transcript is too large to inline. */
+function buildOmittedEnvelope(state: ExtensionState, messageCount: number, messagesEpoch: number): StateSnapshot {
 	const stripped: ExtensionState = {
 		...state,
 		clineMessages: [],
